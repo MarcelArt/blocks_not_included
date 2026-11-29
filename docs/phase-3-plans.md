@@ -1,29 +1,27 @@
 # Phase 3 · Planet exploration
 
-Blocks Not Included is growing from a sandbox into a survival game set across Planets. The first goal is to feel the wrap from the ground. The next is to recognize a landmark from space, steer toward it, and touch down beside it. Planets will eventually differ in size, resources, temperature, and Atmosphere.
+The Phase 3 prototype made a finite Planet walkable across its X and Z seams, ran the simulation across those seams, and tried seamless planetary flight. The playtest led to keeping the wrapped surface for the main game and dropping orbital takeoff and descent.
 
-## Implementation order
+## Prototype
 
-| Step | What you can try |
+| Step | Result |
 |---|---|
-| [26 · Walkable X/Z wrap](plans/26-wrapped-planet.md) | Walk and fly across both seams. Place a landmark, circle the test Planet, and come back to it. |
-| [27 · Simulation across the wrap](plans/27-wrapped-simulation.md) | Watch Water, gas, and heat cross the same seams. Dig down to a floor that cannot be broken and conducts no heat. |
-| [28 · Seamless takeoff and landing](plans/28-seamless-planetary-flight.md) | Lift off from one landmark, fly around the Planet, and descend toward a second landmark near the Z seam. Keep steering throughout. |
+| [26 · Walkable X/Z wrap](plans/26-wrapped-planet.md) | Walk and fly across both seams, place a landmark, and return to it after a lap. |
+| [27 · Simulation across the wrap](plans/27-wrapped-simulation.md) | Water, gas, and heat cross the seams. Bedrock protects the floor. |
+| [28 · Seamless takeoff and landing](plans/28-seamless-planetary-flight.md) | Tested orbital flight and the surface handoff. Step 29 removes them. |
 
-Start with one temporary Planet in the development build. Use the current first-person controls and god tools to keep these checks quick to repeat. Both axes wrap throughout the test. A World remains the named playthrough. A Planet is a destination within it. [Glossary](../CONTEXT.md#world)
+## Default wrapped Planets
 
-## Geometry review after step 28
+| Step | What changes |
+|---|---|
+| [29 · Remove planetary takeoff](plans/29-remove-planetary-takeoff.md) | The player stays in the terrain view at every altitude. Ordinary sandbox flight still works. |
+| [30 · Generate seamless wrapped terrain](plans/30-generate-wrapped-terrain.md) | Seeded hills, caves, and resource pockets continue across X and Z. |
+| [31 · Use wrapped Planets in New Game and saves](plans/31-default-wrapped-planets.md) | Run `cargo run` and choose **New Game**. Save, reopen, and continue on the same Planet. The prototype launch path is retired. |
 
-Test the Z seam twice. Cross it on the ground, then approach each side from space. Compare the terrain you expected to reach with where you arrived. Also lift off from a landmark and return from the same direction.
-
-- If the Planet feels convincing, keep the X/Z wrap and document where its spherical view approximates the surface. The Z seam joins edges shown toward opposite poles.
-- If geography needs to agree everywhere between orbital and ground travel, plan spherical adjacency. A cubed sphere is a candidate. Its six connected faces would change how Chunks meet and how movement, rendering, and simulation follow their neighbours. [Cubed-sphere grid description](https://gmao.gsfc.nasa.gov/gmaoftp/ops/GEOSIT_sample/doc/CS_Description_c180_v1.pdf)
-
-Record that choice in an ADR before defining the durable Planet save format. The prototype is an explicit exception to the infinite horizontal terrain in ADR 0001. It retains the bounded Active Region and the background simulation. The current sandbox continues to open through its existing save path. [Active Region decision](adr/0001-infinite-world-active-region.md) · [Simulation boundary](adr/0003-bevy-free-background-sim.md) · [Save baseline](adr/0005-world-saves-store-chunk-overrides.md)
+The first generated Planet uses the prototype's 512 m × 512 m horizontal size and the current sandbox's Y range. It keeps the existing terrain and Atmosphere profile, with an insulating Bedrock layer beneath the deep Magma. New saves record the Planet's bounds. The catalog reports an older infinite-World save as incompatible and keeps its file available for an older build. [Geometry and save decision](adr/0006-playable-planets-wrap.md)
 
 ## Later milestones
 
-1. **Persist one Planet.** Turn the chosen geometry into a Planet that can be created, saved, and reopened. Save its bounds and generation inputs alongside Chunk overrides. Check that an edited landmark survives reopening and can be found from orbit.
-2. **Make two Planets worth visiting.** Start with an Oxygen- and Water-rich Planet and a smaller, metal-rich Planet with a thin Atmosphere. Give each a distinct resource layout and its own simulation state. Broaden to hot and cold Planets once their conditions make a difference worth playing.
-3. **Make the first interplanetary round trip.** Lift off, travel to the second Planet, land, and return to the original landmark. Save the current destination and both Planets' changes in one World. Start by pausing a Planet's simulation while the player is away.
-4. **Add Survival Mode last.** Use that round trip as the first progression goal. Add mining into an inventory, building and life support, then ship construction and supplies. Give the player a reason to bring a resource home from the second Planet.
+1. **Generate Planets worth visiting.** Give Planets different sizes, resources, temperatures, and Atmospheres. Start with an Oxygen- and Water-rich Planet and a smaller, metal-rich Planet with a thin Atmosphere.
+2. **Make the first interplanetary round trip.** Decide how travel works separately from the surface simulation. Visit a second Planet, return to the first, and preserve the changes to each in one World.
+3. **Add Survival Mode last.** Build mining, inventory, shelter, life support, and supplies around the conditions on each Planet. Give the player a reason to bring a resource home from another Planet.

@@ -49,10 +49,13 @@ These independent follow-ups use the existing [Element and Phase terminology](..
 
 ## Phase 3
 
-[Phase scope and later milestones](../phase-3-plans.md). Each step adds something to try in the same development Planet. Review the geometry after step 28. Survival Mode comes after the multi-Planet sandbox.
+[Phase scope and later milestones](../phase-3-plans.md). Steps 26–28 record the prototype. Steps 29–31 remove planetary takeoff and make wrapped terrain the default. Survival Mode comes after the multi-Planet sandbox.
 
 | Step | Crate | Status |
 |---|---|---|
 | [26 Walkable X/Z wrap](26-wrapped-planet.md) | sim, worldgen, game | done |
 | [27 Simulation across the wrap](27-wrapped-simulation.md) | sim, worldgen, game | done |
-| [28 Seamless takeoff and landing](28-seamless-planetary-flight.md) | game, worldgen | done |
+| [28 Seamless takeoff and landing](28-seamless-planetary-flight.md) | game, worldgen | done · experiment superseded by step 29 |
+| [29 Remove planetary takeoff](29-remove-planetary-takeoff.md) | game | planned |
+| [30 Generate seamless wrapped terrain](30-generate-wrapped-terrain.md) | worldgen | planned |
+| [31 Use wrapped Planets in New Game and saves](31-default-wrapped-planets.md) | game, sim, worldgen | planned |

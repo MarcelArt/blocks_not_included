@@ -51,7 +51,7 @@ A named playthrough that holds the player's progress and the places they can exp
 The value that determines a World's initial generation under a given set of rules. The same World Seed can be used to create multiple Worlds.
 
 **Planet**:
-A body within a World that the player can land on and explore. Each Planet has its own size, terrain, resources, and local conditions such as temperature and atmosphere.
+A body within a World that the player can visit and explore. Each Planet has its own size, terrain, resources, and local conditions such as temperature and atmosphere.
 
 **Seam**:
 Where two opposite edges of a Planet meet, along x or along z. Walking off one edge brings the player back onto the other, with no break in the ground.

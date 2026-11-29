@@ -1,5 +1,7 @@
 # Step 28 · Seamless takeoff and landing
 
+This step records the completed experiment. [Step 29](29-remove-planetary-takeoff.md) removes it.
+
 Read [CONVENTIONS.md](CONVENTIONS.md), [BEVY-0.20-NOTES.md](BEVY-0.20-NOTES.md), and the [Phase 3 scope](../phase-3-plans.md).
 
 **Prerequisites** — Steps 26 and 27.
@@ -76,4 +78,4 @@ Where the wrap shows as a geographic discrepancy:
 
 - [x] Takeoff and descent are playable in one session with continuous steering and no loading screen. (With the harness above.)
 - [x] The two orbital approaches lead to their intended landmarks. The return trip reaches the same edited terrain. (The approaches with the harness above; the edited terrain in `tests/planetary_flight.rs`.)
-- [x] The Z-seam flight observations are ready for the [geometry review](../phase-3-plans.md#geometry-review-after-step-28).
+- [x] The Z-seam flight observations informed the [Phase 3 decision](../phase-3-plans.md#default-wrapped-planets).

@@ -1,5 +1,7 @@
 # Infinite world, simulated only inside the Active Region
 
+The decision to use infinite horizontal terrain is superseded by [ADR 0006](0006-playable-planets-wrap.md). The Active Region and Dormant Chunk rules still apply.
+
 The world is infinite and procedurally generated, but only the Active Region is simulated. The Active Region is a box of roughly 1M Cells (4×2×4 Chunks of 32³) around the player. Its edge is sealed and insulated, so no Mass or heat crosses into a Dormant Chunk, and time in a Dormant Chunk is stopped. This keeps the infinite world of a Minecraft-style game while putting a bound on simulation cost. A 3D world has roughly 100× the Cells of Oxygen Not Included's 2D map, so simulating all of it is not an option.
 
 ## Considered Options
