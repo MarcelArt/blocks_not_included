@@ -1,4 +1,5 @@
-//! World generation for the Sim Sandbox: one Chunk at a time, deterministic per seed.
+//! World generation for the Sim Sandbox: one Chunk at a time, deterministic per seed. And the
+//! prototype Planet, whose x and z wrap ([`PrototypePlanet`]).
 //!
 //! Rolling hills around y = 0 under an Oxygen Atmosphere; a few Cells of Dirt over Granite that
 //! warms with depth, riddled with Oxygen-filled caves and small pockets of Water, Carbon Dioxide
@@ -10,6 +11,7 @@
 //! Vocabulary is defined in `CONTEXT.md` at the repository root.
 
 mod layout;
+mod prototype_planet;
 mod transitions;
 
 use std::fmt;
@@ -17,6 +19,7 @@ use std::fmt;
 use sim::{CHUNK_SIZE, Cell, CellPos, ChunkPos, ChunkSource, ElementId, ElementTable};
 
 use layout::{ATMOSPHERE_TEMPERATURE_K, Column, FLOOR_TOP_Y, Pocket, Terrain, ground_temperature};
+pub use prototype_planet::{Landmark, PrototypePlanet};
 use transitions::Transitions;
 
 /// The revision of the generation rules: which Cells a seed and a table of Elements generate.
@@ -36,6 +39,7 @@ const MAGMA: &str = "Magma";
 const WATER: &str = "Water";
 const CARBON_DIOXIDE: &str = "Carbon Dioxide";
 const HYDROGEN: &str = "Hydrogen";
+const IGNEOUS_ROCK: &str = "Igneous Rock";
 
 /// Generates the Sim Sandbox world one Chunk at a time.
 ///
@@ -82,11 +86,7 @@ impl Generator {
                 .map(|(_, element)| full_mass_grams(element.density))
                 .collect(),
         };
-        if missing.is_empty() {
-            Ok(generator)
-        } else {
-            Err(MissingElements { names: missing })
-        }
+        missing_from(missing).map(|()| generator)
     }
 
     /// The Cell at `pos`, in `column`: the Element the layout intends for it, after any Phase
@@ -148,7 +148,7 @@ impl ChunkSource for Generator {
 }
 
 /// The Mass of a full Cell of an Element with `density`: Density × 1 m³, and at least 1 g.
-fn full_mass_grams(density: f32) -> u32 {
+pub(crate) fn full_mass_grams(density: f32) -> u32 {
     // kg/m³ × 1 m³ × 1000 g/kg, rounded the way the simulation rounds a liquid's Capacity.
     ((f64::from(density) * 1_000.0).round() as u32).max(1)
 }
@@ -172,3 +172,12 @@ impl fmt::Display for MissingElements {
 }
 
 impl std::error::Error for MissingElements {}
+
+/// An error naming each Element in `missing`, if there are any.
+pub(crate) fn missing_from(missing: Vec<&'static str>) -> Result<(), MissingElements> {
+    if missing.is_empty() {
+        Ok(())
+    } else {
+        Err(MissingElements { names: missing })
+    }
+}

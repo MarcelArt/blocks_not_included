@@ -29,7 +29,8 @@ use bevy_egui::input::EguiWantsInput;
 use blocks_not_included::input_policy::{InputPolicy, InputPolicyPlugin};
 use blocks_not_included::lifecycle::{
     Autosave, CurrentWorld, Departure, Destination, Leaving, Library, LifecyclePlugin, MainMenu,
-    MenuAction, MenuJob, SaveReason, SaveStatus, Saving, SeedError, WallClock, parse_seed,
+    MenuAction, MenuJob, OpenPlanetPrototype, SaveReason, SaveStatus, Saving, SeedError, WallClock,
+    parse_seed,
 };
 use blocks_not_included::player::movement::Body;
 use blocks_not_included::player::{AwaitingSpawn, Player, PlayerPlugin};
@@ -1135,4 +1136,55 @@ fn the_save_for_leaving_waits_behind_one_under_way_and_holds_the_world_as_left()
         cells.iter().any(|cell| cell.element == granite_id),
         "the Granite is in the save"
     );
+}
+
+/// Step 26 (`docs/plans/26-wrapped-planet.md`): the prototype Planet opens as a temporary World,
+/// outside the catalog. Saving, a long stretch of play, the window's close button and returning to
+/// the main menu all leave no save behind.
+#[test]
+fn the_prototype_planet_opens_outside_the_catalog_and_leaves_no_save() {
+    let dir = TempDir::new("prototype-planet");
+    let (writes, wall) = (Writes::default(), Wall::default());
+    let mut app = lifecycle_app(&dir.0, &writes, &wall);
+    menu_idle(&mut app);
+    assert!(menu(&app).worlds.is_empty());
+
+    app.world_mut().commands().queue(OpenPlanetPrototype);
+    app.world_mut().flush();
+    world_ready(&mut app);
+    assert_eq!(
+        current(&app),
+        None,
+        "the prototype Planet is a World of the catalog"
+    );
+    let (body, _) = player(&mut app).expect("the player");
+    assert_eq!(cell_of(body.feet), CellPos::new(10, 0, 10));
+
+    // A save asked for, and an autosave interval of play and more, write nothing.
+    act(&mut app, MenuAction::Save);
+    let interval = autosave(&app).interval;
+    step(&mut app, interval + Duration::from_secs(60));
+    for _ in 0..10 {
+        app.update();
+    }
+    assert_eq!(saving(&app).in_progress(), None);
+    assert_eq!(saving(&app).last, SaveStatus::None);
+    assert_eq!(writes.attempts(), 0);
+
+    // Returning to the main menu closes it at once, and the catalog is as empty as it was.
+    return_to_menu(&mut app);
+    assert_eq!(writes.attempts(), 0);
+    assert_eq!(store(&app).list().expect("the catalog lists").len(), 0);
+    act(&mut app, MenuAction::ListWorlds);
+    menu_idle(&mut app);
+    assert!(menu(&app).worlds.is_empty());
+
+    // Opened again, the window's close button quits at once, without a save.
+    app.world_mut().commands().queue(OpenPlanetPrototype);
+    app.world_mut().flush();
+    world_ready(&mut app);
+    close_window(&mut app);
+    assert!(app.should_exit().is_some(), "the game didn't quit");
+    assert_eq!(writes.attempts(), 0);
+    assert_eq!(store(&app).list().expect("the catalog lists").len(), 0);
 }

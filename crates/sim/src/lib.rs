@@ -2,6 +2,7 @@
 //!
 //! Vocabulary is defined in `CONTEXT.md` at the repository root.
 
+mod bounds;
 mod cell;
 mod checkpoint;
 mod chunk;
@@ -29,6 +30,7 @@ mod transfer;
 /// separately.
 pub const RULES_REVISION: u32 = 1;
 
+pub use bounds::{Bounds, MAX_WRAP_CHUNKS};
 pub use cell::{Cell, CellPos};
 pub use checkpoint::{Checkpoint, CheckpointError, ChunkCheckpoint, ChunkContents};
 pub use chunk::{CHUNK_SIZE, ChunkPos};

@@ -1031,3 +1031,190 @@ fn a_tap_of_run_while_going_forward_runs_until_sneak_forward_released_or_a_pause
     frames(&mut app, 15);
     assert_going(&mut app, 70.0, walking, "resumed with W and Ctrl held");
 }
+
+// --- The prototype Planet (`docs/plans/26-wrapped-planet.md`) ---
+
+/// The prototype Planet under the shipped rules.
+fn planet_prototype() -> WorldStart {
+    let elements = ElementTable::from_ron(SHIPPED_ELEMENTS).expect("the shipped Elements");
+    let settings: SimSettings = ron::from_str(SHIPPED_SETTINGS).expect("the shipped settings");
+    WorldStart::planet_prototype(elements, settings).expect("the shipped Elements are enough")
+}
+
+/// Every Chunk mesh drawn, and where it is drawn from.
+fn drawn_chunks(app: &mut App) -> Vec<(ChunkMesh, Vec3)> {
+    app.world_mut()
+        .query::<(&ChunkMesh, &Transform)>()
+        .iter(app.world())
+        .map(|(mesh, transform)| (*mesh, transform.translation))
+        .collect()
+}
+
+/// Where the solid mesh of the Chunk at `pos`, its canonical address, is drawn from, if it is.
+fn solid_drawn_at(app: &mut App, pos: ChunkPos) -> Option<Vec3> {
+    drawn_chunks(app)
+        .into_iter()
+        .find(|(mesh, _)| mesh.pos == pos && mesh.layer == ChunkLayer::Solid)
+        .map(|(_, at)| at)
+}
+
+/// The Chunk a mesh drawn from `at` stands for, by its local address.
+fn local_chunk(at: Vec3) -> ChunkPos {
+    let chunk = (at / CHUNK_SIZE as f32).round().as_ivec3();
+    ChunkPos::new(chunk.x, chunk.y, chunk.z)
+}
+
+/// Asserts that every Chunk mesh drawn on the prototype Planet, 16 Chunks around, stands for a
+/// Chunk by its canonical address, once per layer, and is drawn within render distance of the
+/// Chunk at `centre`, by its local address: no gap, and no duplicate across a seam.
+#[track_caller]
+fn assert_drawn_once_around(app: &mut App, centre: ChunkPos) {
+    let mut seen = std::collections::HashSet::new();
+    for (mesh, at) in drawn_chunks(app) {
+        let pos = mesh.pos;
+        assert!(
+            (0..16).contains(&pos.x) && (0..16).contains(&pos.z),
+            "{mesh:?} by a local address"
+        );
+        assert!(seen.insert((pos, mesh.layer)), "{mesh:?} drawn twice");
+        assert!(
+            within_render_distance(local_chunk(at), centre),
+            "{mesh:?} is drawn from {at}"
+        );
+    }
+}
+
+#[test]
+fn the_prototype_planet_opens_at_the_corner_with_its_seams_drawn_whole_and_its_clock_stopped() {
+    let mut app = session_app();
+    open(&mut app, planet_prototype());
+    update_until(&mut app, "the player is released", player_released);
+
+    // On the walkway crossing near the corner, 10 Cells from each seam, facing the corner.
+    let (body, rotation, _) = player(&mut app).expect("the player");
+    assert_eq!(body.feet, Vec3::new(10.5, 0.0, 10.5));
+    let facing = rotation * Vec3::NEG_Z;
+    assert!(facing.x < -0.7 && facing.z < -0.7, "facing {facing}");
+
+    // The corner pillar's four quarters, by the Chunks on either side of both seams, are drawn
+    // around the corner: those past a seam one Chunk before it, not 15 Chunks after it.
+    for (pos, at) in [
+        (ChunkPos::new(0, 0, 0), Vec3::new(0.0, 0.0, 0.0)),
+        (ChunkPos::new(15, 0, 0), Vec3::new(-32.0, 0.0, 0.0)),
+        (ChunkPos::new(0, 0, 15), Vec3::new(0.0, 0.0, -32.0)),
+        (ChunkPos::new(15, 0, 15), Vec3::new(-32.0, 0.0, -32.0)),
+    ] {
+        update_until(&mut app, &format!("{pos:?} is drawn"), |app| {
+            solid_drawn_at(app, pos).is_some()
+        });
+        assert_eq!(solid_drawn_at(&mut app, pos), Some(at), "{pos:?}");
+    }
+    // And every Chunk drawn is drawn once, within render distance of the player's, by its local
+    // address, while the rest of render distance loads and is meshed.
+    let centre = ChunkPos::of(cell_of_feet(body.feet));
+    update_for(&mut app, Duration::from_millis(500), |app| {
+        assert_drawn_once_around(app, centre);
+    });
+
+    // The clock stays stopped, whatever the debug panel asks.
+    assert!(app.world().resource::<SimBridge>().clock_locked());
+    assert!(app.world().resource::<SimClock>().paused);
+    tap(&mut app, KeyCode::KeyP);
+    tap(&mut app, KeyCode::KeyN);
+    send(&app, SimCommand::Resume);
+    send(&app, SimCommand::Step);
+    update_for(&mut app, Duration::from_millis(600), |_| {});
+    assert!(app.world().resource::<SimClock>().paused);
+    assert_eq!(tick(&app), 0);
+}
+
+#[test]
+fn walking_across_a_seam_meets_an_edit_made_by_the_far_sides_address() {
+    let mut app = session_app();
+    open(&mut app, planet_prototype());
+    update_until(&mut app, "the player is released", player_released);
+    // Ground on both sides of the X seam, and the air above it, at z = 32 to 63.
+    update_until(&mut app, "the Chunks across the X seam load", |app| {
+        [0, 15].into_iter().all(|x| {
+            [-1, 0]
+                .into_iter()
+                .all(|y| view(app).chunk(ChunkPos::new(x, y, 1)).is_some())
+        })
+    });
+    // Nothing solid stands in the air there yet.
+    assert_eq!(solid_drawn_at(&mut app, ChunkPos::new(15, 0, 1)), None);
+
+    // A wall of Granite at canonical x = 509, three Cells high, across the player's path: by its
+    // local address, 3 Cells before the X seam.
+    let elements = app.world().resource::<Elements>().0.clone();
+    let granite = elements.id_of("Granite").expect("Granite");
+    let wall = Cell {
+        element: granite,
+        mass_grams: 2_700_000,
+        temperature_k: 288.0,
+    };
+    for y in 0..=2 {
+        for z in 38..=45 {
+            let pos = CellPos::new(509, y, z);
+            send(&app, SimCommand::Edit(Edit::Place { pos, cell: wall }));
+        }
+    }
+    update_until(&mut app, "the wall shows up by both addresses", |app| {
+        let view = view(app);
+        view.cell(CellPos::new(509, 2, 45)) == Some(wall)
+            && view.cell(CellPos::new(-3, 2, 45)) == Some(wall)
+    });
+    // Its Chunk is drawn beside the player, just past the seam, not a lap away.
+    update_until(&mut app, "the wall is drawn", |app| {
+        solid_drawn_at(app, ChunkPos::new(15, 0, 1)).is_some()
+    });
+    assert_eq!(
+        solid_drawn_at(&mut app, ChunkPos::new(15, 0, 1)),
+        Some(Vec3::new(-32.0, 0.0, 32.0))
+    );
+
+    // The player stands 4.5 m past the seam, facing back across it towards the wall, and walks.
+    {
+        let mut player = app
+            .world_mut()
+            .query::<(&mut Player, &mut Transform)>()
+            .single_mut(app.world_mut())
+            .expect("the player");
+        **player.0 = Body {
+            grounded: true,
+            ..Body::standing_at(Vec3::new(4.5, 0.0, 41.5))
+        };
+        *player.1 = Transform::default().looking_to(Vec3::NEG_X, Vec3::Y);
+    }
+    app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
+        20,
+    )));
+    key(&mut app, KeyCode::KeyW, ButtonState::Pressed);
+    // 6.2 m at 4.5 m/s takes under 1.4 s: 3 s of frames is plenty.
+    for frame in 0..150 {
+        app.update();
+        let (body, _, _) = player(&mut app).expect("the player");
+        // The ground runs on across the seam: the body neither falls nor stumbles.
+        assert!(
+            body.grounded && body.feet.y == 0.0,
+            "frame {frame}: {body:?}"
+        );
+    }
+    key(&mut app, KeyCode::KeyW, ButtonState::Released);
+    app.update();
+
+    // The wall's face, at local x = −2, stopped the body's side, 0.3 m from its feet.
+    let (body, _, _) = player(&mut app).expect("the player");
+    assert!((body.feet.x + 1.7).abs() < 0.01, "{body:?}");
+    assert!((body.feet.z - 41.5).abs() < 0.01, "{body:?}");
+    // The focus followed the body across the seam in continuous local coordinates.
+    assert_eq!(
+        app.world().resource::<SimFocus>().0,
+        CellPos::new(-2, 0, 41)
+    );
+    // Render distance follows it there: every Chunk drawn lies around the player's local Chunk,
+    // −1 along x, once.
+    update_for(&mut app, Duration::from_millis(500), |app| {
+        assert_drawn_once_around(app, ChunkPos::new(-1, 0, 1));
+    });
+}

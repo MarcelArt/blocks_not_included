@@ -4,6 +4,11 @@
 //!
 //! All of it lasts as long as the World: closing it despawns every Chunk's meshes and drops the
 //! meshing under way, so none of it is drawn in the next World.
+//!
+//! On a Planet whose x and z wrap, each Chunk is meshed once, by its canonical address, with its
+//! neighbours across a seam found by theirs, and drawn at its copy nearest the focus
+//! ([`drawn_at`]): as the player crosses a seam, the Chunks ahead are drawn on past it, and those
+//! behind follow them round, so the world stays whole about the player.
 
 mod fluids;
 mod mesher;
@@ -18,7 +23,7 @@ use bevy::light::NotShadowCaster;
 use bevy::prelude::*;
 use bevy::tasks::futures::check_ready;
 use bevy::tasks::{AsyncComputeTaskPool, Task};
-use sim::{CellPos, ChunkPos};
+use sim::{Bounds, CellPos, ChunkPos};
 
 use crate::session::{Session, SessionSystems};
 use crate::sim_bridge::{Elements, SimFocus, distance_squared};
@@ -57,11 +62,20 @@ impl Plugin for ChunkMeshPlugin {
                 follow_world_view,
                 start_meshing,
                 finish_meshing,
+                follow_focus_round_the_planet.run_if(resource_exists_and_changed::<SimFocus>),
             )
                 .chain()
                 .run_if(in_state(Session::Open)),
         );
     }
+}
+
+/// Where the Chunk at `pos` is drawn while the focus is at `focus`: the origin of its copy nearest
+/// the focus's Chunk ([`Bounds::nearest`]), in a world reaching as far as `bounds` say. Without a
+/// wrap, that is just its origin.
+pub(crate) fn drawn_at(bounds: Bounds, pos: ChunkPos, focus: CellPos) -> Vec3 {
+    let origin = bounds.nearest(pos, ChunkPos::of(focus)).origin();
+    IVec3::new(origin.x, origin.y, origin.z).as_vec3()
 }
 
 /// Which of a Chunk's meshes an entity draws. Each has a material of its own.
@@ -180,7 +194,7 @@ fn use_element_colors(
 /// Stops drawing Chunks that left the view this frame. Marks stale every Chunk in the view that
 /// changed, and every one with a neighbour that changed or left, since the faces along its border
 /// depend on its face neighbours, and the shading of their corners on its edge and corner
-/// neighbours too.
+/// neighbours too. On a Planet, a neighbour across a seam is marked by its canonical address.
 fn follow_world_view(
     mut commands: Commands,
     view: Res<WorldView>,
@@ -195,6 +209,7 @@ fn follow_world_view(
         }
     }
     let mut mark_stale = |pos: ChunkPos| {
+        let pos = view.bounds().canonical_chunk(pos);
         if view.chunk(pos).is_some() {
             meshes.stale.insert(pos);
         }
@@ -212,7 +227,14 @@ fn follow_world_view(
 /// [`MESHING_STARTS_PER_FRAME`].
 fn start_meshing(view: Res<WorldView>, focus: Res<SimFocus>, mut meshes: ResMut<ChunkMeshes>) {
     let pool = AsyncComputeTaskPool::get();
-    for pos in take_nearest(&mut meshes.stale, focus.0, MESHING_STARTS_PER_FRAME) {
+    let nearest = take_nearest(
+        &mut meshes.stale,
+        focus.0,
+        view.bounds(),
+        MESHING_STARTS_PER_FRAME,
+    );
+    for pos in nearest {
+        // The view finds neighbours across a seam by any of their addresses.
         let Some(neighbourhood) = ChunkNeighbourhood::gather(pos, |pos| view.chunk(pos).cloned())
         else {
             continue;
@@ -230,10 +252,12 @@ fn start_meshing(view: Res<WorldView>, focus: Res<SimFocus>, mut meshes: ResMut<
     }
 }
 
-/// Takes up to `count` Chunks out of `stale`: those nearest the Chunk of `focus`.
+/// Takes up to `count` Chunks out of `stale`: those nearest the Chunk of `focus`, by the copy of
+/// each nearest it, in a world reaching as far as `bounds` say.
 pub(crate) fn take_nearest(
     stale: &mut HashSet<ChunkPos>,
     focus: CellPos,
+    bounds: Bounds,
     count: usize,
 ) -> Vec<ChunkPos> {
     if stale.len() <= count {
@@ -241,7 +265,9 @@ pub(crate) fn take_nearest(
     }
     let centre = ChunkPos::of(focus);
     let mut nearest: Vec<ChunkPos> = stale.iter().copied().collect();
-    nearest.select_nth_unstable_by_key(count, |&pos| distance_squared(pos, centre));
+    nearest.select_nth_unstable_by_key(count, |&pos| {
+        distance_squared(bounds.nearest(pos, centre), centre)
+    });
     nearest.truncate(count);
     for pos in &nearest {
         stale.remove(pos);
@@ -249,12 +275,14 @@ pub(crate) fn take_nearest(
     nearest
 }
 
-/// Draws each Chunk whose meshing has finished: each layer with faces gets a new mesh, and each
-/// without stops being drawn.
+/// Draws each Chunk whose meshing has finished, at its copy nearest the focus: each layer with
+/// faces gets a new mesh, and each without stops being drawn.
 fn finish_meshing(
     mut commands: Commands,
     mut meshes: ResMut<ChunkMeshes>,
     mut mesh_assets: ResMut<Assets<Mesh>>,
+    view: Res<WorldView>,
+    focus: Res<SimFocus>,
 ) {
     let ChunkMeshes {
         materials,
@@ -276,15 +304,12 @@ fn finish_meshing(
                         .insert(Mesh3d(mesh_assets.add(mesh)));
                 }
                 (Some(mesh), None) => {
-                    let origin = pos.origin();
                     let mut spawned = commands.spawn((
                         ChunkMesh { pos, layer },
                         DespawnOnExit(Session::Open),
                         Mesh3d(mesh_assets.add(mesh)),
                         MeshMaterial3d(materials[layer.index()].clone()),
-                        Transform::from_translation(
-                            IVec3::new(origin.x, origin.y, origin.z).as_vec3(),
-                        ),
+                        Transform::from_translation(drawn_at(view.bounds(), pos, focus.0)),
                     ));
                     if layer != ChunkLayer::Solid {
                         // Light passes through fluids.
@@ -304,4 +329,114 @@ fn finish_meshing(
         }
         false
     });
+}
+
+/// On a Planet, as the focus moves, draws each Chunk at its copy nearest the focus again.
+///
+/// Only Chunks about half the Planet away move to another copy. Render distance is narrower than
+/// that, so the Chunks in view never jump: only one just left behind, still drawn for the few
+/// frames until it leaves the view, may be drawn on the far side meanwhile.
+fn follow_focus_round_the_planet(
+    view: Res<WorldView>,
+    focus: Res<SimFocus>,
+    mut meshes: Query<(&ChunkMesh, &mut Transform)>,
+) {
+    if !view.bounds().is_wrapped() {
+        return;
+    }
+    for (mesh, mut transform) in &mut meshes {
+        let at = drawn_at(view.bounds(), mesh.pos, focus.0);
+        if transform.translation != at {
+            transform.translation = at;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use sim::Bounds;
+
+    use super::test_support::{elements, shaded_quads, world};
+    use super::*;
+
+    /// The prototype Planet's size: 16 Chunks of 32 Cells, 512 Cells around along x and z.
+    const PLANET: Bounds = Bounds::wrapped(16, 16);
+
+    #[test]
+    fn a_chunk_beside_a_seam_is_meshed_against_its_neighbour_across_it() {
+        // Granite at (0, 4, 7), the first Cell along x, and at (511, 4, 7), the last: neighbours
+        // across the X seam, in Chunks 0 and 15.
+        let mut view = WorldView::new(PLANET);
+        let cells = [
+            (CellPos::new(0, 4, 7), "Granite"),
+            (CellPos::new(511, 4, 7), "Granite"),
+        ];
+        for (pos, cells) in world(&cells) {
+            view.insert(pos, cells);
+        }
+        // Chunk 0's −x neighbour, Chunk −1, is found by its canonical address, 15.
+        let chunk =
+            ChunkNeighbourhood::gather(ChunkPos::new(0, 0, 0), |pos| view.chunk(pos).cloned())
+                .expect("Chunk 0 is in the view");
+        let solids = mesh_solids(&chunk, &SolidColors::new(&elements()));
+        let normals: Vec<[f32; 3]> = shaded_quads(&solids)
+            .into_iter()
+            .map(|quad| quad.normal)
+            .collect();
+        // Five faces show; the one facing −x, against the Granite across the seam, doesn't.
+        assert_eq!(normals.len(), 5, "{normals:?}");
+        assert!(!normals.contains(&[-1.0, 0.0, 0.0]), "{normals:?}");
+
+        // In a world without end, Chunk −1 is a Chunk of its own, which isn't in the view, so
+        // the face shows.
+        let mut endless = WorldView::new(Bounds::INFINITE);
+        for (pos, cells) in world(&cells) {
+            endless.insert(pos, cells);
+        }
+        let chunk =
+            ChunkNeighbourhood::gather(ChunkPos::new(0, 0, 0), |pos| endless.chunk(pos).cloned())
+                .expect("Chunk 0 is in the view");
+        let solids = mesh_solids(&chunk, &SolidColors::new(&elements()));
+        assert_eq!(shaded_quads(&solids).len(), 6);
+    }
+
+    #[test]
+    fn each_chunk_is_drawn_at_its_copy_nearest_the_focus() {
+        let near_corner = CellPos::new(5, 0, 5);
+        // Chunk 15 lies just behind the X seam: drawn from x = −32, one Chunk before Chunk 0.
+        assert_eq!(
+            drawn_at(PLANET, ChunkPos::new(15, -1, 0), near_corner),
+            Vec3::new(-32.0, -32.0, 0.0)
+        );
+        assert_eq!(
+            drawn_at(PLANET, ChunkPos::new(15, 0, 15), near_corner),
+            Vec3::new(-32.0, 0.0, -32.0)
+        );
+        // A lap along x, 512 + 5, Chunk 0 is drawn a lap along too, and Chunk 15 just before it.
+        let lap = CellPos::new(517, 0, 5);
+        assert_eq!(
+            drawn_at(PLANET, ChunkPos::new(0, 0, 0), lap),
+            Vec3::new(512.0, 0.0, 0.0)
+        );
+        assert_eq!(
+            drawn_at(PLANET, ChunkPos::new(15, 0, 0), lap),
+            Vec3::new(480.0, 0.0, 0.0)
+        );
+        // Without end, every Chunk is drawn at its own origin.
+        assert_eq!(
+            drawn_at(Bounds::INFINITE, ChunkPos::new(15, 0, 0), near_corner),
+            Vec3::new(480.0, 0.0, 0.0)
+        );
+    }
+
+    #[test]
+    fn the_stale_chunks_nearest_the_focus_go_first_counting_across_a_seam() {
+        // From near the corner, Chunk 15 is one Chunk away across the X seam, and Chunk 3 three.
+        let mut stale: HashSet<ChunkPos> = [ChunkPos::new(3, 0, 0), ChunkPos::new(15, 0, 0)]
+            .into_iter()
+            .collect();
+        let nearest = take_nearest(&mut stale, CellPos::new(5, 0, 5), PLANET, 1);
+        assert_eq!(nearest, [ChunkPos::new(15, 0, 0)]);
+        assert_eq!(stale.len(), 1);
+    }
 }

@@ -4,7 +4,9 @@
 //!
 //! P stops the clock and starts it again, and N runs one Tick while it is stopped. The panel's
 //! buttons do the same while Alt holds the cursor free. While the World is paused, the clock
-//! can't be changed: it stays as it was, to carry on as before once the World resumes.
+//! can't be changed: it stays as it was, to carry on as before once the World resumes. A World
+//! whose clock is locked (`SimBridge::clock_locked`), as the prototype Planet's is, starts with
+//! it stopped, and it can't be changed at all.
 
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
@@ -37,11 +39,15 @@ impl Plugin for DebugPanelPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<DebugPanel>()
             .init_resource::<SimClock>()
-            // Each World's clock starts running.
+            // Each World's clock starts running, unless it is locked.
             .add_systems(
                 OnEnter(Session::Open),
-                (|mut clock: ResMut<SimClock>| *clock = SimClock::default())
-                    .in_set(SessionSystems::Build),
+                (|mut clock: ResMut<SimClock>, bridge: Res<SimBridge>| {
+                    *clock = SimClock {
+                        paused: bridge.clock_locked(),
+                    };
+                })
+                .in_set(SessionSystems::Build),
             )
             .add_systems(
                 Update,
@@ -67,7 +73,8 @@ pub struct DebugPanel {
     pub shown: bool,
 }
 
-/// Whether the simulation's clock is stopped, as the debug panel last set it. It starts running.
+/// Whether the simulation's clock is stopped, as the debug panel last set it. It starts running,
+/// unless the World's clock is locked.
 #[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SimClock {
     pub paused: bool,
@@ -94,9 +101,14 @@ impl Clock<'_> {
         self.state.paused
     }
 
-    /// Whether the clock can be changed: only while the World runs.
+    /// Whether the clock can be changed: only while the World runs, and its clock isn't locked.
     fn usable(&self) -> bool {
-        *self.play.get() == Play::Running
+        *self.play.get() == Play::Running && !self.locked()
+    }
+
+    /// Whether the World's clock stays stopped, whatever the panel asks.
+    fn locked(&self) -> bool {
+        self.bridge.clock_locked()
     }
 
     fn apply(&mut self, action: ClockAction) {
@@ -194,7 +206,9 @@ fn draw_panel(
                     }
                 }
             });
-            if !world_runs {
+            if clock.locked() {
+                ui.weak("This Planet's clock stays stopped until Ticks follow its wrap.");
+            } else if !world_runs {
                 ui.weak("The World is paused. Its clock carries on as it was once it resumes.");
             }
             ui.separator();

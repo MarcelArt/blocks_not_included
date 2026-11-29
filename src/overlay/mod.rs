@@ -11,6 +11,9 @@
 //!
 //! Each World starts with no Overlay. Closing it despawns the Overlay's meshes and drops the
 //! meshing under way.
+//!
+//! On a Planet whose x and z wrap, the Overlay's meshes are kept by canonical Chunk address and
+//! drawn at the copy nearest the focus, as the normal look's are (`crate::render`).
 
 mod mesh;
 mod ramp;
@@ -27,7 +30,7 @@ use bevy_egui::input::egui_wants_any_keyboard_input;
 use bevy_egui::{EguiContexts, EguiPrimaryContextPass, egui};
 use sim::{ActiveRegion, ChunkPos, Phase};
 
-use crate::render::{ChunkMesh, ChunkNeighbourhood, face_neighbours, take_nearest};
+use crate::render::{ChunkMesh, ChunkNeighbourhood, drawn_at, face_neighbours, take_nearest};
 use crate::session::{Session, SessionSystems};
 use crate::settings::{Action, ActionInput, Bindings, Settings};
 use crate::sim_bridge::{Elements, SimFocus};
@@ -75,7 +78,15 @@ impl Plugin for OverlayPlugin {
                             .or_else(resource_exists_and_changed::<Elements>),
                     ),
                     set_background.run_if(resource_changed::<ShownOverlay>),
-                    (follow_world_view, start_meshing, finish_meshing).run_if(open.clone()),
+                    (
+                        follow_world_view,
+                        start_meshing,
+                        finish_meshing,
+                        follow_focus_round_the_planet
+                            .run_if(resource_exists_and_changed::<SimFocus>),
+                    )
+                        .chain()
+                        .run_if(open.clone()),
                 )
                     .chain(),
             )
@@ -157,8 +168,10 @@ impl OverlayMeshes {
         self.region.is_some_and(|region| region.contains(pos))
     }
 
-    /// Marks the Chunk at `pos` to be remeshed, if it is in the Active Region and `view`.
+    /// Marks the Chunk at `pos`, by any of its addresses, to be remeshed, if it is in the Active
+    /// Region and `view`.
     fn mark_stale(&mut self, pos: ChunkPos, view: &WorldView) {
+        let pos = view.bounds().canonical_chunk(pos);
         if self.in_region(pos) && view.chunk(pos).is_some() {
             self.stale.insert(pos);
         }
@@ -298,7 +311,13 @@ fn start_meshing(view: Res<WorldView>, focus: Res<SimFocus>, mut meshes: ResMut<
         return;
     };
     let pool = AsyncComputeTaskPool::get();
-    for pos in take_nearest(&mut meshes.stale, focus.0, MESHING_STARTS_PER_FRAME) {
+    let nearest = take_nearest(
+        &mut meshes.stale,
+        focus.0,
+        view.bounds(),
+        MESHING_STARTS_PER_FRAME,
+    );
+    for pos in nearest {
         let Some(neighbourhood) = ChunkNeighbourhood::gather(pos, |pos| view.chunk(pos).cloned())
         else {
             continue;
@@ -313,11 +332,14 @@ fn start_meshing(view: Res<WorldView>, focus: Res<SimFocus>, mut meshes: ResMut<
     }
 }
 
-/// Draws each Chunk whose meshing has finished, or stops drawing it if it has no faces.
+/// Draws each Chunk whose meshing has finished, at its copy nearest the focus, or stops drawing
+/// it if it has no faces.
 fn finish_meshing(
     mut commands: Commands,
     mut meshes: ResMut<OverlayMeshes>,
     mut mesh_assets: ResMut<Assets<Mesh>>,
+    view: Res<WorldView>,
+    focus: Res<SimFocus>,
 ) {
     let OverlayMeshes {
         material,
@@ -336,16 +358,13 @@ fn finish_meshing(
                     .insert(Mesh3d(mesh_assets.add(mesh)));
             }
             (Some(mesh), None) => {
-                let origin = pos.origin();
                 let entity = commands
                     .spawn((
                         OverlayMesh(pos),
                         DespawnOnExit(Session::Open),
                         Mesh3d(mesh_assets.add(mesh)),
                         MeshMaterial3d(material.clone()),
-                        Transform::from_translation(
-                            IVec3::new(origin.x, origin.y, origin.z).as_vec3(),
-                        ),
+                        Transform::from_translation(drawn_at(view.bounds(), pos, focus.0)),
                         NotShadowCaster,
                     ))
                     .id();
@@ -359,6 +378,24 @@ fn finish_meshing(
         }
         false
     });
+}
+
+/// On a Planet, as the focus moves, draws each Chunk's Overlay at its copy nearest the focus
+/// again, as `crate::render` does each Chunk's normal look.
+fn follow_focus_round_the_planet(
+    view: Res<WorldView>,
+    focus: Res<SimFocus>,
+    mut meshes: Query<(&OverlayMesh, &mut Transform)>,
+) {
+    if !view.bounds().is_wrapped() {
+        return;
+    }
+    for (mesh, mut transform) in &mut meshes {
+        let at = drawn_at(view.bounds(), mesh.0, focus.0);
+        if transform.translation != at {
+            transform.translation = at;
+        }
+    }
 }
 
 /// While an Overlay is shown, hides the normal look of every Chunk.

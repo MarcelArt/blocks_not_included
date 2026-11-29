@@ -221,13 +221,20 @@ impl<'a> Grid<'a> {
 impl Cells for Grid<'_> {
     fn cell(&self, pos: CellPos) -> Cell {
         let (chunk, index) = locate(pos);
+        let region = self.layout.region;
         match self
             .layout
             .place(chunk)
             .and_then(|place| self.cells_by_place[place])
         {
             Some(cells) => cells[index],
-            None if self.layout.region.contains(chunk) => Cell::VACUUM,
+            // Chunks are stored by their canonical addresses, so on a Planet a Cell across a seam
+            // has a position no stored Chunk holds. Until phenomena follow the wrap
+            // (`docs/plans/27-wrapped-simulation.md`), it lies beyond a seam that is sealed and
+            // insulated like the Active Region's edge.
+            None if region.contains(chunk) && region.bounds().canonical_chunk(chunk) == chunk => {
+                Cell::VACUUM
+            }
             None => Cell::SEALED_EDGE,
         }
     }

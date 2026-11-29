@@ -53,8 +53,16 @@ The value that determines a World's initial generation under a given set of rule
 **Planet**:
 A body within a World that the player can land on and explore. Each Planet has its own size, terrain, resources, and local conditions such as temperature and atmosphere.
 
+**Seam**:
+Where two opposite edges of a Planet meet, along x or along z. Walking off one edge brings the player back onto the other, with no break in the ground.
+_Avoid_: edge, border, wrap line
+
 **Chunk**:
 A fixed-size cube of Cells. It is the unit in which the world is generated, loaded and simulated.
+
+**Canonical Address**:
+The one position of a Cell or Chunk whose x and z lie within its Planet, from 0 up to the Planet's size. Positions whole laps away along x or z name the same Cell or Chunk.
+_Avoid_: true position, real coordinates, wrapped position
 
 **Active Region**:
 The box of Chunks around the player that is simulated. Its boundary is sealed and insulated, so no Mass or heat crosses into a Dormant Chunk.

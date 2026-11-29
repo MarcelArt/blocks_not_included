@@ -162,6 +162,10 @@ The workspace uses **Bevy 0.20.1**, released in October 2026. Most tutorials and
 - **Agent checks in a real window.** A harness in `PreUpdate` that sets `Window::focused = true` before the input policy runs keeps gameplay input on in a window without focus.
 - **Mutation testing with cargo.** Cargo decides what to rebuild by modification time. Restoring a mutated file from a backup copied before the mutation gives it an older time than the last build, so cargo keeps the mutated build. Touch the file after restoring it.
 
+## Found in step 26
+
+- **A screenshot needs frames after it.** `Screenshot::primary_window()` is read back over the next frames. A harness that writes `AppExit` on the frame it spawns one loses the file, so wait a second before quitting.
+
 ## Threads and tasks
 
 - On this 8-thread laptop, Bevy's defaults are 4 compute threads, 2 async-compute threads and 2 IO threads. The sim runs on its own thread (ADR 0003) with its own sized pool (step 08), so leave Bevy's pools at their defaults unless you have a measurement that says otherwise.

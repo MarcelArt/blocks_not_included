@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
+use crate::bounds::Bounds;
 use crate::cell::{Cell, CellPos};
 use crate::checkpoint::{Checkpoint, CheckpointError, ChunkCheckpoint, ChunkContents};
 use crate::chunk::{ActiveChunks, CHUNK_VOLUME, Chunk, ChunkPos, fingerprint, locate};
@@ -71,9 +72,16 @@ pub struct SimStats {
 ///
 /// Between Ticks, [`checkpoint`](Self::checkpoint) captures it, and [`restore`](Self::restore)
 /// builds a simulation from a checkpoint that carries on exactly as it would have.
+///
+/// Its world goes on without end along x and z, or wraps around a Planet
+/// ([`with_bounds`](Self::with_bounds)). On a Planet, every method that takes a Cell's or a
+/// Chunk's position takes any of its addresses, and finds the one Cell or Chunk stored by its
+/// canonical address (`bounds.rs`). The focus stays where it is sent, in continuous local
+/// coordinates, and the Active Region follows it there.
 pub struct Simulation {
     elements: ElementTable,
     settings: SimSettings,
+    bounds: Bounds,
     source: Box<dyn ChunkSource>,
     /// The stored Chunks of the Active Region, which every phenomenon works on.
     active: ActiveChunks,
@@ -103,15 +111,38 @@ impl Simulation {
         Self::with_source(elements, Box::new(VacuumSource))
     }
 
-    /// A world whose Chunks come from `source`. The Active Region around the default focus, the
-    /// origin, is loaded straight away.
+    /// A world without end along x and z, whose Chunks come from `source`. The Active Region
+    /// around the default focus, the origin, is loaded straight away.
     pub fn with_source(elements: ElementTable, source: Box<dyn ChunkSource>) -> Self {
+        Self::with_bounds(elements, source, Bounds::INFINITE)
+    }
+
+    /// A world reaching as far along x and z as `bounds` say, whose Chunks come from `source`,
+    /// which is asked for each Chunk by its canonical address. The Active Region around the
+    /// default focus, the origin, is loaded straight away.
+    ///
+    /// Until the simulation follows the wrap (`docs/plans/27-wrapped-simulation.md`), a Tick
+    /// treats each seam as sealed and insulated, like the Active Region's edge.
+    ///
+    /// # Panics
+    ///
+    /// If the default Active Region, 4 Chunks along x and z, is wider than the Planet.
+    pub fn with_bounds(
+        elements: ElementTable,
+        source: Box<dyn ChunkSource>,
+        bounds: Bounds,
+    ) -> Self {
         let settings = SimSettings::default();
+        assert!(
+            bounds.fits_active_region(settings.active_region_chunks),
+            "the default Active Region is wider than {bounds:?}"
+        );
         let focus = CellPos::new(0, 0, 0);
         let placement = Placement::around(focus, settings.active_region_chunks);
         let mut sim = Self {
             elements,
             settings,
+            bounds,
             source,
             active: ActiveChunks::new(ActiveRegion::EMPTY),
             dormant: HashMap::new(),
@@ -124,7 +155,7 @@ impl Simulation {
             threads: DEFAULT_THREADS,
             pool: None,
         };
-        sim.move_region(placement.region());
+        sim.move_region(placement.region(bounds));
         sim
     }
 
@@ -140,6 +171,9 @@ impl Simulation {
     /// `elements` must hold every Element the checkpoint names, at the same position, and may
     /// append more, as [`replace_elements`](Self::replace_elements) allows. Like
     /// [`new`](Self::new), this doesn't [validate](ElementTable::validate) the table.
+    ///
+    /// The restored world goes on without end along x and z: a Planet's checkpoint can't be
+    /// restored yet (`docs/phase-3-plans.md`).
     ///
     /// Rejects a checkpoint that doesn't fit the rules or the source, or that breaks the Cell
     /// invariants, before anything is built. The source is asked for the Chunks of the Active
@@ -167,12 +201,14 @@ impl Simulation {
                 placement_min: checkpoint.placement_min,
             });
         }
-        let region = placement.region();
+        let bounds = Bounds::INFINITE;
+        let region = placement.region(bounds);
         checkpoint.validate_chunks(region)?;
 
         let mut sim = Self {
             elements,
             settings,
+            bounds,
             source,
             active: ActiveChunks::new(region),
             dormant: HashMap::new(),
@@ -265,9 +301,28 @@ impl Simulation {
     /// since a Chunk at rest under the old values may not be under the new ones. A new Active
     /// Region size takes effect at once, with the box best centred on the focus.
     ///
-    /// Rejects settings that fail [`SimSettings::validate`], keeping the previous ones.
+    /// Rejects settings that fail [`SimSettings::validate`], or whose Active Region is wider than
+    /// the Planet along x or z, keeping the previous ones.
     pub fn set_settings(&mut self, settings: SimSettings) -> Result<(), SettingsError> {
         settings.validate()?;
+        if !self
+            .bounds
+            .fits_active_region(settings.active_region_chunks)
+        {
+            let [planet_x, _] =
+                (self.bounds.wrap_chunks()).expect("only a Planet can be too narrow");
+            let [along_x, _, along_z] = settings.active_region_chunks;
+            let (value, allowed) = if along_x > planet_x {
+                (along_x, "no more than the Planet's size along x")
+            } else {
+                (along_z, "no more than the Planet's size along z")
+            };
+            return Err(SettingsError {
+                setting: "active_region_chunks",
+                value: f64::from(value),
+                allowed,
+            });
+        }
         let resized = settings.active_region_chunks != self.settings.active_region_chunks;
         self.settings = settings;
         for chunk in self.active.values_mut() {
@@ -275,7 +330,7 @@ impl Simulation {
         }
         if resized {
             self.placement = Placement::around(self.focus, self.settings.active_region_chunks);
-            self.move_region(self.placement.region());
+            self.move_region(self.placement.region(self.bounds));
         }
         Ok(())
     }
@@ -323,10 +378,13 @@ impl Simulation {
     /// Moves the focus of the Active Region to `pos`, such as the player's Cell. The Active
     /// Region follows with hysteresis (see `region.rs`), so walking back and forth doesn't shift
     /// it. Chunks entering it are loaded and woken; Chunks leaving it become Dormant.
+    ///
+    /// On a Planet, `pos` stays as it is, in continuous local coordinates, and the Active
+    /// Region's box follows it there, across seams and laps.
     pub fn focus_on(&mut self, pos: CellPos) {
         self.focus = pos;
         self.placement = self.placement.follow(pos);
-        self.move_region(self.placement.region());
+        self.move_region(self.placement.region(self.bounds));
     }
 
     /// The focus of the Active Region, as [`focus_on`](Self::focus_on) last moved it. It starts
@@ -339,10 +397,16 @@ impl Simulation {
         self.active.region
     }
 
+    /// How far the world reaches along x and z.
+    pub fn bounds(&self) -> Bounds {
+        self.bounds
+    }
+
     /// Loads the Chunk at `chunk` without making it active, for render distance: outside the
     /// Active Region it is Dormant. Does nothing if it is loaded already, or if it lies outside
     /// the world's vertical limits.
     pub fn load(&mut self, chunk: ChunkPos) {
+        let chunk = self.bounds.canonical_chunk(chunk);
         if is_in_world(chunk)
             && !self.is_loaded(chunk)
             && let Some(loaded) = self.generate(chunk)
@@ -358,7 +422,7 @@ impl Simulation {
     /// takes effect once the Chunk is active. Outside the world's vertical limits, where no Chunk
     /// is ever loaded, nothing happens.
     pub fn set(&mut self, pos: CellPos, cell: Cell) {
-        let (chunk_pos, index) = locate(pos);
+        let (chunk_pos, index) = self.locate(pos);
         let Some(chunk) = self.stored_mut(chunk_pos) else {
             return;
         };
@@ -380,7 +444,7 @@ impl Simulation {
 
     /// The Cell at `pos`. A Cell in a Chunk that isn't loaded reads as Vacuum.
     pub fn get(&self, pos: CellPos) -> Cell {
-        let (chunk, index) = locate(pos);
+        let (chunk, index) = self.locate(pos);
         self.stored(chunk)
             .map_or(Cell::VACUUM, |chunk| chunk.cells[index])
     }
@@ -496,15 +560,17 @@ impl Simulation {
         }
     }
 
-    /// Whether the Chunk at `chunk` is loaded. Every Chunk of the Active Region is.
+    /// Whether the Chunk at `chunk`, its canonical address, is loaded. Every Chunk of the Active
+    /// Region is.
     fn is_loaded(&self, chunk: ChunkPos) -> bool {
         self.active.region.contains(chunk)
             || self.dormant.contains_key(&chunk)
             || self.vacuum_only.contains(&chunk)
     }
 
-    /// Generates the never-loaded Chunk at `chunk` with the source. A Chunk of nothing but
-    /// Vacuum isn't stored, so it gives `None`. Any other is listed as changed, so it gets drawn.
+    /// Generates the never-loaded Chunk at `chunk`, its canonical address, with the source. A
+    /// Chunk of nothing but Vacuum isn't stored, so it gives `None`. Any other is listed as
+    /// changed, so it gets drawn.
     fn generate(&mut self, chunk: ChunkPos) -> Option<Chunk> {
         let Some(cells) = self.generate_cells(chunk) else {
             self.vacuum_only.insert(chunk);
@@ -559,14 +625,21 @@ impl Simulation {
             .all(|(generated, cell)| generated.is_identical(cell))
     }
 
-    /// The stored Chunk at `chunk`, if it is loaded.
+    /// The canonical Chunk containing the Cell at `pos`, and the Cell's index within it.
+    fn locate(&self, pos: CellPos) -> (ChunkPos, usize) {
+        locate(self.bounds.canonical_cell(pos))
+    }
+
+    /// The stored Chunk at `chunk`, by any of its addresses, if it is loaded.
     fn stored(&self, chunk: ChunkPos) -> Option<&Chunk> {
+        let chunk = self.bounds.canonical_chunk(chunk);
         self.active.get(&chunk).or_else(|| self.dormant.get(&chunk))
     }
 
-    /// The stored Chunk at `chunk`, loaded first if it never was, and stored if it held nothing
-    /// but Vacuum. `None` outside the world's vertical limits.
+    /// The stored Chunk at `chunk`, its canonical address, loaded first if it never was, and
+    /// stored if it held nothing but Vacuum. `None` outside the world's vertical limits.
     fn stored_mut(&mut self, chunk: ChunkPos) -> Option<&mut Chunk> {
+        debug_assert_eq!(chunk, self.bounds.canonical_chunk(chunk));
         if !is_in_world(chunk) {
             return None;
         }

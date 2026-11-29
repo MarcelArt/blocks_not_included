@@ -18,6 +18,12 @@
 //! of a Chunk, so crossing a Chunk border never shifts the box at all; with an odd number it is a
 //! Chunk border.
 //!
+//! # Around a Planet
+//!
+//! On a Planet whose x and z wrap (`bounds.rs`), the box sits in the focus's continuous local
+//! coordinates, as it would without a wrap, and may straddle a seam. It holds each Chunk by its
+//! canonical address, and holds no Chunk twice, since it is never wider than the Planet.
+//!
 //! # World limits
 //!
 //! Chunks below [`WORLD_BOTTOM_Y`], or at or above [`WORLD_TOP_Y`], are never loaded. Near a
@@ -25,6 +31,7 @@
 //! world's floor and ceiling as the Active Region's sealed edge. Only the ceiling lets anything
 //! through: gas in the top layer escapes to space (`gas.rs`).
 
+use crate::bounds::Bounds;
 use crate::cell::CellPos;
 use crate::chunk::{CHUNK_SIZE, ChunkPos};
 
@@ -61,10 +68,14 @@ pub(crate) const fn top_chunk_y() -> i32 {
 ///
 /// It never reaches past the world's vertical limits. If the focus is so far above or below the
 /// world that the box misses it entirely, the Active Region is empty.
+///
+/// On a Planet, `min` and `max` are local addresses, and the box may straddle a seam; it holds
+/// each Chunk once, whichever of its addresses is asked about (`bounds.rs`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ActiveRegion {
     min: ChunkPos,
     max: ChunkPos,
+    bounds: Bounds,
 }
 
 impl ActiveRegion {
@@ -72,33 +83,46 @@ impl ActiveRegion {
     pub(crate) const EMPTY: ActiveRegion = ActiveRegion {
         min: ChunkPos::new(0, 0, 0),
         max: ChunkPos::new(-1, -1, -1),
+        bounds: Bounds::INFINITE,
     };
 
-    /// The Chunk with the smallest x, y and z.
+    /// The Chunk with the smallest x, y and z, by its local address.
     pub fn min(self) -> ChunkPos {
         self.min
     }
 
-    /// The Chunk with the largest x, y and z.
+    /// The Chunk with the largest x, y and z, by its local address.
     pub fn max(self) -> ChunkPos {
         self.max
+    }
+
+    /// How far the world reaches along x and z.
+    pub fn bounds(self) -> Bounds {
+        self.bounds
     }
 
     pub fn is_empty(self) -> bool {
         self.min.x > self.max.x || self.min.y > self.max.y || self.min.z > self.max.z
     }
 
+    /// Whether the Chunk at `chunk`, by any of its addresses, lies in the region.
     pub fn contains(self, chunk: ChunkPos) -> bool {
+        // The address at or just past `min`, which lies in the box if any address does: the box
+        // is never wider than the Planet.
+        let chunk = self.bounds.copy_from(chunk, self.min);
         (self.min.x..=self.max.x).contains(&chunk.x)
             && (self.min.y..=self.max.y).contains(&chunk.y)
             && (self.min.z..=self.max.z).contains(&chunk.z)
     }
 
-    /// Every Chunk in the region, sorted by x, then y, then z.
+    /// Every Chunk in the region, by its canonical address, in the order of their local
+    /// addresses: by x, then y, then z.
     pub fn chunks(self) -> impl Iterator<Item = ChunkPos> {
-        let (min, max) = (self.min, self.max);
+        let (min, max, bounds) = (self.min, self.max, self.bounds);
         (min.x..=max.x).flat_map(move |x| {
-            (min.y..=max.y).flat_map(move |y| (min.z..=max.z).map(move |z| ChunkPos::new(x, y, z)))
+            (min.y..=max.y).flat_map(move |y| {
+                (min.z..=max.z).map(move |z| bounds.canonical_chunk(ChunkPos::new(x, y, z)))
+            })
         })
     }
 }
@@ -171,14 +195,20 @@ impl Placement {
         }
     }
 
-    /// The Active Region: this box, cut off at the world's vertical limits.
-    pub fn region(self) -> ActiveRegion {
+    /// The Active Region in a world reaching as far as `bounds` say: this box, cut off at the
+    /// world's vertical limits. The box must be no wider than the Planet, if `bounds` wrap.
+    pub fn region(self, bounds: Bounds) -> ActiveRegion {
         let [x, y, z] = self.size;
+        debug_assert!(
+            bounds.fits_active_region(self.size()),
+            "{self:?} is wider than {bounds:?}"
+        );
         let min = self.min;
         let max = min.offset((x - 1, y - 1, z - 1));
         ActiveRegion {
             min: ChunkPos::new(min.x, min.y.max(BOTTOM_CHUNK_Y), min.z),
             max: ChunkPos::new(max.x, max.y.min(TOP_CHUNK_Y - 1), max.z),
+            bounds,
         }
     }
 }

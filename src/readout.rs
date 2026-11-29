@@ -1,10 +1,13 @@
 //! The crosshair, and the readout panel in the top-right corner. The panel shows the Cell in view
 //! (the Target) and the Cell at the player's eyes (At head), as the game last heard them from the
 //! simulation: up to one Tick old (ADR 0003).
+//!
+//! On a Planet whose x and z wrap, each Cell's canonical X and Z show beside its local position,
+//! so a seam crossing is easy to see: they jump from 511 to 0 as the local X runs on to 512.
 
 use bevy::prelude::*;
 use bevy_egui::{EguiContexts, EguiPrimaryContextPass, egui};
-use sim::{Cell, ElementTable, Phase};
+use sim::{Bounds, Cell, ElementTable, Phase};
 
 use crate::player::raycast::REACH;
 use crate::player::{AwaitingSpawn, Player};
@@ -66,11 +69,12 @@ fn draw_readout(
         .show(contexts.ctx_mut()?, |ui| {
             // Wide enough for most values, so the panel doesn't jitter as they change.
             ui.set_min_width(190.0);
+            let bounds = view.bounds();
             ui.strong("Target");
             match **aim {
                 Some(hit) => {
                     let cell = view.cell(cell_pos(hit.cell));
-                    cell_rows(ui, "target", hit.cell, cell, &elements);
+                    cell_rows(ui, "target", hit.cell, bounds, cell, &elements);
                 }
                 None => {
                     ui.weak(format!("Nothing solid or liquid within {REACH} m"));
@@ -81,7 +85,8 @@ fn draw_readout(
             match eyes.single() {
                 Ok(eyes) => {
                     let pos = eyes.translation.floor().as_ivec3();
-                    cell_rows(ui, "at head", pos, view.cell(cell_pos(pos)), &elements);
+                    let cell = view.cell(cell_pos(pos));
+                    cell_rows(ui, "at head", pos, bounds, cell, &elements);
                 }
                 Err(_) => {
                     ui.weak("Waiting to spawn");
@@ -91,13 +96,26 @@ fn draw_readout(
     Ok(())
 }
 
-/// Rows naming the Cell at `pos`, `cell` as the world view holds it, and its Element, Phase,
-/// Mass and temperature. A gas's Mass is its pressure. Vacuum has neither Mass nor temperature.
-fn cell_rows(ui: &mut egui::Ui, id: &str, pos: IVec3, cell: Option<Cell>, elements: &ElementTable) {
+/// Rows naming the Cell at `pos`, its canonical X and Z in a world of `bounds` that wraps, `cell`
+/// as the world view holds it, and its Element, Phase, Mass and temperature. A gas's Mass is its
+/// pressure. Vacuum has neither Mass nor temperature.
+fn cell_rows(
+    ui: &mut egui::Ui,
+    id: &str,
+    pos: IVec3,
+    bounds: Bounds,
+    cell: Option<Cell>,
+    elements: &ElementTable,
+) {
     egui::Grid::new(id).num_columns(2).show(ui, |ui| {
         ui.weak("Cell");
         ui.weak(format!("({}, {}, {})", pos.x, pos.y, pos.z));
         ui.end_row();
+        if let Some(canonical) = canonical_x_z(bounds, pos) {
+            ui.label("Canonical X/Z");
+            ui.label(canonical);
+            ui.end_row();
+        }
         let Some(cell) = cell else {
             ui.label("Not loaded");
             ui.end_row();
@@ -137,6 +155,15 @@ fn phase_name(phase: Phase) -> &'static str {
 
 fn cell_pos(cell: IVec3) -> sim::CellPos {
     sim::CellPos::new(cell.x, cell.y, cell.z)
+}
+
+/// The canonical X and Z of the Cell at `pos`, as "X, Z", in a world of `bounds` that wraps.
+/// `None` in a world without end, where every position is its own.
+pub fn canonical_x_z(bounds: Bounds, pos: IVec3) -> Option<String> {
+    bounds.is_wrapped().then(|| {
+        let canonical = bounds.canonical_cell(cell_pos(pos));
+        format!("{}, {}", canonical.x, canonical.z)
+    })
 }
 
 /// `temperature_k` for the readout, in degrees Celsius to two decimal places.
@@ -223,6 +250,25 @@ mod tests {
         assert_eq!(format_mass(1_000_001), "1 t");
         // The most a Cell can hold: 4,294,967,295 g ≈ 4,295 t.
         assert_eq!(format_mass(u32::MAX), "4,295 t");
+    }
+
+    #[test]
+    fn a_wrapped_planet_shows_each_cells_canonical_x_and_z() {
+        // 512 Cells around: local −1 is 511, and 512 is 0 again, at the corner too.
+        let planet = Bounds::wrapped(16, 16);
+        assert_eq!(
+            canonical_x_z(planet, IVec3::new(-1, 4, 512)),
+            Some("511, 0".to_owned())
+        );
+        assert_eq!(
+            canonical_x_z(planet, IVec3::new(600, -9, 3)),
+            Some("88, 3".to_owned())
+        );
+        // Without end, there is nothing more to show.
+        assert_eq!(
+            canonical_x_z(Bounds::INFINITE, IVec3::new(-1, 4, 512)),
+            None
+        );
     }
 
     #[test]

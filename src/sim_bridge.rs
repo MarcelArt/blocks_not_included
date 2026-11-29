@@ -33,6 +33,14 @@
 //! Render distance holds about a thousand Chunks, which take seconds to generate. So the thread
 //! loads them between Ticks, one at a time and nearest the focus first, rather than holding up
 //! the clock.
+//!
+//! # Around a Planet
+//!
+//! On a Planet whose x and z wrap (`sim::Bounds`), the focus and render distance stay in
+//! continuous local coordinates, and every Chunk the thread sends the game is sent once, by its
+//! canonical address. Render distance never holds a Chunk twice: across a Planet narrower than it,
+//! it narrows to fit. The prototype Planet's clock stays stopped, whatever the debug panel asks,
+//! until the simulation follows the wrap (`docs/plans/27-wrapped-simulation.md`).
 
 use std::collections::{HashSet, VecDeque};
 use std::ops::ControlFlow;
@@ -46,11 +54,11 @@ use bevy::prelude::*;
 // with, is stable. Bevy depends on it already, so it costs no extra build time.
 use crossbeam_channel::{Receiver, Sender, TryRecvError};
 use sim::{
-    ActiveRegion, CHUNK_SIZE, Cell, CellPos, Checkpoint, CheckpointError, ChunkPos, ChunkSource,
-    Edit, ElementError, ElementTable, Phase, SettingsError, SimSettings, SimStats, Simulation,
-    WORLD_BOTTOM_Y, WORLD_TOP_Y,
+    ActiveRegion, Bounds, CHUNK_SIZE, Cell, CellPos, Checkpoint, CheckpointError, ChunkPos,
+    ChunkSource, Edit, ElementError, ElementTable, Phase, SettingsError, SimSettings, SimStats,
+    Simulation, WORLD_BOTTOM_Y, WORLD_TOP_Y,
 };
-use worldgen::{Generator, MissingElements};
+use worldgen::{Generator, MissingElements, PrototypePlanet};
 
 use crate::session::{Play, Session, SessionSystems};
 use crate::world::{WorldView, locate};
@@ -87,9 +95,11 @@ pub enum SimCommand {
     },
     /// Stops the clock. Edits still apply, and Chunks still load.
     Pause,
-    /// Starts the clock again. The next Tick follows one [`TICK_INTERVAL`] later.
+    /// Starts the clock again. The next Tick follows one [`TICK_INTERVAL`] later. Ignored while
+    /// the clock is locked ([`SimBridge::clock_locked`]).
     Resume,
-    /// While the clock is stopped, runs exactly one Tick. Ignored while it runs.
+    /// While the clock is stopped, runs exactly one Tick. Ignored while it runs, and while it is
+    /// locked.
     Step,
     /// Replaces the Element table, as [`Simulation::replace_elements`] does. The answer arrives
     /// as a [`ReplaceOutcome`], and [`Elements`] holds the table once it is accepted.
@@ -209,16 +219,19 @@ pub struct SimStart {
     focus: CellPos,
     /// The Ticks the simulation has run before it starts.
     tick_count: u64,
+    /// Whether the clock stays stopped, whatever the debug panel asks.
+    clock_locked: bool,
     start: Start,
 }
 
 /// How the simulation thread gets its simulation.
 enum Start {
-    /// It makes a new one, whose Chunks come from `source`.
+    /// It makes a new one, reaching as far as `bounds` say, whose Chunks come from `source`.
     Fresh {
         elements: ElementTable,
         settings: SimSettings,
         source: Box<dyn ChunkSource>,
+        bounds: Bounds,
     },
     /// It takes this one: restored from a checkpoint, or built and focused already.
     Built(Box<Simulation>),
@@ -263,23 +276,56 @@ impl SimStart {
         ))
     }
 
+    /// The prototype Planet (`docs/plans/26-wrapped-planet.md`), whose x and z wrap, simulated
+    /// with `elements` under `settings`. Its focus starts at [`PrototypePlanet::SPAWN`], and its
+    /// clock stays stopped ([`SimBridge::clock_locked`]) until the simulation follows the wrap.
+    /// It isn't generated from a World Seed, so its captures name no [`Generation`].
+    ///
+    /// Fails if `elements` lacks one the Planet is made of.
+    ///
+    /// # Panics
+    ///
+    /// If `settings` are invalid, or their Active Region is wider than the Planet.
+    pub fn planet_prototype(
+        elements: ElementTable,
+        settings: SimSettings,
+    ) -> Result<Self, MissingElements> {
+        let source = PrototypePlanet::new(&elements)?;
+        let bounds = PrototypePlanet::BOUNDS;
+        check(&settings, bounds);
+        Ok(Self {
+            focus: PrototypePlanet::SPAWN,
+            tick_count: 0,
+            generation: None,
+            clock_locked: true,
+            start: Start::Fresh {
+                elements: elements.clone(),
+                settings,
+                source: Box::new(source),
+                bounds,
+            },
+            elements,
+        })
+    }
+
     fn starting_fresh(
         elements: ElementTable,
         settings: SimSettings,
         source: Box<dyn ChunkSource>,
         generation: Option<Generation>,
     ) -> Self {
-        if let Err(err) = settings.validate() {
-            panic!("invalid simulation settings: {err}");
-        }
+        let bounds = Bounds::INFINITE;
+        check(&settings, bounds);
         Self {
             focus: just_above_surface(&*source, &elements, 0, 0),
             tick_count: 0,
             generation,
+            clock_locked: false,
             start: Start::Fresh {
                 elements: elements.clone(),
                 settings,
                 source,
+                bounds,
             },
             elements,
         }
@@ -308,6 +354,7 @@ impl SimStart {
             generation,
             focus: sim.focus(),
             tick_count,
+            clock_locked: false,
             start: Start::Built(Box::new(sim)),
         })
     }
@@ -315,6 +362,14 @@ impl SimStart {
     /// Where the focus starts.
     pub fn focus(&self) -> CellPos {
         self.focus
+    }
+
+    /// How far the world reaches along x and z.
+    pub fn bounds(&self) -> Bounds {
+        match &self.start {
+            Start::Fresh { bounds, .. } => *bounds,
+            Start::Built(sim) => sim.bounds(),
+        }
     }
 
     /// Moves where the focus starts.
@@ -347,6 +402,7 @@ impl SimStart {
             generation,
             focus,
             tick_count,
+            clock_locked,
             start,
         } = self;
         let sim = match start {
@@ -354,8 +410,9 @@ impl SimStart {
                 elements,
                 settings,
                 source,
+                bounds,
             } => {
-                let mut sim = build(elements, settings, source);
+                let mut sim = build(elements, settings, source, bounds);
                 sim.focus_on(focus);
                 sim
             }
@@ -367,22 +424,36 @@ impl SimStart {
             generation,
             focus,
             tick_count,
+            clock_locked,
             start: Start::Built(Box::new(sim)),
         };
         (start, capture)
     }
 }
 
-/// A new simulation of `elements` under `settings`, whose Chunks come from `source`. The settings
-/// were validated as the [`SimStart`] was built.
+/// Panics unless `settings` are valid, with an Active Region that fits within `bounds`.
+fn check(settings: &SimSettings, bounds: Bounds) {
+    if let Err(err) = settings.validate() {
+        panic!("invalid simulation settings: {err}");
+    }
+    assert!(
+        bounds.fits_active_region(settings.active_region_chunks),
+        "invalid simulation settings: the Active Region of {:?} Chunks is wider than the Planet",
+        settings.active_region_chunks
+    );
+}
+
+/// A new simulation of `elements` under `settings`, reaching as far as `bounds` say, whose Chunks
+/// come from `source`. The settings were checked as the [`SimStart`] was built.
 fn build(
     elements: ElementTable,
     settings: SimSettings,
     source: Box<dyn ChunkSource>,
+    bounds: Bounds,
 ) -> Simulation {
-    let mut sim = Simulation::with_source(elements, source);
+    let mut sim = Simulation::with_bounds(elements, source, bounds);
     sim.set_settings(settings)
-        .expect("SimStart validated the settings");
+        .expect("SimStart checked the settings");
     sim
 }
 
@@ -452,13 +523,16 @@ fn start_simulation(world: &mut World) {
     let PendingSim(start) = world
         .remove_resource::<PendingSim>()
         .expect("a World opens through `OpenWorld`, which says what it starts from");
+    let start = start.into_inner().unwrap_or_else(PoisonError::into_inner);
+    let bounds = start.bounds();
     let SimStart {
         elements,
         generation,
         focus,
         tick_count,
+        clock_locked,
         start,
-    } = start.into_inner().unwrap_or_else(PoisonError::into_inner);
+    } = start;
     world.insert_resource(Elements(elements));
     world.insert_resource(SimFocus(focus));
     world.insert_resource(SimReport {
@@ -466,9 +540,9 @@ fn start_simulation(world: &mut World) {
         ..default()
     });
     world.insert_resource(TickRate::default());
-    world.insert_resource(WorldView::default());
+    world.insert_resource(WorldView::new(bounds));
     world.insert_resource(BridgeState::default());
-    world.insert_resource(SimBridge::spawn(start, generation));
+    world.insert_resource(SimBridge::spawn(start, generation, clock_locked));
 }
 
 /// Shuts the simulation thread down as the World closes, and removes the World's resources.
@@ -494,6 +568,7 @@ pub struct SimBridge {
     freeze: Freeze,
     /// The number the next freeze asks the thread to answer with.
     next_freeze: u64,
+    clock_locked: bool,
 }
 
 /// Whether the game has frozen the simulation.
@@ -509,8 +584,8 @@ enum Freeze {
 }
 
 impl SimBridge {
-    /// Starts the simulation thread.
-    fn spawn(start: Start, generation: Option<Generation>) -> Self {
+    /// Starts the simulation thread, with its clock stopped for good if `clock_locked`.
+    fn spawn(start: Start, generation: Option<Generation>, clock_locked: bool) -> Self {
         let (commands, command_receiver) = crossbeam_channel::unbounded();
         let (update_sender, updates) = crossbeam_channel::unbounded();
         let thread = thread::Builder::new()
@@ -521,10 +596,15 @@ impl SimBridge {
                         elements,
                         settings,
                         source,
-                    } => build(elements, settings, source),
+                        bounds,
+                    } => build(elements, settings, source, bounds),
                     Start::Built(sim) => *sim,
                 };
-                SimThread::new(sim, generation, command_receiver, update_sender).run();
+                let mut thread = SimThread::new(sim, generation, command_receiver, update_sender);
+                if clock_locked {
+                    thread.lock_clock();
+                }
+                thread.run();
             })
             .expect("the simulation thread starts");
         Self {
@@ -533,7 +613,15 @@ impl SimBridge {
             thread: Some(thread),
             freeze: Freeze::Unfrozen,
             next_freeze: 0,
+            clock_locked,
         }
+    }
+
+    /// Whether the clock stays stopped, whatever the debug panel asks: [`SimCommand::Resume`]
+    /// and [`SimCommand::Step`] are ignored. The prototype Planet's is, until the simulation
+    /// follows the wrap. Edits still apply, and Chunks still load.
+    pub fn clock_locked(&self) -> bool {
+        self.clock_locked
     }
 
     /// Sends `command` to the simulation thread. Does nothing once the thread has ended.
@@ -794,6 +882,8 @@ struct SimThread {
     updates: Sender<SimUpdate>,
     /// Whether the clock is stopped.
     paused: bool,
+    /// Whether the clock stays stopped, whatever the game asks.
+    clock_locked: bool,
     /// Whether the game has paused, which holds off Ticks whatever the clock says.
     frozen: bool,
     /// The Ticks run so far.
@@ -832,6 +922,7 @@ impl SimThread {
             commands,
             updates,
             paused: false,
+            clock_locked: false,
             frozen: false,
             tick_count: 0,
             next_tick: Instant::now() + TICK_INTERVAL,
@@ -840,6 +931,12 @@ impl SimThread {
             to_show: VecDeque::new(),
             region_sent: None,
         }
+    }
+
+    /// Stops the clock for good: Resume and Step are ignored from now on.
+    fn lock_clock(&mut self) {
+        self.paused = true;
+        self.clock_locked = true;
     }
 
     fn run(mut self) {
@@ -904,11 +1001,11 @@ impl SimThread {
             SimCommand::Focus(pos) => self.focus_on(pos),
             SimCommand::LoadAround { center, radius } => self.show_around(center, radius),
             SimCommand::Pause => self.paused = true,
-            SimCommand::Resume if self.paused => {
+            SimCommand::Resume if self.paused && !self.clock_locked => {
                 self.paused = false;
                 self.next_tick = Instant::now() + TICK_INTERVAL;
             }
-            SimCommand::Step if self.paused && !self.frozen => self.tick(),
+            SimCommand::Step if self.paused && !self.frozen && !self.clock_locked => self.tick(),
             SimCommand::Resume | SimCommand::Step => {}
             SimCommand::Freeze(request) => {
                 self.frozen = true;
@@ -991,9 +1088,11 @@ impl SimThread {
     }
 
     /// Moves render distance to `radius` around `center`: Chunks beyond it leave the game's view,
-    /// and Chunks within it that the game lacks are queued to be shown.
+    /// and Chunks within it that the game lacks are queued to be shown, by their canonical
+    /// addresses.
     fn show_around(&mut self, center: ChunkPos, radius: RenderDistance) {
-        let view = ChunkBox::around(center, radius);
+        let bounds = self.sim.bounds();
+        let view = ChunkBox::around(center, radius, bounds);
         let mut leaving: Vec<ChunkPos> = self
             .shown
             .iter()
@@ -1006,11 +1105,13 @@ impl SimThread {
             self.send(SimUpdate::ChunkLeftView(pos));
         }
         let mut entering: Vec<ChunkPos> = view
-            .chunks()
-            .filter(|pos| !self.shown.contains(pos))
+            .local_chunks()
+            .filter(|&pos| !self.shown.contains(&bounds.canonical_chunk(pos)))
             .collect();
         entering.sort_by_key(|&pos| distance_squared(pos, center));
-        self.to_show = entering.into();
+        self.to_show = (entering.into_iter())
+            .map(|pos| bounds.canonical_chunk(pos))
+            .collect();
         self.view = Some(view);
     }
 
@@ -1055,32 +1156,49 @@ impl SimThread {
     }
 }
 
-/// A box of Chunks, from `min` to `max` inclusive.
+/// A box of Chunks around a centre, from `min` to `max` inclusive, by their local addresses. On a
+/// Planet, it holds a Chunk if it holds any of its addresses.
 #[derive(Clone, Copy, Debug)]
 struct ChunkBox {
+    center: ChunkPos,
     min: ChunkPos,
     max: ChunkPos,
+    bounds: Bounds,
 }
 
 impl ChunkBox {
-    fn around(center: ChunkPos, radius: RenderDistance) -> Self {
+    /// The box `radius` around `center`, narrowed along x and z to fit within a Planet of
+    /// `bounds`, so it holds each Chunk once.
+    fn around(center: ChunkPos, radius: RenderDistance, bounds: Bounds) -> Self {
         let RenderDistance {
             horizontal: h,
             vertical: v,
         } = radius;
+        let [h_x, h_z] = match bounds.wrap_chunks() {
+            // 2 × h + 1 Chunks across, at most the Planet's size.
+            Some([x, z]) => [x, z].map(|chunks| h.min((chunks as i32 - 1) / 2)),
+            None => [h, h],
+        };
         Self {
-            min: ChunkPos::new(center.x - h, center.y - v, center.z - h),
-            max: ChunkPos::new(center.x + h, center.y + v, center.z + h),
+            center,
+            min: ChunkPos::new(center.x - h_x, center.y - v, center.z - h_z),
+            max: ChunkPos::new(center.x + h_x, center.y + v, center.z + h_z),
+            bounds,
         }
     }
 
+    /// Whether the box holds the Chunk at `pos`, by any of its addresses.
     fn contains(self, pos: ChunkPos) -> bool {
+        // The nearest address to the centre is in the box if any is: the box is narrower than
+        // the Planet.
+        let pos = self.bounds.nearest(pos, self.center);
         (self.min.x..=self.max.x).contains(&pos.x)
             && (self.min.y..=self.max.y).contains(&pos.y)
             && (self.min.z..=self.max.z).contains(&pos.z)
     }
 
-    fn chunks(self) -> impl Iterator<Item = ChunkPos> {
+    /// Every Chunk in the box, by its local address.
+    fn local_chunks(self) -> impl Iterator<Item = ChunkPos> {
         let (min, max) = (self.min, self.max);
         (min.x..=max.x).flat_map(move |x| {
             (min.y..=max.y).flat_map(move |y| (min.z..=max.z).map(move |z| ChunkPos::new(x, y, z)))
