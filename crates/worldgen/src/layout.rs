@@ -1,11 +1,14 @@
-//! The Sim Sandbox world's layout: where the surface lies, and what fills the world above and
-//! below it. The values come from the design session (`docs/plans/07-world-generation.md`).
+//! The layout of the Sim Sandbox's world and of a Planet's: where the surface lies, and what fills
+//! the world above and below it. The values come from the design session
+//! (`docs/plans/07-world-generation.md`). A Planet samples the same fields, blended so that they
+//! repeat every lap along x and z ([`Samples`]).
 
 use fastnoise_lite::{FastNoiseLite, FractalType, NoiseType};
-use sim::{CHUNK_SIZE, CellPos, WORLD_BOTTOM_Y};
+use sim::{Bounds, CHUNK_SIZE};
 
-/// The y just above the floor: the world's bottom Chunk layer, which is all Magma.
-pub(crate) const FLOOR_TOP_Y: i32 = WORLD_BOTTOM_Y + CHUNK_SIZE as i32;
+/// The Magma band at the bottom of the world is this many Cells thick, from its bottom layer up:
+/// the bottom Chunk layer. A Planet's floor takes the band's bottom layer.
+pub(crate) const MAGMA_BAND_CELLS: i32 = CHUNK_SIZE as i32;
 
 /// The temperature of the Atmosphere.
 pub(crate) const ATMOSPHERE_TEMPERATURE_K: f32 = 293.0;
@@ -74,6 +77,8 @@ pub(crate) struct Column {
     pub surface_y: i32,
     /// How many Cells of Dirt lie on top of the Granite, from the surface down.
     pub dirt_depth: i32,
+    /// Where the column samples each field.
+    samples: Samples,
 }
 
 /// The noise fields that shape the world, all drawn from one seed.
@@ -83,10 +88,14 @@ pub(crate) struct Terrain {
     caves: FastNoiseLite,
     pockets: FastNoiseLite,
     pocket_kinds: FastNoiseLite,
+    /// How many Cells around the Planet the fields repeat along x and z, or `None` for the
+    /// sandbox's, which go on without end.
+    around: Option<[f64; 2]>,
 }
 
 impl Terrain {
-    pub fn new(seed: u64) -> Self {
+    /// The fields for the world with `seed`, reaching as far as `bounds` say.
+    pub fn new(seed: u64, bounds: Bounds) -> Self {
         let mut surface = noise(seed, salt::SURFACE, SURFACE_FREQUENCY);
         surface.set_fractal_type(Some(FractalType::FBm));
         surface.set_fractal_octaves(Some(SURFACE_OCTAVES));
@@ -99,27 +108,32 @@ impl Terrain {
             caves,
             pockets: noise(seed, salt::POCKETS, POCKET_FREQUENCY),
             pocket_kinds: noise(seed, salt::POCKET_KINDS, POCKET_KIND_FREQUENCY),
+            around: bounds
+                .wrap_chunks()
+                .map(|chunks| chunks.map(|chunks| f64::from(chunks) * CHUNK_SIZE as f64)),
         }
     }
 
-    /// The column of Cells at `x`, `z`.
+    /// The column of Cells at `x`, `z`: on a Planet, a canonical address.
     pub fn column(&self, x: i32, z: i32) -> Column {
-        let (x, z) = (f64::from(x), f64::from(z));
+        let samples = Samples::of(x, z, self.around);
         // The noise lies within -1..=1, so the surface stays within ±SURFACE_AMPLITUDE_CELLS.
-        let surface_y = (self.surface.get_noise_2d(x, z) * SURFACE_AMPLITUDE_CELLS).round() as i32;
+        let surface = samples.sample(|x, z| self.surface.get_noise_2d(x, z));
+        let surface_y = (surface * SURFACE_AMPLITUDE_CELLS).round() as i32;
         let (thinnest, thickest) = DIRT_DEPTH_CELLS;
         let choices = thickest - thinnest + 1;
         // From 0 to 1, then one of `choices` equal steps.
-        let share = (self.dirt_depth.get_noise_2d(x, z) + 1.0) / 2.0;
+        let share = (samples.sample(|x, z| self.dirt_depth.get_noise_2d(x, z)) + 1.0) / 2.0;
         let dirt_depth = thinnest + ((share * choices as f32) as i32).min(choices - 1);
         Column {
             surface_y,
             dirt_depth,
+            samples,
         }
     }
 
-    /// Whether a cave is carved out at `pos`, `depth` Cells below the surface.
-    pub fn is_cave(&self, pos: CellPos, depth: i32) -> bool {
+    /// Whether a cave is carved out at `y` in `column`, `depth` Cells below the surface.
+    pub fn is_cave(&self, column: &Column, y: i32, depth: i32) -> bool {
         let threshold = if depth < CAVE_FADE_DEPTH_CELLS {
             // From CAVE_SURFACE_THRESHOLD at the surface down to CAVE_THRESHOLD.
             let nearness = 1.0 - depth as f32 / CAVE_FADE_DEPTH_CELLS as f32;
@@ -127,17 +141,21 @@ impl Terrain {
         } else {
             CAVE_THRESHOLD
         };
-        let (x, y, z) = coordinates(pos);
-        self.caves.get_noise_3d(x, y * CAVE_FLATTENING, z) > threshold
+        let y = f64::from(y) * CAVE_FLATTENING;
+        column
+            .samples
+            .sample(|x, z| self.caves.get_noise_3d(x, y, z))
+            > threshold
     }
 
-    /// The pocket at `pos`, if Granite there gives way to one.
-    pub fn pocket(&self, pos: CellPos) -> Option<Pocket> {
-        let (x, y, z) = coordinates(pos);
-        if self.pockets.get_noise_3d(x, y, z) <= POCKET_THRESHOLD {
+    /// The pocket at `y` in `column`, if Granite there gives way to one.
+    pub fn pocket(&self, column: &Column, y: i32) -> Option<Pocket> {
+        let y = f64::from(y);
+        let samples = column.samples;
+        if samples.sample(|x, z| self.pockets.get_noise_3d(x, y, z)) <= POCKET_THRESHOLD {
             return None;
         }
-        let kind = self.pocket_kinds.get_noise_3d(x, y, z);
+        let kind = samples.sample(|x, z| self.pocket_kinds.get_noise_3d(x, y, z));
         Some(if kind < -POCKET_KIND_SPLIT {
             Pocket::Water
         } else if kind > POCKET_KIND_SPLIT {
@@ -148,8 +166,95 @@ impl Terrain {
     }
 }
 
-fn coordinates(pos: CellPos) -> (f64, f64, f64) {
-    (f64::from(pos.x), f64::from(pos.y), f64::from(pos.z))
+/// Where a column samples each field along x and z, and how much each sample counts. Along y,
+/// every field is sampled where the Cell is.
+///
+/// The sandbox samples its fields at the column itself. A Planet's fields must repeat every lap,
+/// so it blends four samples: at the column's canonical address, and a lap back along x, along z,
+/// and along both. The sample a lap back counts for nothing at the start of a lap and for
+/// everything at its end, which is the start of the next lap ([`lap_weights`]). So the last column
+/// before a seam matches the first one past it as any two neighbours match, and so does the
+/// column at the corner.
+#[derive(Clone, Copy, Debug)]
+enum Samples {
+    At {
+        x: f64,
+        z: f64,
+    },
+    Blended {
+        points: [[f64; 2]; 4],
+        weights: [f64; 4],
+    },
+}
+
+impl Samples {
+    /// The samples for the column at `x`, `z`, in a world whose fields repeat every `around`
+    /// Cells along x and z, if they do. Then `x`, `z` is a canonical address.
+    fn of(x: i32, z: i32, around: Option<[f64; 2]>) -> Self {
+        let (x, z) = (f64::from(x), f64::from(z));
+        let Some([around_x, around_z]) = around else {
+            return Samples::At { x, z };
+        };
+        debug_assert!(
+            (0.0..around_x).contains(&x) && (0.0..around_z).contains(&z),
+            "the column at ({x}, {z}) lies outside the Planet's canonical addresses"
+        );
+        let [here_x, back_x] = lap_weights(x / around_x);
+        let [here_z, back_z] = lap_weights(z / around_z);
+        let (back_x_at, back_z_at) = (x - around_x, z - around_z);
+        Samples::Blended {
+            points: [
+                [x, z],
+                [back_x_at, z],
+                [x, back_z_at],
+                [back_x_at, back_z_at],
+            ],
+            weights: [
+                here_x * here_z,
+                back_x * here_z,
+                here_x * back_z,
+                back_x * back_z,
+            ],
+        }
+    }
+
+    /// The value of `field`, a noise field sampled at `x`, `z`, for this column.
+    fn sample(&self, field: impl Fn(f64, f64) -> f32) -> f32 {
+        match *self {
+            Samples::At { x, z } => field(x, z),
+            Samples::Blended { points, weights } => {
+                let blended: f64 = points
+                    .into_iter()
+                    .zip(weights)
+                    .map(|([x, z], weight)| weight * f64::from(field(x, z)))
+                    .sum();
+                // Within -1..=1, as a single sample is, so the surface keeps within its limits and
+                // the floor stays hot. Unrelated samples rarely blend past them, but alike ones,
+                // as on a Planet only a few Chunks around, could reach up to twice a single
+                // sample. No Planet tried so far, down to 1 Chunk around, has.
+                blended.clamp(-1.0, 1.0) as f32
+            }
+        }
+    }
+}
+
+/// How much a column's own sample counts, and how much the one a lap back does, `share` of the
+/// way along a lap: 1 and 0 at its start, moving smoothly to 0 and 1 at its end.
+///
+/// Their squares add up to 1, so samples far enough apart to be unrelated blend into a field that
+/// spreads as widely as each of them. Then caves and pockets, which lie where a field passes a
+/// threshold, are as common halfway round the Planet as beside a seam, and hills are as high.
+/// Weights that added up to 1 instead would halve the spread halfway round along both x and z,
+/// where caves would then fill 0.007 of the ground rather than 0.10, and pockets almost none.
+///
+/// The weights level off at both ends of a lap, so the slope of a field doesn't change at a
+/// seam. Only addition, multiplication and square roots go into them, which give the same result
+/// on every platform: a World save relies on that (ADR 0005).
+fn lap_weights(share: f64) -> [f64; 2] {
+    // Smootherstep, 6s⁵ − 15s⁴ + 10s³: from 0 to 1, close to 10s³ near 0 and 1 − 10(1 − s)³ near
+    // 1, so that both square roots level off at the ends.
+    let back = share * share * share * (share * (share * 6.0 - 15.0) + 10.0);
+    [(1.0 - back).sqrt(), back.sqrt()]
 }
 
 /// The temperature of the ground `depth` Cells below the surface.

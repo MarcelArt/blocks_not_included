@@ -1,9 +1,12 @@
-//! World generation for the Sim Sandbox: one Chunk at a time, deterministic per seed. And the
-//! prototype Planet, whose x and z wrap ([`PrototypePlanet`]).
+//! World generation, one Chunk at a time, deterministic per seed: for the Sim Sandbox, and for a
+//! Planet whose x and z wrap (`docs/plans/30-generate-wrapped-terrain.md`). And the prototype
+//! Planet, a flat test of the wrap ([`PrototypePlanet`]).
 //!
 //! Rolling hills around y = 0 under an Oxygen Atmosphere; a few Cells of Dirt over Granite that
 //! warms with depth, riddled with Oxygen-filled caves and small pockets of Water, Carbon Dioxide
-//! and Hydrogen; and a floor of Magma. The values are in `layout.rs`.
+//! and Hydrogen; and a band of Magma at the bottom of the world. A Planet's terrain is the same,
+//! but repeats every lap along x and z, with no break at its seams, and a Planet with a floor has
+//! Bedrock under the Magma. The values are in `layout.rs`.
 //!
 //! Every Cell comes out already past any Phase Transition its temperature calls for
 //! (`transitions.rs`), and full: Density × 1 m³, which for a gas is roughly one atmosphere.
@@ -16,9 +19,11 @@ mod transitions;
 
 use std::fmt;
 
-use sim::{CHUNK_SIZE, Cell, CellPos, ChunkPos, ChunkSource, ElementId, ElementTable};
+use sim::{Bounds, CHUNK_SIZE, Cell, CellPos, ChunkPos, ChunkSource, ElementId, ElementTable};
 
-use layout::{ATMOSPHERE_TEMPERATURE_K, Column, FLOOR_TOP_Y, Pocket, Terrain, ground_temperature};
+use layout::{
+    ATMOSPHERE_TEMPERATURE_K, Column, MAGMA_BAND_CELLS, Pocket, Terrain, ground_temperature,
+};
 pub use prototype_planet::{Landmark, PrototypePlanet};
 use transitions::Transitions;
 
@@ -40,13 +45,20 @@ const WATER: &str = "Water";
 const CARBON_DIOXIDE: &str = "Carbon Dioxide";
 const HYDROGEN: &str = "Hydrogen";
 const IGNEOUS_ROCK: &str = "Igneous Rock";
+const BEDROCK: &str = "Bedrock";
 
-/// Generates the Sim Sandbox world one Chunk at a time.
+/// Generates the Sim Sandbox world, or a Planet's, one Chunk at a time.
 ///
-/// A Chunk's Cells depend only on the seed and the Chunk's position: the generator holds no
-/// mutable state, so the order Chunks are generated in makes no difference.
+/// A Chunk's Cells depend only on the seed, the bounds and the Chunk's canonical address: the
+/// generator holds no mutable state, so neither the order Chunks are generated in nor the address
+/// a Chunk is asked for by makes any difference.
 pub struct Generator {
     terrain: Terrain,
+    bounds: Bounds,
+    /// The y of the floor, and its Element: Bedrock. Only a Planet with a floor has one.
+    floor: Option<(i32, ElementId)>,
+    /// The y just above the Magma band at the bottom of the world.
+    magma_top_y: i32,
     oxygen: ElementId,
     dirt: ElementId,
     granite: ElementId,
@@ -59,11 +71,38 @@ pub struct Generator {
     full_mass_grams: Vec<u32>,
 }
 
+/// How far the first generated Planet reaches (`docs/phase-3-plans.md`): 16 Chunks around along x
+/// and z, 512 Cells, as the prototype Planet is; and from a floor at y = −1024 up to y = 256, the
+/// sandbox's vertical limits ([`sim::WORLD_BOTTOM_Y`], [`sim::WORLD_TOP_Y`]).
+pub const FIRST_PLANET_BOUNDS: Bounds = Bounds::wrapped(16, 16)
+    .with_vertical_limits(-1024, 256)
+    .with_floor();
+
 impl Generator {
     /// A generator for the world with `seed`, made of Elements from `elements`.
     ///
     /// Fails if `elements` lacks any Element the layout uses, naming every one it lacks.
     pub fn new(seed: u64, elements: &ElementTable) -> Result<Generator, MissingElements> {
+        Self::with_bounds(seed, elements, Bounds::INFINITE)
+    }
+
+    /// A generator for the world with `seed`, reaching as far as `bounds` say, made of Elements
+    /// from `elements`. With [`Bounds::INFINITE`], it is the sandbox's, as [`new`](Self::new)
+    /// makes.
+    ///
+    /// Around a Planet, the terrain repeats every lap along x and z, and joins up across the
+    /// seams as it does anywhere else. The generator may be asked for a Chunk by any of its
+    /// addresses, and generates the same Cells for each. The Magma band lies in the bottom Chunk
+    /// layer within `bounds`, and a floor, if `bounds` have one, is Bedrock: it fills the bottom
+    /// layer of Cells at the temperature of the ground there, which Bedrock never conducts.
+    ///
+    /// Fails if `elements` lacks any Element the layout uses, Bedrock included if `bounds` have a
+    /// floor, naming every one it lacks.
+    pub fn with_bounds(
+        seed: u64,
+        elements: &ElementTable,
+        bounds: Bounds,
+    ) -> Result<Generator, MissingElements> {
         let mut missing = Vec::new();
         let mut find = |name: &'static str| {
             elements.id_of(name).unwrap_or_else(|| {
@@ -72,7 +111,10 @@ impl Generator {
             })
         };
         let generator = Generator {
-            terrain: Terrain::new(seed),
+            terrain: Terrain::new(seed, bounds),
+            bounds,
+            floor: bounds.floor_y().map(|y| (y, find(BEDROCK))),
+            magma_top_y: bounds.bottom_y() + MAGMA_BAND_CELLS,
             oxygen: find(OXYGEN),
             dirt: find(DIRT),
             granite: find(GRANITE),
@@ -91,7 +133,7 @@ impl Generator {
 
     /// The Cell at `pos`, in `column`: the Element the layout intends for it, after any Phase
     /// Transitions its temperature calls for, and full.
-    fn cell(&self, pos: CellPos, column: Column) -> Cell {
+    fn cell(&self, pos: CellPos, column: &Column) -> Cell {
         let (intended, temperature_k) = self.intended(pos, column);
         let element = self.transitions.follow(intended, temperature_k);
         Cell {
@@ -103,21 +145,25 @@ impl Generator {
 
     /// The Element the layout intends for the Cell at `pos`, in `column`, and its temperature.
     ///
-    /// Above the surface is the Atmosphere. Below it, the floor comes first, then caves, then
-    /// the Dirt layer, and pockets only replace the Granite under that.
-    fn intended(&self, pos: CellPos, column: Column) -> (ElementId, f32) {
+    /// A floor is Bedrock wherever the surface lies. Above the surface is the Atmosphere. Below
+    /// it, the Magma band comes first, then caves, then the Dirt layer, and pockets only replace
+    /// the Granite under that.
+    fn intended(&self, pos: CellPos, column: &Column) -> (ElementId, f32) {
         let depth = column.surface_y - pos.y;
+        if let Some((_, bedrock)) = self.floor.filter(|&(floor_y, _)| pos.y == floor_y) {
+            return (bedrock, ground_temperature(depth));
+        }
         if depth < 0 {
             return (self.oxygen, ATMOSPHERE_TEMPERATURE_K);
         }
-        let element = if pos.y < FLOOR_TOP_Y {
+        let element = if pos.y < self.magma_top_y {
             self.magma
-        } else if self.terrain.is_cave(pos, depth) {
+        } else if self.terrain.is_cave(column, pos.y, depth) {
             self.oxygen
         } else if depth < column.dirt_depth {
             self.dirt
         } else {
-            match self.terrain.pocket(pos) {
+            match self.terrain.pocket(column, pos.y) {
                 Some(Pocket::Water) => self.water,
                 Some(Pocket::CarbonDioxide) => self.carbon_dioxide,
                 Some(Pocket::Hydrogen) => self.hydrogen,
@@ -131,7 +177,7 @@ impl Generator {
 impl ChunkSource for Generator {
     fn generate(&self, chunk: ChunkPos) -> Vec<Cell> {
         let size = CHUNK_SIZE as i32;
-        let origin = chunk.origin();
+        let origin = self.bounds.canonical_chunk(chunk).origin();
         // In the order Cells are listed within a layer: x fastest, then z.
         let columns: Vec<(i32, i32, Column)> = (origin.z..origin.z + size)
             .flat_map(|z| (origin.x..origin.x + size).map(move |x| (x, z)))
@@ -139,8 +185,8 @@ impl ChunkSource for Generator {
             .collect();
         let mut cells = Vec::with_capacity(columns.len() * CHUNK_SIZE);
         for y in origin.y..origin.y + size {
-            for &(x, z, column) in &columns {
-                cells.push(self.cell(CellPos::new(x, y, z), column));
+            for (x, z, column) in &columns {
+                cells.push(self.cell(CellPos::new(*x, y, *z), column));
             }
         }
         cells
