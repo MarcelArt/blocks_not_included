@@ -107,7 +107,7 @@ fn plan(grid: &Grid, tick: u64, mut pushes: Vec<Transfer>) -> Vec<Transfer> {
             let leaving = grid.cell(vacated);
             let mut exits = PerFace::new((vacated, 0));
             for face in FACES {
-                let exit = vacated.offset(face);
+                let exit = grid.neighbour(vacated, face);
                 let held = grid.cell(exit);
                 if held.element == leaving.element || held.element == ElementId::VACUUM {
                     exits.push((exit, u64::from(held.mass_grams)));

@@ -49,8 +49,10 @@ fn the_shipped_elements_file_loads_with_all_ten_starter_elements() {
     for name in STARTER_NAMES {
         assert!(elements.id_of(name).is_some(), "{name} is missing");
     }
-    // The ten starter Elements plus the built-in Vacuum.
-    assert_eq!(elements.iter().count(), 11);
+    // The ten starter Elements, the prototype Planet's floor (step 27), appended after them, and
+    // the built-in Vacuum.
+    assert_eq!(elements.id_of("Bedrock").map(|id| id.index()), Some(11));
+    assert_eq!(elements.iter().count(), 12);
 }
 
 #[test]
@@ -332,8 +334,8 @@ fn an_element_id_is_found_by_its_index_only_within_its_table() {
     for (id, _) in elements.iter() {
         assert_eq!(elements.id_at(id.index()), Some(id));
     }
-    // Vacuum and the ten starter Elements take indices 0 to 10.
-    assert_eq!(elements.id_at(11), None);
+    // Vacuum, the ten starter Elements and Bedrock take indices 0 to 11.
+    assert_eq!(elements.id_at(12), None);
     assert_eq!(elements.id_at(u16::MAX), None);
 }
 

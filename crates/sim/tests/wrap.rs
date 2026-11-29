@@ -369,40 +369,6 @@ fn an_active_region_wider_than_the_planet_is_rejected() {
     assert_eq!(chunks.len(), 16 * 2 * 16);
 }
 
-#[test]
-fn a_tick_treats_each_seam_as_sealed_until_the_simulation_follows_the_wrap() {
-    // Until step 27, phenomena don't cross a seam: it is sealed and insulated, like the Active
-    // Region's edge, so nothing is lost there and nothing panics.
-    let mut elements = ElementTable::new();
-    let wall = elements.add(test_wall());
-    let gas = elements.add(test_gas("TestGas", 1.0));
-    let mut sim = Simulation::with_bounds(elements, Box::new(VacuumSource), PLANET);
-    // High-pressure gas against the X seam's −x side, in a box open only towards the seam.
-    let (min, max) = (CellPos::new(508, 0, 0), CellPos::new(511, 2, 2));
-    let sealed = SealedBox { min, max };
-    let walls: Vec<CellPos> = sealed
-        .walls()
-        .into_iter()
-        .filter(|pos| pos.x <= max.x)
-        .map(|pos| sim.bounds().canonical_cell(pos))
-        .collect();
-    for &pos in &walls {
-        sim.set(pos, cell(wall, 1_000, 300.0));
-    }
-    for pos in sealed.inside() {
-        sim.set(pos, cell(gas, 100_000, 300.0));
-    }
-    let beyond = CellPos::new(0, 1, 1);
-    let inside = [sealed.inside(), walls].concat();
-    let invariants = Invariants::record(&sim, inside.clone());
-    let grams = grams_by_element(&sim, &inside);
-
-    run_ticks(&mut sim, 20, &invariants);
-
-    assert_eq!(sim.get(beyond), Cell::VACUUM);
-    assert_eq!(grams_by_element(&sim, &inside), grams);
-}
-
 /// Every Chunk is all Vacuum.
 struct VacuumSource;
 

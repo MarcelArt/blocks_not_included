@@ -8,9 +8,22 @@
 //! Tasks may finish in any order, but their results are always gathered in the order of the
 //! Chunks' positions, and no task reads anything another task writes. So a Tick gives exactly the
 //! same result whatever the number of threads.
+//!
+//! # Around a Planet
+//!
+//! On a Planet whose x and z wrap (`bounds.rs`), Chunks are stored by their canonical addresses,
+//! and so every pass plans with canonical addresses: the Cells it visits, and every neighbour it
+//! reads or moves Mass to, which [`Cells::neighbour`] finds across a seam. Moves planned from
+//! either side of a seam then name the same Cells, so they are grouped, ordered and tie-broken
+//! the same way, and a Tick gives the same result whichever copy of the Planet the focus is in.
+//!
+//! The Active Region may straddle a seam, where its Chunks' canonical addresses run from near 0
+//! to near the Planet's size. So the quick lookup covers the Active Region's own box, by local
+//! address, and finds a Chunk there by any of its addresses.
 
 use rayon::prelude::*;
 
+use crate::bounds::Bounds;
 use crate::cell::{Cell, CellPos};
 use crate::chunk::{ActiveChunks, CHUNK_SIZE, CHUNK_VOLUME, Chunk, ChunkPos, index, locate};
 use crate::region::ActiveRegion;
@@ -19,10 +32,11 @@ use crate::transfer::FACES;
 /// The stored Chunks of the Active Region, in the order of their positions, with a quick way to
 /// find each one's place in that order.
 pub(crate) struct Layout {
-    /// The position of every stored Chunk, sorted.
+    /// The canonical address of every stored Chunk, sorted.
     keys: Vec<ChunkPos>,
     region: ActiveRegion,
-    /// The smallest box of Chunks holding every stored Chunk: its first Chunk and its size.
+    /// The Active Region's box, by local address: its first Chunk and its size. Every stored
+    /// Chunk lies in it, once.
     min: ChunkPos,
     dims: [usize; 3],
     /// For each Chunk of that box, x slowest and z fastest, its place in `keys`, or [`NO_SLOT`].
@@ -35,25 +49,13 @@ impl Layout {
     pub fn new(chunks: &ActiveChunks) -> Self {
         let mut keys: Vec<ChunkPos> = chunks.keys().copied().collect();
         keys.sort_unstable();
-        let min = ChunkPos::new(
-            keys.iter().map(|pos| pos.x).min().unwrap_or(0),
-            keys.iter().map(|pos| pos.y).min().unwrap_or(0),
-            keys.iter().map(|pos| pos.z).min().unwrap_or(0),
-        );
-        let span = |axis: fn(&ChunkPos) -> i32, min: i32| {
-            keys.iter()
-                .map(|pos| (axis(pos) - min) as usize + 1)
-                .max()
-                .unwrap_or(0)
-        };
-        let dims = [
-            span(|pos| pos.x, min.x),
-            span(|pos| pos.y, min.y),
-            span(|pos| pos.z, min.z),
-        ];
+        let region = chunks.region;
+        let (min, max) = (region.min(), region.max());
+        let span = |min: i32, max: i32| usize::try_from(max - min + 1).unwrap_or(0);
+        let dims = [span(min.x, max.x), span(min.y, max.y), span(min.z, max.z)];
         let mut layout = Layout {
             keys,
-            region: chunks.region,
+            region,
             min,
             dims,
             slots: vec![NO_SLOT; dims[0] * dims[1] * dims[2]],
@@ -77,14 +79,23 @@ impl Layout {
         self.keys[slot]
     }
 
-    /// The place in the order of the stored Chunk at `pos`, if it is stored.
+    /// The place in the order of the stored Chunk at `pos`, by any of its addresses, if it is
+    /// stored.
     pub fn slot(&self, pos: ChunkPos) -> Option<usize> {
         let slot = self.slots[self.place(pos)?];
         (slot != NO_SLOT).then_some(slot as usize)
     }
 
-    /// Where `pos` lies in `slots`, if it lies in the box.
+    /// How far the world reaches.
+    pub fn bounds(&self) -> Bounds {
+        self.region.bounds()
+    }
+
+    /// Where the Chunk at `pos`, by any of its addresses, lies in `slots`, if it lies in the box.
     fn place(&self, pos: ChunkPos) -> Option<usize> {
+        // The address at or just past the box's first Chunk, which lies in the box if any address
+        // does: the box is never wider than the Planet.
+        let pos = self.bounds().copy_from(pos, self.min);
         // A position before the box wraps around to a huge offset, so one comparison per axis
         // tells whether it lies in the box.
         let offset = |at: i32, min: i32| at.wrapping_sub(min) as u32 as usize;
@@ -100,9 +111,16 @@ impl Layout {
 
 /// Something Cells can be read from by their world position.
 pub(crate) trait Cells {
-    /// The Cell at `pos`: Vacuum in a Chunk of the Active Region that isn't stored, and
-    /// [`Cell::SEALED_EDGE`] outside the Active Region.
+    /// The Cell at `pos`, by any of its addresses: Vacuum in a Chunk of the Active Region that
+    /// isn't stored, and [`Cell::SEALED_EDGE`] outside the Active Region.
     fn cell(&self, pos: CellPos) -> Cell;
+
+    /// The canonical address of the Cell one step from the Cell at `pos`, a canonical address,
+    /// in direction `face`, one of [`FACES`]: across a seam, the Cell on its far side.
+    ///
+    /// Every pass finds face neighbours this way, so every position it plans with, and every
+    /// move it plans, names Cells by their canonical addresses.
+    fn neighbour(&self, pos: CellPos, face: (i32, i32, i32)) -> CellPos;
 }
 
 /// A read-only view of the stored Chunks for one pass.
@@ -221,22 +239,15 @@ impl<'a> Grid<'a> {
 impl Cells for Grid<'_> {
     fn cell(&self, pos: CellPos) -> Cell {
         let (chunk, index) = locate(pos);
-        let region = self.layout.region;
-        match self
-            .layout
-            .place(chunk)
-            .and_then(|place| self.cells_by_place[place])
-        {
-            Some(cells) => cells[index],
-            // Chunks are stored by their canonical addresses, so on a Planet a Cell across a seam
-            // has a position no stored Chunk holds. Until phenomena follow the wrap
-            // (`docs/plans/27-wrapped-simulation.md`), it lies beyond a seam that is sealed and
-            // insulated like the Active Region's edge.
-            None if region.contains(chunk) && region.bounds().canonical_chunk(chunk) == chunk => {
-                Cell::VACUUM
-            }
+        match self.layout.place(chunk) {
+            Some(place) => self.cells_by_place[place].map_or(Cell::VACUUM, |cells| cells[index]),
             None => Cell::SEALED_EDGE,
         }
+    }
+
+    #[inline]
+    fn neighbour(&self, pos: CellPos, face: (i32, i32, i32)) -> CellPos {
+        self.layout.bounds().step(pos, face)
     }
 }
 
@@ -257,6 +268,11 @@ impl Cells for Local<'_, '_> {
         } else {
             self.grid.cell(pos)
         }
+    }
+
+    #[inline]
+    fn neighbour(&self, pos: CellPos, face: (i32, i32, i32)) -> CellPos {
+        self.grid.neighbour(pos, face)
     }
 }
 
@@ -360,8 +376,9 @@ pub(crate) fn change_chunks<T: Send>(
         .for_each(|(chunk, bucket)| change(chunk, bucket));
 }
 
-/// Overwrites every Cell listed in `writes`, each of which must lie in a stored Chunk, and marks
-/// each Chunk in which a Cell changed touched. No Cell may be listed twice.
+/// Overwrites every Cell listed in `writes`, by its canonical address, each of which must lie in
+/// a stored Chunk, and marks each Chunk in which a Cell changed touched. No Cell may be listed
+/// twice.
 pub(crate) fn write_cells(chunks: &mut ActiveChunks, writes: Vec<(CellPos, Cell)>) {
     if writes.is_empty() {
         return;
@@ -369,6 +386,7 @@ pub(crate) fn write_cells(chunks: &mut ActiveChunks, writes: Vec<(CellPos, Cell)
     let layout = Layout::new(chunks);
     let mut sorted: Vec<Vec<(usize, Cell)>> = (0..layout.len()).map(|_| Vec::new()).collect();
     for (pos, cell) in writes {
+        debug_assert_eq!(layout.bounds().canonical_cell(pos), pos);
         let (chunk, index) = locate(pos);
         let slot = layout.slot(chunk).expect("only stored Chunks are written");
         sorted[slot].push((index, cell));

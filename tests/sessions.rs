@@ -1032,7 +1032,7 @@ fn a_tap_of_run_while_going_forward_runs_until_sneak_forward_released_or_a_pause
     assert_going(&mut app, 70.0, walking, "resumed with W and Ctrl held");
 }
 
-// --- The prototype Planet (`docs/plans/26-wrapped-planet.md`) ---
+// --- The prototype Planet (`docs/plans/26-wrapped-planet.md`, `27-wrapped-simulation.md`) ---
 
 /// The prototype Planet under the shipped rules.
 fn planet_prototype() -> WorldStart {
@@ -1065,8 +1065,9 @@ fn local_chunk(at: Vec3) -> ChunkPos {
 }
 
 /// Asserts that every Chunk mesh drawn on the prototype Planet, 16 Chunks around, stands for a
-/// Chunk by its canonical address, once per layer, and is drawn within render distance of the
-/// Chunk at `centre`, by its local address: no gap, and no duplicate across a seam.
+/// Chunk by its canonical address, once per layer, within the Planet's vertical limits, and is
+/// drawn within render distance of the Chunk at `centre`, by its local address: no gap, and no
+/// duplicate across a seam.
 #[track_caller]
 fn assert_drawn_once_around(app: &mut App, centre: ChunkPos) {
     let mut seen = std::collections::HashSet::new();
@@ -1075,6 +1076,11 @@ fn assert_drawn_once_around(app: &mut App, centre: ChunkPos) {
         assert!(
             (0..16).contains(&pos.x) && (0..16).contains(&pos.z),
             "{mesh:?} by a local address"
+        );
+        // From y = −32 up to 128: Chunk layers −1 to 3.
+        assert!(
+            (-1..=3).contains(&pos.y),
+            "{mesh:?} lies outside the Planet"
         );
         assert!(seen.insert((pos, mesh.layer)), "{mesh:?} drawn twice");
         assert!(
@@ -1085,7 +1091,7 @@ fn assert_drawn_once_around(app: &mut App, centre: ChunkPos) {
 }
 
 #[test]
-fn the_prototype_planet_opens_at_the_corner_with_its_seams_drawn_whole_and_its_clock_stopped() {
+fn the_prototype_planet_opens_at_the_corner_with_its_seams_drawn_whole_and_its_clock_running() {
     let mut app = session_app();
     open(&mut app, planet_prototype());
     update_until(&mut app, "the player is released", player_released);
@@ -1116,16 +1122,33 @@ fn the_prototype_planet_opens_at_the_corner_with_its_seams_drawn_whole_and_its_c
         assert_drawn_once_around(app, centre);
     });
 
-    // The clock stays stopped, whatever the debug panel asks.
-    assert!(app.world().resource::<SimBridge>().clock_locked());
-    assert!(app.world().resource::<SimClock>().paused);
+    // The clock runs, and Water spills across the X seam in the basin beside it, which starts
+    // with Oxygen past the seam (`crates/worldgen/tests/prototype_planet.rs`): the game sees it
+    // arrive on the far side, by both addresses of the Cell there.
+    assert!(!app.world().resource::<SimClock>().paused);
+    let water = app
+        .world()
+        .resource::<Elements>()
+        .id_of("Water")
+        .expect("Water");
+    let far_side = [CellPos::new(0, -4, 21), CellPos::new(512, -4, 21)];
+    update_until(&mut app, "Water crosses the X seam", |app| {
+        far_side.iter().all(|&pos| {
+            view(app)
+                .cell(pos)
+                .is_some_and(|cell| cell.element == water)
+        })
+    });
+    assert!(tick(&app) > 0);
+    // And P stops the clock, as in any World.
     tap(&mut app, KeyCode::KeyP);
-    tap(&mut app, KeyCode::KeyN);
-    send(&app, SimCommand::Resume);
-    send(&app, SimCommand::Step);
+    let stopped_at = {
+        update_for(&mut app, Duration::from_millis(300), |_| {});
+        tick(&app)
+    };
     update_for(&mut app, Duration::from_millis(600), |_| {});
     assert!(app.world().resource::<SimClock>().paused);
-    assert_eq!(tick(&app), 0);
+    assert_eq!(tick(&app), stopped_at);
 }
 
 #[test]

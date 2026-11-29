@@ -6,7 +6,7 @@ use crate::checkpoint::{Checkpoint, CheckpointError, ChunkCheckpoint, ChunkConte
 use crate::chunk::{ActiveChunks, CHUNK_VOLUME, Chunk, ChunkPos, fingerprint, locate};
 use crate::edit::Edit;
 use crate::element::{ElementError, ElementId, ElementTable};
-use crate::region::{ActiveRegion, Placement, is_in_world};
+use crate::region::{ActiveRegion, Placement};
 use crate::settings::{SettingsError, SimSettings};
 use crate::settled::TickStart;
 use crate::transfer::FACES;
@@ -25,9 +25,8 @@ pub trait ChunkSource: Send {
     /// The Cells of the Chunk at `chunk`, which the simulation has never loaded: `CHUNK_SIZE³` of
     /// them, in the order [`Simulation::chunk_cells`] lists them.
     ///
-    /// The simulation asks for each Chunk at most once, and only for Chunks within the world's
-    /// vertical limits, from [`WORLD_BOTTOM_Y`](crate::WORLD_BOTTOM_Y) up to
-    /// [`WORLD_TOP_Y`](crate::WORLD_TOP_Y).
+    /// The simulation asks for each Chunk at most once, by its canonical address, and only for
+    /// Chunks within the world's vertical limits ([`Bounds::bottom_y`] up to [`Bounds::top_y`]).
     fn generate(&self, chunk: ChunkPos) -> Vec<Cell>;
 }
 
@@ -117,12 +116,12 @@ impl Simulation {
         Self::with_bounds(elements, source, Bounds::INFINITE)
     }
 
-    /// A world reaching as far along x and z as `bounds` say, whose Chunks come from `source`,
-    /// which is asked for each Chunk by its canonical address. The Active Region around the
-    /// default focus, the origin, is loaded straight away.
+    /// A world reaching as far as `bounds` say, whose Chunks come from `source`, which is asked
+    /// for each Chunk by its canonical address. The Active Region around the default focus, the
+    /// origin, is loaded straight away.
     ///
-    /// Until the simulation follows the wrap (`docs/plans/27-wrapped-simulation.md`), a Tick
-    /// treats each seam as sealed and insulated, like the Active Region's edge.
+    /// Where the Active Region straddles a seam, a Tick moves Mass and heat across it as across
+    /// any other face (`docs/plans/27-wrapped-simulation.md`).
     ///
     /// # Panics
     ///
@@ -397,7 +396,7 @@ impl Simulation {
         self.active.region
     }
 
-    /// How far the world reaches along x and z.
+    /// How far the world reaches.
     pub fn bounds(&self) -> Bounds {
         self.bounds
     }
@@ -407,7 +406,7 @@ impl Simulation {
     /// the world's vertical limits.
     pub fn load(&mut self, chunk: ChunkPos) {
         let chunk = self.bounds.canonical_chunk(chunk);
-        if is_in_world(chunk)
+        if self.bounds.holds_chunk_layer(chunk.y)
             && !self.is_loaded(chunk)
             && let Some(loaded) = self.generate(chunk)
         {
@@ -434,12 +433,19 @@ impl Simulation {
         }
     }
 
-    /// Applies `edit` straight away. The game calls this between Ticks. Like
-    /// [`set`](Self::set), an Edit to a Dormant Chunk takes effect once the Chunk is active.
-    pub fn apply(&mut self, edit: Edit) {
+    /// Applies `edit` straight away, and says whether it did. The game calls this between Ticks.
+    /// Like [`set`](Self::set), an Edit to a Dormant Chunk takes effect once the Chunk is active.
+    ///
+    /// An Edit to a Planet's floor ([`Bounds::floor_y`]), by any address, is refused: nothing
+    /// changes, and this returns `false`.
+    pub fn apply(&mut self, edit: Edit) -> bool {
         let pos = edit.pos();
+        if self.bounds.floor_y() == Some(pos.y) {
+            return false;
+        }
         let cell = edit.result(self.get(pos));
         self.set(pos, cell);
+        true
     }
 
     /// The Cell at `pos`. A Cell in a Chunk that isn't loaded reads as Vacuum.
@@ -640,7 +646,7 @@ impl Simulation {
     /// stored if it held nothing but Vacuum. `None` outside the world's vertical limits.
     fn stored_mut(&mut self, chunk: ChunkPos) -> Option<&mut Chunk> {
         debug_assert_eq!(chunk, self.bounds.canonical_chunk(chunk));
-        if !is_in_world(chunk) {
+        if !self.bounds.holds_chunk_layer(chunk.y) {
             return None;
         }
         self.load(chunk);

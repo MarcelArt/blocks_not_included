@@ -145,7 +145,7 @@ fn shedding_offers(
     let excess = source.mass_grams - capacity;
     let open: Vec<(CellPos, u32)> = FACES
         .into_iter()
-        .map(|face| from.offset(face))
+        .map(|face| cells.neighbour(from, face))
         .filter_map(|to| {
             let target = cells.cell(to);
             let room = if shedding == Shedding::IntoGasToo && is_gas(target, elements) {
@@ -184,7 +184,7 @@ fn over_capacity_neighbours(
     let capacity = capacity(liquid, elements);
     let count = FACES
         .into_iter()
-        .map(|face| cells.cell(pos.offset(face)))
+        .map(|face| cells.cell(cells.neighbour(pos, face)))
         .filter(|cell| cell.element == liquid && cell.mass_grams > capacity)
         .count();
     count.max(1) as u32
@@ -302,7 +302,7 @@ fn spreading_offers(
     let threshold = (f64::from(capacity) * settings.liquid_spreading_threshold) as u64;
     let mut offers = Vec::new();
     for face in SIDEWAYS {
-        let to = from.offset(face);
+        let to = cells.neighbour(from, face);
         let target = cells.cell(to);
         let advances = matches!(
             elements.get(target.element).phase,
@@ -346,7 +346,10 @@ fn sideways_faces(cells: &impl Cells, elements: &ElementTable, a: CellPos, b: Ce
         SIDEWAYS
             .into_iter()
             .filter(|&face| {
-                elements.get(cells.cell(pos.offset(face)).element).phase != Phase::Solid
+                elements
+                    .get(cells.cell(cells.neighbour(pos, face)).element)
+                    .phase
+                    != Phase::Solid
             })
             .count() as u32
     };

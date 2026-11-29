@@ -42,7 +42,6 @@ use crate::chunk::{ActiveChunks, CHUNK_SIZE, index};
 use crate::displacement::displace;
 use crate::element::{ElementId, ElementTable, Phase};
 use crate::grid::{Cells, Grid, Layout, chunks_mut};
-use crate::region::top_chunk_y;
 use crate::settings::SimSettings;
 use crate::transfer::{
     FACES, Transfer, UP, apply_batches, settle_vacuum_claims, share, split_off_vacuum_claims,
@@ -77,9 +76,9 @@ pub(crate) fn flow(
     spread(chunks, elements, fraction, tick);
 }
 
-/// Gas escaping through the world's ceiling: every gas Cell in the top layer of the world loses
-/// `fraction` of its Mass to space, rounded down to whole grams (ADR 0004). Returns how many grams
-/// escaped.
+/// Gas escaping through the world's ceiling: every gas Cell in the top layer of the world, by its
+/// own vertical limits (`bounds.rs`), loses `fraction` of its Mass to space, rounded down to whole
+/// grams (ADR 0004). Returns how many grams escaped.
 ///
 /// This is the second named exception to Mass conservation, after Edits. Settled Chunks are
 /// skipped: a gas Cell that lost nothing last Tick, and gained nothing since, loses nothing now.
@@ -90,7 +89,8 @@ pub(crate) fn escape_to_space(
 ) -> u64 {
     let top = CHUNK_SIZE - 1;
     let layout = Layout::new(chunks);
-    let in_top_layer = |slot: &usize| layout.key(*slot).y == top_chunk_y();
+    let top_chunk_y = *layout.bounds().chunk_layers().end();
+    let in_top_layer = |slot: &usize| layout.key(*slot).y == top_chunk_y;
     chunks_mut(chunks, &layout)
         .into_par_iter()
         .enumerate()
@@ -143,7 +143,7 @@ fn pushes_into(
     pushes: &mut Vec<Transfer>,
 ) {
     for face in FACES {
-        let from = target.offset(face);
+        let from = cells.neighbour(target, face);
         let source = cells.cell(from);
         if source.element == held.element
             || source.mass_grams <= held.mass_grams
@@ -188,7 +188,7 @@ fn spread(chunks: &mut ActiveChunks, elements: &ElementTable, fraction: f64, tic
                 // only if something might move.
                 let mut open_here = None;
                 for face in FACES {
-                    let to = from.offset(face);
+                    let to = cells.neighbour(from, face);
                     let target = cells.cell(to);
                     if target.element != ElementId::VACUUM && target.element != source.element {
                         continue;
@@ -219,7 +219,7 @@ fn spread(chunks: &mut ActiveChunks, elements: &ElementTable, fraction: f64, tic
 fn open_faces(cells: &impl Cells, elements: &ElementTable, pos: CellPos) -> u32 {
     FACES
         .into_iter()
-        .filter(|&face| is_open(cells.cell(pos.offset(face)), elements))
+        .filter(|&face| is_open(cells.cell(cells.neighbour(pos, face)), elements))
         .count() as u32
 }
 

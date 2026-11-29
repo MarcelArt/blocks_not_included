@@ -101,5 +101,16 @@
             conductivity: 2.0,
             high: Some((temperature_k: 1500.0, into: "Magma")),
         ),
+        (
+            // A Planet's floor (docs/plans/27-wrapped-simulation.md): it conducts no heat and
+            // never transitions, and no Edit changes the floor layer it lies in.
+            name: "Bedrock",
+            phase: Solid,
+            // Dark violet, unlike any rock above it.
+            color: (0.12, 0.08, 0.16),
+            density: 3000.0,
+            specific_heat: 1.0,
+            conductivity: 0.0,
+        ),
     ],
 )

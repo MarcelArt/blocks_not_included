@@ -12,7 +12,7 @@ use std::fmt;
 use crate::cell::{Cell, CellPos};
 use crate::chunk::{CHUNK_VOLUME, ChunkPos};
 use crate::element::{ElementError, ElementId};
-use crate::region::{ActiveRegion, is_in_world};
+use crate::region::ActiveRegion;
 use crate::settings::SettingsError;
 
 /// The simulation between two Ticks, as [`Simulation::checkpoint`](crate::Simulation::checkpoint)
@@ -186,7 +186,7 @@ impl Checkpoint {
     /// checkpoint names.
     pub(crate) fn validate_chunks(&self, region: ActiveRegion) -> Result<(), CheckpointError> {
         for (&chunk, listed) in &self.chunks {
-            if !is_in_world(chunk) {
+            if !region.bounds().holds_chunk_layer(chunk.y) {
                 return Err(CheckpointError::ChunkOutsideWorld { chunk });
             }
             if listed.settled && !region.contains(chunk) {

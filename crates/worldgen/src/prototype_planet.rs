@@ -8,17 +8,32 @@
 //! meet. Landmarks stand on and beside the seams, so a gap, a duplicate or a jump at a seam shows:
 //! see [`PrototypePlanet::LANDMARKS`].
 //!
+//! Since `docs/plans/27-wrapped-simulation.md` its clock runs, and it reaches from y = −32 up to
+//! 128, unlike the sandbox. Its bottom layer is a floor of Bedrock, which conducts no heat and
+//! never transitions, and which no Edit changes ([`PrototypePlanet::BOUNDS`]). Three small
+//! demonstrations near the corner start with Water, gas and heat on one side of a seam, to cross
+//! it once the clock runs: see [`PrototypePlanet::DEMONSTRATIONS`]. It shares nothing with the
+//! sandbox's world generator, whose floor is Magma.
+//!
 //! Everything is laid out by canonical address (`sim::Bounds`), and the source wraps whatever
 //! address it is asked for, so a Chunk is the same by any of its addresses.
 
 use sim::{Bounds, CHUNK_SIZE, Cell, CellPos, ChunkPos, ChunkSource, ElementId, ElementTable};
 
 use crate::{
-    DIRT, GRANITE, IGNEOUS_ROCK, MissingElements, OXYGEN, WATER, full_mass_grams, missing_from,
+    CARBON_DIOXIDE, DIRT, GRANITE, IGNEOUS_ROCK, MissingElements, OXYGEN, WATER, full_mass_grams,
+    missing_from,
 };
+
+/// The Element of the Planet's floor.
+const BEDROCK: &str = "Bedrock";
 
 /// Cells around the Planet along x and z.
 const AROUND: i32 = 512;
+
+/// The y of the Planet's bottom layer of Cells, its floor, and the y just above its top layer.
+const BOTTOM_Y: i32 = -32;
+const TOP_Y: i32 = 128;
 
 /// The y of the ground's top layer of Cells. A body stands on it at y = 0.
 const GROUND_TOP_Y: i32 = -1;
@@ -33,6 +48,10 @@ const WALKWAY: std::ops::RangeInclusive<i32> = 8..=11;
 const GROUND_TEMPERATURE_K: f32 = 288.0;
 /// The temperature of the Atmosphere, as in the sandbox.
 const ATMOSPHERE_TEMPERATURE_K: f32 = 293.0;
+/// The heat slab's two halves: well short of Granite's melting point, 1500 K, and where the
+/// Temperature Overlay's colours lie closest together, a few kelvin apart.
+const HOT_SLAB_K: f32 = 1_200.0;
+const COLD_SLAB_K: f32 = 275.0;
 
 /// A landmark of the prototype Planet: what it is called, and a Cell of it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -50,11 +69,16 @@ pub struct PrototypePlanet {
     granite: Cell,
     igneous_rock: Cell,
     water: Cell,
+    carbon_dioxide: Cell,
+    bedrock: Cell,
 }
 
 impl PrototypePlanet {
-    /// How far the Planet reaches: 16 Chunks around along x and z.
-    pub const BOUNDS: Bounds = Bounds::wrapped(16, 16);
+    /// How far the Planet reaches: 16 Chunks around along x and z, from its floor at y = −32 up
+    /// to y = 128. No Edit changes its floor.
+    pub const BOUNDS: Bounds = Bounds::wrapped(16, 16)
+        .with_vertical_limits(BOTTOM_Y, TOP_Y)
+        .with_floor();
 
     /// Where the player's feet start: on the crossing of the two walkways, 10 Cells from each
     /// seam.
@@ -89,6 +113,34 @@ impl PrototypePlanet {
         },
     ];
 
+    /// Three demonstrations near the corner, each starting with something on one side of a seam
+    /// for a Tick to carry across it. Each lists the canonical address of a Cell on its starting
+    /// side, beside the seam.
+    ///
+    /// - **X seam basin**: a pit 12 Cells along x, straddling the X seam, 4 across and 4 deep, set
+    ///   in the ground beside the X walkway. Water fills it before the seam, x = −6 to −1, and
+    ///   Oxygen past it, open to the Atmosphere: the Water spills across, pushing the Oxygen out.
+    /// - **Z seam gas chamber**: a sealed Granite box straddling the Z seam, inside 4 Cells along
+    ///   x, 8 along z and 4 tall, on the ground. Carbon Dioxide fills it before the seam, z = −4 to
+    ///   −1, and Vacuum past it: the gas spreads across. The Mass Overlay shows it.
+    /// - **X seam heat slab**: Granite 8 Cells along x, straddling the X seam, 4 across and 2 tall,
+    ///   on the ground: at 1200 K before the seam and 275 K past it. The Temperature Overlay shows
+    ///   heat crossing.
+    pub const DEMONSTRATIONS: [Landmark; 3] = [
+        Landmark {
+            name: "X seam basin",
+            pos: CellPos::new(511, -4, 21),
+        },
+        Landmark {
+            name: "Z seam gas chamber",
+            pos: CellPos::new(30, 1, 511),
+        },
+        Landmark {
+            name: "X seam heat slab",
+            pos: CellPos::new(511, 0, 492),
+        },
+    ];
+
     /// The prototype Planet, made of Elements from `elements`.
     ///
     /// Fails if `elements` lacks any Element the Planet is made of, naming every one it lacks.
@@ -111,6 +163,8 @@ impl PrototypePlanet {
             granite: find(GRANITE, GROUND_TEMPERATURE_K),
             igneous_rock: find(IGNEOUS_ROCK, GROUND_TEMPERATURE_K),
             water: find(WATER, GROUND_TEMPERATURE_K),
+            carbon_dioxide: find(CARBON_DIOXIDE, ATMOSPHERE_TEMPERATURE_K),
+            bedrock: find(BEDROCK, GROUND_TEMPERATURE_K),
         };
         missing_from(missing).map(|()| planet)
     }
@@ -120,8 +174,14 @@ impl PrototypePlanet {
         // Around each seam, x and z from −256 to 255, so a landmark across it is one range.
         let (x, z) = (centred(pos.x), centred(pos.z));
         let y = pos.y;
-        if let Some(landmark) = self.landmark(x, y, z) {
-            return landmark;
+        if y == BOTTOM_Y {
+            return self.bedrock;
+        }
+        if let Some(cell) = self
+            .landmark(x, y, z)
+            .or_else(|| self.demonstration(x, y, z))
+        {
+            return cell;
         }
         if y > GROUND_TOP_Y {
             self.oxygen
@@ -154,6 +214,35 @@ impl PrototypePlanet {
         // The halfway obelisk, which straddles x = 256, where `centred` jumps from 255 to −256.
         if within(x.rem_euclid(AROUND), 255, 257) && within(z, 18, 20) && within(y, 0, 31) {
             return Some(self.igneous_rock);
+        }
+        None
+    }
+
+    /// The demonstration's Cell at `x`, `y`, `z`, centred on the seams, if a demonstration fills
+    /// it.
+    fn demonstration(&self, x: i32, y: i32, z: i32) -> Option<Cell> {
+        let within = |at: i32, low: i32, high: i32| (low..=high).contains(&at);
+        // The X seam basin: Water before the seam, Oxygen past it.
+        if within(x, -6, 5) && within(z, 20, 23) && within(y, GROUND_TOP_Y - 3, GROUND_TOP_Y) {
+            return Some(if x < 0 { self.water } else { self.oxygen });
+        }
+        // The Z seam gas chamber: Granite walls and roof round Carbon Dioxide before the seam,
+        // and Vacuum past it. The ground is its floor.
+        if within(x, 28, 33) && within(z, -5, 4) && within(y, 0, 4) {
+            let inside = within(x, 29, 32) && within(z, -4, 3) && y < 4;
+            return Some(match (inside, z < 0) {
+                (false, _) => self.granite,
+                (true, true) => self.carbon_dioxide,
+                (true, false) => Cell::VACUUM,
+            });
+        }
+        // The X seam heat slab: hot before the seam, cold past it.
+        if within(x, -4, 3) && within(z, -21, -18) && within(y, 0, 1) {
+            let temperature_k = if x < 0 { HOT_SLAB_K } else { COLD_SLAB_K };
+            return Some(Cell {
+                temperature_k,
+                ..self.granite
+            });
         }
         None
     }

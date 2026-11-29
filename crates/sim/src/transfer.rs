@@ -254,9 +254,10 @@ struct End {
     element: ElementId,
 }
 
-/// Applies every transfer at once. Moved Mass mixes its heat into what it joins: `m` grams at
-/// `Ts` joining `M` grams at `Td` give `(m·Ts + M·Td) / (m + M)`, and a Vacuum Cell that receives
-/// Mass takes on the arriving Element and temperature.
+/// Applies every transfer at once. Every transfer names its Cells by their canonical addresses
+/// (`grid.rs`), so moves into one Cell from either side of a seam meet. Moved Mass mixes its heat
+/// into what it joins: `m` grams at `Ts` joining `M` grams at `Td` give `(m·Ts + M·Td) / (m + M)`,
+/// and a Vacuum Cell that receives Mass takes on the arriving Element and temperature.
 ///
 /// A Cell may only receive an Element it already holds, or one that replaces everything it held.
 ///
@@ -308,6 +309,11 @@ pub(crate) fn apply_batches(chunks: &mut ActiveChunks, batches: Vec<Vec<Transfer
             for transfer in part {
                 let from = key(transfer.from);
                 for (pos, arrives) in [(transfer.from, false), (transfer.to, true)] {
+                    debug_assert_eq!(
+                        layout.bounds().canonical_cell(pos),
+                        pos,
+                        "moves name Cells by their canonical addresses"
+                    );
                     let (chunk, index) = locate(pos);
                     let slot = layout.slot(chunk).expect("stored above");
                     sorted[slot].push(End {

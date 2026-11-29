@@ -29,7 +29,7 @@ use std::f32::consts::FRAC_PI_2;
 use bevy::input::mouse::AccumulatedMouseMotion;
 use bevy::prelude::*;
 use bevy_egui::PrimaryEguiContext;
-use sim::{CHUNK_SIZE, CellPos, ChunkPos, Phase, WORLD_BOTTOM_Y, WORLD_TOP_Y};
+use sim::{Bounds, CHUNK_SIZE, CellPos, ChunkPos, Phase};
 
 use crate::input_policy::{InputPolicy, gameplay_input};
 use crate::session::{Play, PlayerStart, Session, SessionSystems};
@@ -137,28 +137,23 @@ fn spawn_player(mut commands: Commands, start: Res<PlayerStart>, focus: Res<SimF
     ));
 }
 
-/// The Chunk layers of the world, from the lowest to the highest.
-fn world_chunk_layers() -> std::ops::RangeInclusive<i32> {
-    let size = CHUNK_SIZE as i32;
-    WORLD_BOTTOM_Y / size..=WORLD_TOP_Y / size - 1
-}
-
 /// The Chunks of `focus`'s column that [`ground_below`] looks through: render distance above and
-/// below the focus's Chunk, within the world's limits. Lowest first.
-pub fn ground_column(focus: CellPos) -> impl Iterator<Item = ChunkPos> {
+/// below the focus's Chunk, within the vertical limits of a world reaching as far as `bounds`
+/// say. Lowest first.
+pub fn ground_column(focus: CellPos, bounds: Bounds) -> impl Iterator<Item = ChunkPos> {
     let centre = ChunkPos::of(focus);
-    let layers = world_chunk_layers();
+    let layers = bounds.chunk_layers();
     let lowest = (centre.y - RENDER_DISTANCE.vertical).max(*layers.start());
     let highest = (centre.y + RENDER_DISTANCE.vertical).min(*layers.end());
     (lowest..=highest).map(move |y| ChunkPos::new(centre.x, y, centre.z))
 }
 
 /// Where a player standing on the ground below `focus` stands: in the Cell just above the highest
-/// solid Cell of `focus`'s column within [`ground_column`], or at `focus` if none of it is solid.
-/// `is_solid` says which Cells are.
-pub fn ground_below(focus: CellPos, is_solid: impl Fn(CellPos) -> bool) -> CellPos {
+/// solid Cell of `focus`'s column within [`ground_column`], in a world reaching as far as
+/// `bounds` say, or at `focus` if none of it is solid. `is_solid` says which Cells are.
+pub fn ground_below(focus: CellPos, bounds: Bounds, is_solid: impl Fn(CellPos) -> bool) -> CellPos {
     let size = CHUNK_SIZE as i32;
-    let column: Vec<ChunkPos> = ground_column(focus).collect();
+    let column: Vec<ChunkPos> = ground_column(focus, bounds).collect();
     let (Some(lowest), Some(highest)) = (column.first(), column.last()) else {
         return focus;
     };
@@ -184,10 +179,11 @@ fn place_on_ground(
     if *awaiting != AwaitingSpawn::OnGround {
         return;
     }
-    if !ground_column(focus.0).all(|chunk| view.chunk(chunk).is_some()) {
+    let bounds = view.bounds();
+    if !ground_column(focus.0, bounds).all(|chunk| view.chunk(chunk).is_some()) {
         return;
     }
-    let feet = ground_below(focus.0, |pos| {
+    let feet = ground_below(focus.0, bounds, |pos| {
         view.cell(pos)
             .is_some_and(|cell| elements.get(cell.element).phase == Phase::Solid)
     });
@@ -214,7 +210,7 @@ fn release_saved_player(
     }
     let feet = player.feet.floor().as_ivec3();
     let centre = ChunkPos::of(CellPos::new(feet.x, feet.y, feet.z));
-    let layers = world_chunk_layers();
+    let layers = view.bounds().chunk_layers();
     let mut around = (-1..=1).flat_map(|x| {
         (-1..=1).flat_map(move |y| {
             (-1..=1).map(move |z| ChunkPos::new(centre.x + x, centre.y + y, centre.z + z))
@@ -820,5 +816,27 @@ mod tests {
         // Resumed with Forward and Run still held, it walks until a fresh tap of Run.
         assert!(!rig.hold(3, FORWARD));
         assert!(rig.frame(FORWARD_TAP));
+    }
+
+    #[test]
+    fn the_ground_column_stays_within_a_planets_own_vertical_limits() {
+        // A Planet from its floor at y = −32 up to 128: Chunk layers −1 to 3.
+        let planet = Bounds::wrapped(16, 16)
+            .with_vertical_limits(-32, 128)
+            .with_floor();
+        let layers = |focus: CellPos, bounds: Bounds| -> Vec<i32> {
+            ground_column(focus, bounds).map(|chunk| chunk.y).collect()
+        };
+        // Render distance reaches 3 layers each way, but no further than the Planet does.
+        assert_eq!(layers(CellPos::new(5, -31, 5), planet), [-1, 0, 1, 2]);
+        assert_eq!(layers(CellPos::new(5, 100, 5), planet), [0, 1, 2, 3]);
+        // The sandbox's limits lie far beyond render distance there.
+        assert_eq!(
+            layers(CellPos::new(5, -31, 5), Bounds::INFINITE),
+            [-4, -3, -2, -1, 0, 1, 2]
+        );
+        // Standing on the floor of an empty column, the player stands just above it.
+        let feet = ground_below(CellPos::new(5, 50, 5), planet, |pos| pos.y == -32);
+        assert_eq!(feet, CellPos::new(5, -31, 5));
     }
 }

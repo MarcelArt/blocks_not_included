@@ -26,42 +26,30 @@
 //!
 //! # World limits
 //!
-//! Chunks below [`WORLD_BOTTOM_Y`], or at or above [`WORLD_TOP_Y`], are never loaded. Near a
-//! limit the box is cut off there, so the Active Region holds fewer Chunks, and phenomena see the
-//! world's floor and ceiling as the Active Region's sealed edge. Only the ceiling lets anything
-//! through: gas in the top layer escapes to space (`gas.rs`).
+//! Chunks below the world's bottom, or at or above its top, are never loaded: for the sandbox,
+//! below [`WORLD_BOTTOM_Y`] or at or above [`WORLD_TOP_Y`], and for a Planet, past its own
+//! vertical limits (`bounds.rs`). Near a limit the box is cut off there, so the Active Region
+//! holds fewer Chunks, and phenomena see the world's floor and ceiling as the Active Region's
+//! sealed edge. Only the ceiling lets anything through: gas in the top layer escapes to space
+//! (`gas.rs`).
 
 use crate::bounds::Bounds;
 use crate::cell::CellPos;
 use crate::chunk::{CHUNK_SIZE, ChunkPos};
 
-/// The y of the world's bottom layer of Cells. The floor beneath it is sealed.
+/// The y of the sandbox's bottom layer of Cells. The floor beneath it is sealed.
 pub const WORLD_BOTTOM_Y: i32 = -1024;
 
-/// The y just above the world's top layer of Cells. Gas in the top layer escapes to space.
+/// The y just above the sandbox's top layer of Cells. Gas in the top layer escapes to space.
 pub const WORLD_TOP_Y: i32 = 256;
 
 const SIZE: i32 = CHUNK_SIZE as i32;
-
-/// The world's Chunk layers, from the bottom one to just above the top one.
-const BOTTOM_CHUNK_Y: i32 = WORLD_BOTTOM_Y / SIZE;
-const TOP_CHUNK_Y: i32 = WORLD_TOP_Y / SIZE;
 
 const _: () = assert!(WORLD_BOTTOM_Y % SIZE == 0 && WORLD_TOP_Y % SIZE == 0);
 
 /// How many Cells past the point where the next box over would be better centred the focus must
 /// go before the Active Region moves.
 pub(crate) const HYSTERESIS_CELLS: i32 = 4;
-
-/// Whether the Chunk at `chunk` lies within the world's vertical limits, so it can be loaded.
-pub(crate) fn is_in_world(chunk: ChunkPos) -> bool {
-    (BOTTOM_CHUNK_Y..TOP_CHUNK_Y).contains(&chunk.y)
-}
-
-/// The Chunk layer that holds the world's top layer of Cells.
-pub(crate) const fn top_chunk_y() -> i32 {
-    TOP_CHUNK_Y - 1
-}
 
 /// The Active Region (`CONTEXT.md`): the box of Chunks that is simulated, from [`min`](Self::min)
 /// to [`max`](Self::max) inclusive.
@@ -96,7 +84,7 @@ impl ActiveRegion {
         self.max
     }
 
-    /// How far the world reaches along x and z.
+    /// How far the world reaches.
     pub fn bounds(self) -> Bounds {
         self.bounds
     }
@@ -205,9 +193,10 @@ impl Placement {
         );
         let min = self.min;
         let max = min.offset((x - 1, y - 1, z - 1));
+        let layers = bounds.chunk_layers();
         ActiveRegion {
-            min: ChunkPos::new(min.x, min.y.max(BOTTOM_CHUNK_Y), min.z),
-            max: ChunkPos::new(max.x, max.y.min(TOP_CHUNK_Y - 1), max.z),
+            min: ChunkPos::new(min.x, min.y.max(*layers.start()), min.z),
+            max: ChunkPos::new(max.x, max.y.min(*layers.end()), max.z),
             bounds,
         }
     }

@@ -375,8 +375,8 @@ mod tests {
     fn the_elements_loader_parses_the_shipped_file() {
         let file = ElementsFile::parse(SHIPPED_ELEMENTS).expect("the shipped file is valid");
 
-        // The ten starter Elements plus the built-in Vacuum.
-        assert_eq!(file.0.iter().count(), 11);
+        // The ten starter Elements, the prototype Planet's floor, and the built-in Vacuum.
+        assert_eq!(file.0.iter().count(), 12);
         assert!(file.0.id_of("Granite").is_some());
     }
 

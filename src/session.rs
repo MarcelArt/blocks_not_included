@@ -110,10 +110,11 @@ impl WorldStart {
     ) -> Result<(Self, WorldSave), MissingElements> {
         let mut sim = SimStart::generated(seed, elements, settings)?;
         let focus = sim.focus();
-        let column: HashMap<_, _> = ground_column(focus)
+        let bounds = sim.bounds();
+        let column: HashMap<_, _> = ground_column(focus, bounds)
             .filter_map(|chunk| Some((chunk, sim.generate(chunk)?)))
             .collect();
-        let feet = ground_below(focus, |pos| {
+        let feet = ground_below(focus, bounds, |pos| {
             let (chunk, index) = locate(pos);
             column
                 .get(&chunk)

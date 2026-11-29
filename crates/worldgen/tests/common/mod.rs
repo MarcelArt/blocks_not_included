@@ -57,18 +57,22 @@ pub fn busy(elements: &ElementTable) -> Simulation {
             for pos in block_around(spot) {
                 let cell = sim.get(pos);
                 match (phase, elements.get(cell.element).phase) {
-                    (Phase::Solid, Phase::Solid) => sim.apply(sim::Edit::ShiftTemperature {
-                        pos,
-                        kelvin: HOT_SPOT_KELVIN,
-                    }),
-                    (Phase::Gas, Phase::Gas) => sim.apply(sim::Edit::Place {
-                        pos,
-                        cell: Cell {
-                            element: gases[(n + i) % gases.len()],
-                            mass_grams: RELEASE_GRAMS,
-                            temperature_k: 350.0,
-                        },
-                    }),
+                    (Phase::Solid, Phase::Solid) => {
+                        sim.apply(sim::Edit::ShiftTemperature {
+                            pos,
+                            kelvin: HOT_SPOT_KELVIN,
+                        });
+                    }
+                    (Phase::Gas, Phase::Gas) => {
+                        sim.apply(sim::Edit::Place {
+                            pos,
+                            cell: Cell {
+                                element: gases[(n + i) % gases.len()],
+                                mass_grams: RELEASE_GRAMS,
+                                temperature_k: 350.0,
+                            },
+                        });
+                    }
                     _ => {}
                 }
             }

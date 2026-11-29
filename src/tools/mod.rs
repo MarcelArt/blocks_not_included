@@ -15,7 +15,8 @@
 //!
 //! Holding Alt frees the cursor to use the palette. A click made while it is free never uses a
 //! tool, even once Alt is released with the button still down. While the World is paused, the
-//! tools do nothing.
+//! tools do nothing. Nor do they change a Planet's floor, which the simulation refuses to edit
+//! (`docs/plans/27-wrapped-simulation.md`).
 //!
 //! Every Edit is logged, and the Cell it changed is logged as it changes over the next Ticks.
 
@@ -129,6 +130,11 @@ impl Cells<'_> {
     /// The Cell the tool puts down against `hit`, if it can: see [`placement_target`].
     fn placement_target(&self, hit: Hit) -> Option<IVec3> {
         placement_target(hit, |cell| self.phase_at(cell))
+    }
+
+    /// Whether `pos` lies in a Planet's floor, which takes no Edit.
+    fn is_floor(&self, pos: CellPos) -> bool {
+        self.view.bounds().floor_y() == Some(pos.y)
     }
 
     /// `cell`'s Element, Mass and temperature, for the log.
@@ -252,6 +258,10 @@ fn use_tool(
                 && let Some(old) = cells.get(hit.cell)
             {
                 let pos = cell_pos(hit.cell);
+                if cells.is_floor(pos) {
+                    info!("the floor at {} can't be dug", show(pos));
+                    return;
+                }
                 info!("dug out {} at {}", cells.describe(old), show(pos));
                 editor.send(Edit::Dig { pos });
                 editor.watch(pos, Some(old));
@@ -266,6 +276,9 @@ fn use_tool(
                     _ => ("spawned", palette.spawn),
                 };
                 let pos = cell_pos(target);
+                if cells.is_floor(pos) {
+                    return;
+                }
                 info!("{verb} {} at {}", cells.describe(cell), show(pos));
                 editor.send(Edit::Place { pos, cell });
                 editor.watch(pos, cells.get(target));
@@ -284,6 +297,7 @@ fn use_tool(
                     if cells
                         .get(cell)
                         .is_some_and(|c| c.element != ElementId::VACUUM)
+                        && !cells.is_floor(cell_pos(cell))
                     {
                         editor.send(Edit::ShiftTemperature {
                             pos: cell_pos(cell),
