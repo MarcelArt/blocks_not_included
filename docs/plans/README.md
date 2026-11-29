@@ -46,3 +46,13 @@ These independent follow-ups use the existing [Element and Phase terminology](..
 |---|---|---|
 | [24 Distinct solid block sprites](24-solid-block-sprites.md) | All four solid materials are identifiable by pattern in grayscale during play. | implemented · separate sunlight and shade captures pending |
 | [25 Tap Run while moving forward](25-tap-run.md) | A Run tap sustains forward running until Forward is released, Sneak is pressed, or a block obstructs horizontal movement. | implemented · in-game check pending |
+
+## Phase 3
+
+[Phase scope and later milestones](../phase-3-plans.md). Each step adds something to try in the same development Planet. Review the geometry after step 28. Survival Mode comes after the multi-Planet sandbox.
+
+| Step | Crate | Status |
+|---|---|---|
+| [26 Walkable X/Z wrap](26-wrapped-planet.md) | sim, worldgen, game | planned |
+| [27 Simulation across the wrap](27-wrapped-simulation.md) | sim, worldgen, game | planned |
+| [28 Seamless takeoff and landing](28-seamless-planetary-flight.md) | game | planned |

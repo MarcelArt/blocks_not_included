@@ -1,6 +1,6 @@
 # Blocks Not Included
 
-A first-person voxel sandbox set in an infinite world. Every Cell of matter in it is physically simulated: heat, gas, liquid and Phase Transitions, in the spirit of Oxygen Not Included.
+A first-person voxel sandbox. Every Cell of matter in it is physically simulated: heat, gas, liquid and Phase Transitions, in the spirit of Oxygen Not Included.
 
 ## Language
 
@@ -45,10 +45,13 @@ _Avoid_: pushing aside, shoving
 ### World
 
 **World**:
-A named instance of the sandbox. Worlds can begin with the same terrain and then change independently as the player acts and the simulation runs.
+A named playthrough that holds the player's progress and the places they can explore. Worlds that begin with the same terrain change independently.
 
 **World Seed**:
-The value that determines a World's initial terrain under a given set of generation rules. The same World Seed can be used to create multiple Worlds.
+The value that determines a World's initial generation under a given set of rules. The same World Seed can be used to create multiple Worlds.
+
+**Planet**:
+A body within a World that the player can land on and explore. Each Planet has its own size, terrain, resources, and local conditions such as temperature and atmosphere.
 
 **Chunk**:
 A fixed-size cube of Cells. It is the unit in which the world is generated, loaded and simulated.
