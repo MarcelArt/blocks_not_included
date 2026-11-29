@@ -586,6 +586,27 @@ fn a_capture_holds_the_last_accepted_rules_and_the_generators_startup_elements()
         assert_eq!(accepted, accept, "{outcome:?}");
     }
 
+    for transition in [false, true] {
+        let mut bad = ElementTable::new();
+        for (_, element) in startup.iter().skip(1) {
+            let mut element = element.clone();
+            if element.name == "Bedrock" {
+                if transition {
+                    element.high = Some(sim::Transition {
+                        temperature_k: 1500.0,
+                        into: "Magma".into(),
+                    });
+                } else {
+                    element.conductivity = 1.0;
+                }
+            }
+            bad.add(element);
+        }
+        assert!(matches!(
+            answer_to(&mut app, SimCommand::ReplaceElements(bad)),
+            ReplaceOutcome::Elements(Err(sim::ElementError::InvalidBedrock))
+        ));
+    }
     let captured = capture(&app);
 
     let check = |captured: &SimCapture| {

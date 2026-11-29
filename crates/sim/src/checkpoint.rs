@@ -75,6 +75,13 @@ pub enum ChunkContents {
 /// restored.
 #[derive(Clone, Debug, PartialEq)]
 pub enum CheckpointError {
+    RegionTooWide,
+    Noncanonical {
+        chunk: ChunkPos,
+    },
+    ChangedFloor {
+        chunk: ChunkPos,
+    },
     /// The settings fail [`SimSettings::validate`](crate::SimSettings::validate).
     Settings(SettingsError),
     /// The Element table lacks an Element the checkpoint names, or holds it at another position:
@@ -93,24 +100,42 @@ pub enum CheckpointError {
         placement_min: ChunkPos,
     },
     /// A Chunk lies outside the world's vertical limits, where none is ever loaded.
-    ChunkOutsideWorld { chunk: ChunkPos },
+    ChunkOutsideWorld {
+        chunk: ChunkPos,
+    },
     /// A Chunk's Cells don't number `CHUNK_SIZE³`.
-    CellCount { chunk: ChunkPos, cells: usize },
+    CellCount {
+        chunk: ChunkPos,
+        cells: usize,
+    },
     /// A Cell holds an Element the checkpoint doesn't name, given by its [`ElementId::index`].
-    UnknownElement { pos: CellPos, element: u16 },
+    UnknownElement {
+        pos: CellPos,
+        element: u16,
+    },
     /// A Vacuum Cell holds Mass, or a Cell of any other Element holds none.
-    InvalidMass { pos: CellPos, cell: Cell },
+    InvalidMass {
+        pos: CellPos,
+        cell: Cell,
+    },
     /// A Chunk outside the Active Region is marked Settled. Only an active Chunk can be.
-    SettledOutsideActiveRegion { chunk: ChunkPos },
+    SettledOutsideActiveRegion {
+        chunk: ChunkPos,
+    },
     /// The checkpoint leaves out a Chunk of the Active Region, so the Chunk held nothing but
     /// Vacuum, as the source generated it. But the source generates matter there: it isn't the
     /// source the checkpoint was captured with.
-    MissingChunk { chunk: ChunkPos },
+    MissingChunk {
+        chunk: ChunkPos,
+    },
 }
 
 impl fmt::Display for CheckpointError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::RegionTooWide => f.write_str("the Active Region is wider than the Planet"),
+            Self::Noncanonical { chunk } => write!(f, "noncanonical Chunk {chunk:?}"),
+            Self::ChangedFloor { chunk } => write!(f, "changed floor in Chunk {chunk:?}"),
             Self::Settings(error) => write!(f, "the settings are invalid: {error}"),
             Self::Elements(error) => write!(f, "the Elements don't match: {error}"),
             Self::RegionSize {
@@ -186,6 +211,9 @@ impl Checkpoint {
     /// checkpoint names.
     pub(crate) fn validate_chunks(&self, region: ActiveRegion) -> Result<(), CheckpointError> {
         for (&chunk, listed) in &self.chunks {
+            if region.bounds().canonical_chunk(chunk) != chunk {
+                return Err(CheckpointError::Noncanonical { chunk });
+            }
             if !region.bounds().holds_chunk_layer(chunk.y) {
                 return Err(CheckpointError::ChunkOutsideWorld { chunk });
             }

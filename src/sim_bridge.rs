@@ -58,7 +58,7 @@ use sim::{
     ChunkSource, Edit, ElementError, ElementTable, Phase, SettingsError, SimSettings, SimStats,
     Simulation,
 };
-use worldgen::{Generator, MissingElements, PrototypePlanet};
+use worldgen::{FIRST_PLANET_BOUNDS, Generator, MissingElements};
 
 use crate::session::{Play, Session, SessionSystems};
 use crate::world::{WorldView, locate};
@@ -175,6 +175,7 @@ pub struct Elements(pub ElementTable);
 /// matches the ones it made before, which a [`Checkpoint`] relies on (ADR 0005).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Generation {
+    pub bounds: Bounds,
     pub seed: u64,
     pub elements: ElementTable,
 }
@@ -182,7 +183,7 @@ pub struct Generation {
 impl Generation {
     /// The world generator these inputs make.
     pub fn generator(&self) -> Result<Generator, MissingElements> {
-        Generator::new(self.seed, &self.elements)
+        Generator::with_bounds(self.seed, &self.elements, self.bounds)
     }
 }
 
@@ -253,18 +254,24 @@ impl SimStart {
     /// `elements`. The generator keeps these Elements whatever the simulation reloads later, and
     /// every [`SimCapture`] holds them in its [`Generation`].
     ///
-    /// Fails if `elements` lacks one the world is made of.
-    ///
-    /// # Panics
-    ///
-    /// If `settings` are invalid.
+    /// Rejects invalid settings, an oversized Active Region, or unsuitable terrain Elements.
     pub fn generated(
         seed: u64,
         elements: ElementTable,
         settings: SimSettings,
-    ) -> Result<Self, MissingElements> {
-        let generation = Generation { seed, elements };
-        let generator = generation.generator()?;
+    ) -> Result<Self, String> {
+        let bounds = FIRST_PLANET_BOUNDS;
+        settings.validate().map_err(|err| err.to_string())?;
+        if !bounds.fits_active_region(settings.active_region_chunks) {
+            return Err("the Active Region is wider than the Planet".into());
+        }
+        elements.check_bedrock().map_err(|err| err.to_string())?;
+        let generation = Generation {
+            seed,
+            elements,
+            bounds,
+        };
+        let generator = generation.generator().map_err(|err| err.to_string())?;
         Ok(Self::starting_fresh(
             generation.elements.clone(),
             settings,
@@ -273,45 +280,13 @@ impl SimStart {
         ))
     }
 
-    /// The prototype Planet (`docs/plans/26-wrapped-planet.md`), whose x and z wrap, simulated
-    /// with `elements` under `settings`. Its focus starts at [`PrototypePlanet::SPAWN`], and its
-    /// clock runs, so Water, gas and heat cross its seams
-    /// (`docs/plans/27-wrapped-simulation.md`). It isn't generated from a World Seed, so its
-    /// captures name no [`Generation`].
-    ///
-    /// Fails if `elements` lacks one the Planet is made of.
-    ///
-    /// # Panics
-    ///
-    /// If `settings` are invalid, or their Active Region is wider than the Planet.
-    pub fn planet_prototype(
-        elements: ElementTable,
-        settings: SimSettings,
-    ) -> Result<Self, MissingElements> {
-        let source = PrototypePlanet::new(&elements)?;
-        let bounds = PrototypePlanet::BOUNDS;
-        check(&settings, bounds);
-        Ok(Self {
-            focus: PrototypePlanet::SPAWN,
-            tick_count: 0,
-            generation: None,
-            start: Start::Fresh {
-                elements: elements.clone(),
-                settings,
-                source: Box::new(source),
-                bounds,
-            },
-            elements,
-        })
-    }
-
     fn starting_fresh(
         elements: ElementTable,
         settings: SimSettings,
         source: Box<dyn ChunkSource>,
         generation: Option<Generation>,
     ) -> Self {
-        let bounds = Bounds::INFINITE;
+        let bounds = generation.as_ref().map_or(Bounds::INFINITE, |g| g.bounds);
         check(&settings, bounds);
         Self {
             focus: just_above_surface(&*source, &elements, bounds, 0, 0),
@@ -344,7 +319,19 @@ impl SimStart {
             generation,
         } = capture;
         let tick_count = checkpoint.tick_count;
-        let sim = Simulation::restore(elements.clone(), settings, source, checkpoint)?;
+        let bounds = generation.as_ref().map_or(Bounds::INFINITE, |g| g.bounds);
+        if bounds.floor_y().is_some() {
+            elements
+                .check_bedrock()
+                .map_err(CheckpointError::Elements)?;
+        }
+        let sim = Simulation::restore_with_bounds(
+            elements.clone(),
+            settings,
+            source,
+            checkpoint,
+            bounds,
+        )?;
         Ok(Self {
             elements,
             generation,
@@ -998,7 +985,12 @@ impl SimThread {
             }
             SimCommand::Unfreeze => {}
             SimCommand::ReplaceElements(elements) => {
-                let answer = self.sim.replace_elements(elements.clone());
+                let check = if self.sim.bounds().floor_y().is_some() {
+                    elements.check_bedrock()
+                } else {
+                    Ok(())
+                };
+                let answer = check.and_then(|()| self.sim.replace_elements(elements.clone()));
                 self.send(SimUpdate::ElementsReplaced(answer.map(|()| elements)));
             }
             SimCommand::ReplaceSettings(settings) => {
@@ -1217,7 +1209,9 @@ mod tests {
     fn render_distance_stops_at_a_planets_own_vertical_limits() {
         // The prototype Planet runs from y = −32 up to 128, Chunk layers −1 to 3, so render
         // distance, 3 layers each way from layer 0, keeps to those 5 of its 7.
-        let bounds = PrototypePlanet::BOUNDS;
+        let bounds = Bounds::wrapped(16, 16)
+            .with_vertical_limits(-32, 128)
+            .with_floor();
         let view = ChunkBox::around(ChunkPos::new(0, 0, 0), RENDER_DISTANCE, bounds);
         let chunks: Vec<ChunkPos> = view.local_chunks().collect();
         let layers: HashSet<i32> = chunks.iter().map(|chunk| chunk.y).collect();

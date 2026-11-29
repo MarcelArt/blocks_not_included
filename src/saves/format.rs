@@ -12,7 +12,8 @@
 //! The header holds what the catalog lists, so a listing reads the first few hundred bytes of
 //! each file and never its Cells. The body holds, before compression, in little-endian binary:
 //!
-//! 1. the rules, each as RON text: the Elements the world generator was built with and the
+//! 1. horizontal Chunk counts (u32), bottom and exclusive top Y (i32), floor protection (u8),
+//!    followed by the rules, each as RON text: the Elements the world generator was built with and the
 //!    Elements the simulation ran with, both as Elements files, then the simulation settings;
 //! 2. the player: feet, velocity, yaw and pitch as f32, then movement mode and grounded as u8;
 //! 3. the checkpoint: Element names; focus; the Active Region's placement; Tick count; Mass lost
@@ -43,7 +44,7 @@ const MAGIC: [u8; 8] = *b"BNIWORLD";
 /// The revision of this layout. Bump it with any change to the layout, including the header's
 /// fields and the body's encoding. Builds read only their own revision: migrating saves is
 /// deferred.
-pub(super) const FORMAT: u32 = 1;
+pub(super) const FORMAT: u32 = 2;
 
 /// The magic, the format revision and the header's length.
 const PREFIX_LEN: usize = 16;
@@ -166,7 +167,7 @@ pub(super) fn split(bytes: &[u8]) -> Result<(Header, &[u8]), StoreError> {
 pub(super) fn encode_body(save: &WorldSave, generation: &Generation) -> Vec<u8> {
     let mut raw = Writer::default();
     let capture = &save.capture;
-    raw.text(&generation.elements.to_ron());
+    raw.generation(generation);
     raw.text(&capture.elements.to_ron());
     raw.text(&ron::to_string(&capture.settings).expect("settings can be written as RON"));
     raw.player(&save.player);
@@ -202,7 +203,30 @@ pub(super) fn decode_body(
         .map_err(|error| corrupt(format!("its contents can't be decompressed: {error}")))?;
     let mut reader = Reader(&raw);
 
+    let (x, z) = (reader.u32()?, reader.u32()?);
+    let (bottom, top) = (reader.i32()?, reader.i32()?);
+    let floor = reader.flag("floor protection")?;
+    let valid = 1..=sim::MAX_WRAP_CHUNKS;
+    if !valid.contains(&x)
+        || !valid.contains(&z)
+        || bottom >= top
+        || bottom % sim::CHUNK_SIZE as i32 != 0
+        || top % sim::CHUNK_SIZE as i32 != 0
+    {
+        return Err(corrupt("invalid Planet dimensions"));
+    }
+    let mut bounds = sim::Bounds::wrapped(x, z).with_vertical_limits(bottom, top);
+    if floor {
+        bounds = bounds.with_floor();
+    }
     let rules = reader.rules()?;
+    if floor {
+        for table in [&rules.generator_elements, &rules.elements] {
+            table
+                .check_bedrock()
+                .map_err(|err| corrupt(err.to_string()))?;
+        }
+    }
     check_rules(&rules)?;
     let player = reader.player()?;
     let checkpoint = reader.checkpoint(&rules.elements)?;
@@ -221,6 +245,7 @@ pub(super) fn decode_body(
             settings,
             generation: Some(Generation {
                 seed: header.seed,
+                bounds,
                 elements: generator_elements,
             }),
         },
@@ -232,7 +257,34 @@ pub(super) fn decode_body(
 #[derive(Default)]
 struct Writer(Vec<u8>);
 
+/// Checks the immutable generation inputs at the start of the compressed body without
+/// decoding the previous checkpoint on every autosave.
+pub(super) fn check_generation(body: impl Read, generation: &Generation) -> Result<(), StoreError> {
+    let mut expected = Writer::default();
+    expected.generation(generation);
+    let mut stored = vec![0; expected.0.len()];
+    ZlibDecoder::new(body)
+        .read_exact(&mut stored)
+        .map_err(|err| corrupt(err.to_string()))?;
+    if stored != expected.0 {
+        return Err(StoreError::GenerationMismatch);
+    }
+    Ok(())
+}
+
 impl Writer {
+    fn generation(&mut self, generation: &Generation) {
+        let [x, z] = generation
+            .bounds
+            .wrap_chunks()
+            .expect("validated Planet geometry");
+        self.u32(x);
+        self.u32(z);
+        self.i32(generation.bounds.bottom_y());
+        self.i32(generation.bounds.top_y());
+        self.u8(u8::from(generation.bounds.floor_y().is_some()));
+        self.text(&generation.elements.to_ron());
+    }
     fn u8(&mut self, value: u8) {
         self.0.push(value);
     }

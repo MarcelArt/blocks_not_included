@@ -29,8 +29,7 @@ use bevy_egui::input::EguiWantsInput;
 use blocks_not_included::input_policy::{InputPolicy, InputPolicyPlugin};
 use blocks_not_included::lifecycle::{
     Autosave, CurrentWorld, Departure, Destination, Leaving, Library, LifecyclePlugin, MainMenu,
-    MenuAction, MenuJob, OpenPlanetPrototype, SaveReason, SaveStatus, Saving, SeedError, WallClock,
-    parse_seed,
+    MenuAction, MenuJob, SaveReason, SaveStatus, Saving, SeedError, WallClock, parse_seed,
 };
 use blocks_not_included::player::movement::Body;
 use blocks_not_included::player::{AwaitingSpawn, Player, PlayerPlugin};
@@ -363,7 +362,7 @@ fn listed_names(app: &App) -> Vec<String> {
 fn place_granite_above(app: &mut App) -> CellPos {
     let (body, _) = player(app).expect("the player");
     let feet = cell_of(body.feet);
-    let pos = CellPos::new(feet.x, feet.y + 10, feet.z);
+    let pos = CellPos::new(feet.x - 1, feet.y + 10, feet.z - 1);
     let granite = app
         .world()
         .resource::<Elements>()
@@ -493,6 +492,10 @@ fn new_game_and_load_game_open_worlds_that_change_independently() {
     // The first World: saved as it opens, before its first Tick, with its player on the ground.
     wall.set(1_000);
     let first = new_game(&mut app, "Twins", Some(42));
+    assert_eq!(
+        app.world().resource::<WorldView>().bounds(),
+        worldgen::FIRST_PLANET_BOUNDS
+    );
     assert_eq!((first.name.as_str(), first.seed), ("Twins", 42));
     assert_eq!(first.last_played, Wall::at(1_000));
     let initial = store(&app).load(&first.id).expect("the first save loads");
@@ -512,6 +515,8 @@ fn new_game_and_load_game_open_worlds_that_change_independently() {
     let second = new_game(&mut app, "Twins", Some(42));
     assert_ne!(second.id, first.id);
     assert_eq!(second.seed, 42);
+    let twin = store(&app).load(&second.id).unwrap();
+    assert_eq!(initial.save, twin.save);
     let granite = place_granite_above(&mut app);
     pause(&mut app);
     wall.set(3_000);
@@ -552,11 +557,48 @@ fn new_game_and_load_game_open_worlds_that_change_independently() {
     let ids: Vec<WorldId> = menu(&app).worlds.iter().map(|row| row.id).collect();
     assert_eq!(ids, [first.id, second.id]);
 
-    // The second World kept it.
+    // The second World kept its pose and the solid landmark on the far side of the seam.
+    let saved = store(&app).load(&second.id).unwrap().save.player;
     load_game(&mut app, second.id);
     update_until(&mut app, "the Edit's Chunk loads", |app| {
         granite_at(app, granite).is_some()
     });
+    let (body, rotation) = player(&mut app).unwrap();
+    assert_eq!(body.feet, saved.body.feet);
+    assert!(rotation.angle_between(saved.rotation()) < 1e-3);
+    let view = app.world().resource::<WorldView>();
+    for x in -1..=0 {
+        for z in -1..=0 {
+            let local = ChunkPos::new(x, ChunkPos::of(granite).y, z);
+            let chunk = view.chunk(local).expect("the seam neighbourhood loaded");
+            assert!(Arc::ptr_eq(
+                chunk,
+                view.chunk(view.bounds().canonical_chunk(local)).unwrap()
+            ));
+        }
+    }
+    // Approach the saved Edit from either side. Both faces stop the same box in local space.
+    use blocks_not_included::player::collision::{Aabb, move_and_collide};
+    let origin = Vec3::new(granite.x as f32, granite.y as f32, granite.z as f32);
+    let elements = app.world().resource::<Elements>();
+    for (offset, step) in [(-0.5, 1.0), (1.0, -1.0)] {
+        let min = origin + Vec3::new(offset, 0.1, 0.1);
+        let result = move_and_collide(
+            Aabb::new(min, min + Vec3::splat(0.5)),
+            Vec3::X * step,
+            |p| {
+                let cell = view
+                    .cell(CellPos::new(p.x, p.y, p.z))
+                    .expect("collision neighbourhood loaded");
+                elements.get(cell.element).phase == sim::Phase::Solid
+            },
+        );
+        assert!(result.blocked.x);
+        assert_eq!(result.aabb.min, min);
+    }
+    let canonical = worldgen::FIRST_PLANET_BOUNDS.canonical_cell(granite);
+    assert_ne!(canonical, granite);
+    assert_eq!(granite_at(&app, canonical), Some(true));
     assert_eq!(granite_at(&app, granite), Some(true));
 
     // Closing the window saves the World as it stands, then quits.
@@ -1121,7 +1163,7 @@ fn the_save_for_leaving_waits_behind_one_under_way_and_holds_the_world_as_left()
     assert_eq!(checkpoint.tick_count, frozen_at);
     let stored = checkpoint
         .chunks
-        .get(&ChunkPos::of(granite))
+        .get(&worldgen::FIRST_PLANET_BOUNDS.canonical_chunk(ChunkPos::of(granite)))
         .map(|chunk| &chunk.contents);
     let Some(ChunkContents::Cells(cells)) = stored else {
         panic!("the Edit's Chunk differs from the generated terrain, so its Cells are stored");
@@ -1138,53 +1180,54 @@ fn the_save_for_leaving_waits_behind_one_under_way_and_holds_the_world_as_left()
     );
 }
 
-/// Step 26 (`docs/plans/26-wrapped-planet.md`): the prototype Planet opens as a temporary World,
-/// outside the catalog. Saving, a long stretch of play, the window's close button and returning to
-/// the main menu all leave no save behind.
 #[test]
-fn the_prototype_planet_opens_outside_the_catalog_and_leaves_no_save() {
-    let dir = TempDir::new("prototype-planet");
-    let (writes, wall) = (Writes::default(), Wall::default());
-    let mut app = lifecycle_app(&dir.0, &writes, &wall);
-    menu_idle(&mut app);
-    assert!(menu(&app).worlds.is_empty());
-
-    app.world_mut().commands().queue(OpenPlanetPrototype);
-    app.world_mut().flush();
-    world_ready(&mut app);
-    assert_eq!(
-        current(&app),
-        None,
-        "the prototype Planet is a World of the catalog"
-    );
-    let (body, _) = player(&mut app).expect("the player");
-    assert_eq!(cell_of(body.feet), CellPos::new(10, 0, 10));
-
-    // A save asked for, and an autosave interval of play and more, write nothing.
-    act(&mut app, MenuAction::Save);
-    let interval = autosave(&app).interval;
-    step(&mut app, interval + Duration::from_secs(60));
-    for _ in 0..10 {
-        app.update();
+fn invalid_planet_rules_return_to_the_menu_before_creating_a_save() {
+    let dir = TempDir::new("planet-rules");
+    let writes = Writes::default();
+    let mut app = lifecycle_app(&dir.0, &writes, &Wall::default());
+    let assets = dir.0.join("rules");
+    fs::create_dir(&assets).unwrap();
+    app.insert_resource(Library::new(writes.store(&dir.0), &assets));
+    let elements = include_str!("../assets/elements.ron");
+    let settings = include_str!("../assets/sim_settings.ron");
+    let (others, bedrock) = elements.split_once("name: \"Bedrock\"").unwrap();
+    for (floor, settings, reason) in [
+        (
+            bedrock.replace("conductivity: 0.0", "conductivity: 1.0"),
+            settings.to_owned(),
+            "Bedrock",
+        ),
+        (
+            bedrock.replace(
+                "conductivity: 0.0,",
+                "conductivity: 0.0, high: Some((temperature_k: 1500.0, into: \"Magma\")),",
+            ),
+            settings.to_owned(),
+            "Bedrock",
+        ),
+        (
+            bedrock.to_owned(),
+            settings.replace("(4, 2, 4)", "(17, 2, 4)"),
+            "Planet",
+        ),
+    ] {
+        fs::write(
+            assets.join("elements.ron"),
+            format!("{others}name: \"Bedrock\"{floor}"),
+        )
+        .unwrap();
+        fs::write(assets.join("sim_settings.ron"), settings).unwrap();
+        act(
+            &mut app,
+            MenuAction::NewGame {
+                name: "Rejected".into(),
+                seed: Some(1),
+            },
+        );
+        menu_idle(&mut app);
+        let problem = menu(&app).problem.as_ref().unwrap();
+        assert!(problem.message.contains(reason), "{}", problem.message);
+        assert_eq!(session(&app), Session::Closed);
+        assert_eq!(writes.attempts(), 0);
     }
-    assert_eq!(saving(&app).in_progress(), None);
-    assert_eq!(saving(&app).last, SaveStatus::None);
-    assert_eq!(writes.attempts(), 0);
-
-    // Returning to the main menu closes it at once, and the catalog is as empty as it was.
-    return_to_menu(&mut app);
-    assert_eq!(writes.attempts(), 0);
-    assert_eq!(store(&app).list().expect("the catalog lists").len(), 0);
-    act(&mut app, MenuAction::ListWorlds);
-    menu_idle(&mut app);
-    assert!(menu(&app).worlds.is_empty());
-
-    // Opened again, the window's close button quits at once, without a save.
-    app.world_mut().commands().queue(OpenPlanetPrototype);
-    app.world_mut().flush();
-    world_ready(&mut app);
-    close_window(&mut app);
-    assert!(app.should_exit().is_some(), "the game didn't quit");
-    assert_eq!(writes.attempts(), 0);
-    assert_eq!(store(&app).list().expect("the catalog lists").len(), 0);
 }

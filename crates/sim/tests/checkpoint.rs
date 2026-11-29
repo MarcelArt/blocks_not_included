@@ -560,3 +560,65 @@ fn a_chunk_whose_cells_come_back_to_exactly_what_was_generated_holds_no_cells() 
         ChunkContents::Cells(_)
     ));
 }
+
+#[test]
+fn a_lap_preserves_local_placement_and_canonical_overrides() {
+    let (elements, rock, gas) = rock_and_gas();
+    let source = rock_below_zero(rock);
+    let bounds = sim::Bounds::wrapped(8, 8)
+        .with_vertical_limits(-64, 64)
+        .with_floor();
+    let mut sim = Simulation::with_bounds(elements.clone(), Box::new(source.clone()), bounds);
+    let dug = ChunkPos::new(4, -1, 4);
+    for index in 0..CHUNK_VOLUME {
+        let (x, y, z) = (
+            index % CHUNK_SIZE,
+            index / (CHUNK_SIZE * CHUNK_SIZE),
+            index / CHUNK_SIZE % CHUNK_SIZE,
+        );
+        sim.set(
+            CellPos::new(128 + x as i32, -32 + y as i32, 128 + z as i32),
+            Cell::VACUUM,
+        );
+    }
+    sim.focus_on(CellPos::new(256, 0, -256));
+    sim.set(CellPos::new(255, 0, -257), cell(gas, 2000, 310.0));
+    let checkpoint = sim.checkpoint();
+    assert_eq!(checkpoint.chunks[&dug].contents, ChunkContents::Vacuum);
+    let restore = |cp| {
+        Simulation::restore_with_bounds(
+            elements.clone(),
+            sim.settings().clone(),
+            Box::new(source.clone()),
+            cp,
+            bounds,
+        )
+    };
+    let mut restored = restore(checkpoint.clone()).unwrap();
+    let mut bad = checkpoint.clone();
+    let alias = ChunkPos::new(-1, 0, -1);
+    bad.chunks
+        .insert(alias, bad.chunks[&ChunkPos::new(7, 0, 7)].clone());
+    assert!(
+        matches!(restore(bad),Err(sim::CheckpointError::Noncanonical {chunk}) if chunk == alias)
+    );
+    let mut bad = checkpoint.clone();
+    bad.chunks.insert(
+        ChunkPos::new(0, -2, 0),
+        sim::ChunkCheckpoint {
+            contents: ChunkContents::Vacuum,
+            settled: false,
+        },
+    );
+    assert!(matches!(
+        restore(bad),
+        Err(sim::CheckpointError::ChangedFloor { .. })
+    ));
+    assert_eq!(restored.checkpoint(), checkpoint);
+    let mass = sim.total_mass_grams();
+    for world in [&mut sim, &mut restored] {
+        world.tick();
+        check_mass(world, mass, 1);
+    }
+    assert_eq!(sim.checkpoint(), restored.checkpoint());
+}

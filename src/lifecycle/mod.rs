@@ -27,12 +27,6 @@
 //! leaves it. [`Saving`] runs one save at a time, in the order asked: a save asked for while
 //! another is under way waits for it, so a newer save never commits behind an older one.
 //!
-//! # The prototype Planet
-//!
-//! A development build opens the prototype Planet (`docs/plans/26-wrapped-planet.md`) when
-//! started with `--planet-prototype` ([`OpenPlanetPrototype`]). It is a temporary World, outside
-//! the catalog: it has no [`CurrentWorld`], so nothing saves it, and leaving it closes it at once.
-//!
 //! # Leaving a World
 //!
 //! Returning to the main menu, or closing the window, saves the World first. Meanwhile the World
@@ -59,7 +53,6 @@ use crate::settings::Settings;
 use crate::sim_bridge::SendFocus;
 use crate::sim_files::read_rules;
 pub use saving::{Autosave, SaveReason, SaveStatus, Saving};
-use worldgen::PrototypePlanet;
 
 /// Where Worlds are saved, and where a new World's rules come from.
 #[derive(Resource, Clone)]
@@ -335,46 +328,6 @@ fn forget_world(
     saving.reset();
     autosave.since_save = default();
     *leaving = Leaving::default();
-}
-
-/// Opens the prototype Planet (`docs/plans/26-wrapped-planet.md`) as a temporary World, under the
-/// simulation's files in the [`Library`]'s assets folder as they are now. It is outside the
-/// catalog: nothing saves it, and leaving it closes it at once. Open it only while no World is.
-///
-/// If the files can't be read, or don't fit the Planet, the main menu shows why instead.
-pub struct OpenPlanetPrototype;
-
-impl Command for OpenPlanetPrototype {
-    type Out = ();
-
-    fn apply(self, world: &mut World) {
-        let assets = world.resource::<Library>().assets.clone();
-        let opened = read_rules(&assets)
-            .map_err(|error| error.to_string())
-            .and_then(|(elements, settings)| {
-                if !PrototypePlanet::BOUNDS.fits_active_region(settings.active_region_chunks) {
-                    return Err(format!(
-                        "an Active Region of {:?} Chunks is wider than the Planet",
-                        settings.active_region_chunks
-                    ));
-                }
-                WorldStart::planet_prototype(elements, settings).map_err(|error| error.to_string())
-            });
-        match opened {
-            Ok(start) => {
-                info!("the prototype Planet opens: a temporary World that is never saved");
-                world.remove_resource::<CurrentWorld>();
-                OpenWorld(start).apply(world);
-            }
-            Err(message) => {
-                error!("the prototype Planet can't open: {message}");
-                world.resource_mut::<MainMenu>().problem = Some(MenuProblem {
-                    job: MenuJob::Creating,
-                    message: format!("the prototype Planet can't open: {message}"),
-                });
-            }
-        }
-    }
 }
 
 /// What a finished job of the main menu's brought back.

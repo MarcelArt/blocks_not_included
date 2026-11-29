@@ -97,16 +97,11 @@ fn the_generated_terrain_is_pinned_to_the_rules_revision() {
             fingerprint(hash, &generator.generate(chunk))
         });
 
-    assert_eq!((worldgen::RULES_REVISION, hash), (1, 0x2db2_82ec_ade3_9fe9));
+    assert_eq!((worldgen::RULES_REVISION, hash), (2, 0x2db2_82ec_ade3_9fe9));
 }
 
 #[test]
-fn the_first_planets_terrain_is_pinned_until_world_saves_use_it() {
-    // Step 31 (`docs/plans/31-default-wrapped-planets.md`) makes this generator the one World
-    // saves regenerate untouched terrain from, and bumps `worldgen::RULES_REVISION` then. Until
-    // then, this pins its output, so changes to it are deliberate. If this fails, the first
-    // Planet's terrain has changed: pin the new fingerprint, and once saves use it, bump the
-    // revision with it.
+fn the_saved_planets_terrain_is_pinned_to_the_rules_revision() {
     let bounds = worldgen::FIRST_PLANET_BOUNDS;
     let generator = planet_generator(2026, bounds);
     // Around the surface astride the corner, then the Chunks of `planet_chunks`, the floor and
@@ -122,7 +117,7 @@ fn the_first_planets_terrain_is_pinned_until_world_saves_use_it() {
             fingerprint(hash, &generator.generate(chunk))
         });
 
-    assert_eq!((worldgen::RULES_REVISION, hash), (1, 0xef76_df5f_5ee5_6db4));
+    assert_eq!((worldgen::RULES_REVISION, hash), (2, 0xef76_df5f_5ee5_6db4));
 }
 
 #[test]

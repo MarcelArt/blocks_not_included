@@ -24,7 +24,9 @@ Run `cargo run`, choose **New Game**, and start on a generated wrapped Planet. S
 
 ## Done when
 
-- [ ] Standard development and release launches create wrapped Planets through New Game.
-- [ ] Save and load preserve Planet bounds, player state, and seam-spanning simulation state.
-- [ ] The old save format is visibly incompatible, and its files remain intact.
-- [ ] The prototype flag and orbital takeoff are absent from normal play.
+- [x] Standard development and release launches create wrapped Planets through New Game.
+- [x] Save and load preserve Planet bounds, player state, and seam-spanning simulation state.
+- [x] The old save format is visibly incompatible, and its files remain intact.
+- [x] The prototype flag and orbital takeoff are absent from normal play.
+
+Verified through the development and release menus with isolated save folders. The release player crossed both seams, saved at 109.49 m, descended to 13.06 m, and reopened at the same coordinates. The lifecycle tests also check the saved Edit and collision on both sides of the seam.

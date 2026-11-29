@@ -38,7 +38,7 @@ use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use bevy::state::state::FreelyMutableState;
 use sim::{CheckpointError, ElementTable, Phase, SimSettings};
-use worldgen::{MissingElements, PrototypePlanet};
+use worldgen::MissingElements;
 
 use crate::player::movement::Body;
 use crate::player::{feet_in, ground_below, ground_column, spawn_facing};
@@ -100,14 +100,12 @@ impl WorldStart {
     /// world down, and generates the Active Region around it, so a caller may prefer to build it
     /// on another thread.
     ///
-    /// # Panics
-    ///
-    /// If `settings` are invalid.
+    /// Invalid Planet rules are reported before a World is created.
     pub fn new_game(
         seed: u64,
         elements: ElementTable,
         settings: SimSettings,
-    ) -> Result<(Self, WorldSave), MissingElements> {
+    ) -> Result<(Self, WorldSave), String> {
         let mut sim = SimStart::generated(seed, elements, settings)?;
         let focus = sim.focus();
         let bounds = sim.bounds();
@@ -128,34 +126,6 @@ impl WorldStart {
             player: Some(player),
         };
         Ok((start, WorldSave { capture, player }))
-    }
-
-    /// The prototype Planet (`docs/plans/26-wrapped-planet.md`), whose x and z wrap, simulated with
-    /// `elements` under `settings`, as [`SimStart::planet_prototype`] makes it. Its player stands
-    /// on the walkway crossing at [`PrototypePlanet::SPAWN`], near the corner where the seams meet,
-    /// facing that corner.
-    ///
-    /// It is a temporary World: nothing saves it (`crate::lifecycle::OpenPlanetPrototype`).
-    ///
-    /// # Panics
-    ///
-    /// If `settings` are invalid, or their Active Region is wider than the Planet.
-    pub fn planet_prototype(
-        elements: ElementTable,
-        settings: SimSettings,
-    ) -> Result<Self, MissingElements> {
-        let sim = SimStart::planet_prototype(elements, settings)?;
-        let body = Body {
-            grounded: true,
-            ..Body::standing_at(feet_in(PrototypePlanet::SPAWN))
-        };
-        let towards_corner = Transform::default()
-            .looking_to(Vec3::new(-1.0, 0.0, -1.0), Vec3::Y)
-            .rotation;
-        Ok(Self {
-            sim,
-            player: Some(PlayerState::new(body, towards_corner)),
-        })
     }
 
     /// The World `save` holds, with its terrain generated from its World Seed and the

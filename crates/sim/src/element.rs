@@ -209,15 +209,20 @@ impl Element {
 /// Why an [`ElementTable`] was rejected. Rule numbers refer to `docs/plans/01-element-model.md`.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ElementError {
+    InvalidBedrock,
     /// The text is not a well-formed Elements file.
     Parse(String),
     /// Rule 1: an Element has an empty name, so it is identified by its [`ElementId::index`],
     /// which is also its 1-based position in the Elements file.
-    EmptyName { index: u16 },
+    EmptyName {
+        index: u16,
+    },
     /// Rule 1: the file lists `"Vacuum"`, which every table already has built in.
     ReservedName,
     /// Rule 1: two Elements share a name.
-    DuplicateName { element: String },
+    DuplicateName {
+        element: String,
+    },
     /// Rule 2: a Transition names an Element the table doesn't hold.
     UnknownTarget {
         element: String,
@@ -258,18 +263,29 @@ pub enum ElementError {
     },
     /// A listed Element is in the vacuum Phase, which belongs to the built-in Vacuum alone
     /// (`CONTEXT.md`).
-    VacuumPhase { element: String },
+    VacuumPhase {
+        element: String,
+    },
     /// A replacement table (step 15) lacks an Element of the current one, which Cells may hold:
     /// it was removed or renamed.
-    MissingElement { element: String },
+    MissingElement {
+        element: String,
+    },
     /// A replacement table (step 15) holds an Element of the current one at another position.
     /// Cells refer to an Element by its position, from the 1-based `from` to `to`.
-    ElementMoved { element: String, from: u16, to: u16 },
+    ElementMoved {
+        element: String,
+        from: u16,
+        to: u16,
+    },
 }
 
 impl fmt::Display for ElementError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::InvalidBedrock => {
+                f.write_str("Bedrock must be solid, insulating and have no Phase Transition")
+            }
             Self::Parse(message) => write!(f, "the Elements file is not valid RON: {message}"),
             Self::EmptyName { index } => write!(f, "Element #{index} has an empty name"),
             Self::ReservedName => write!(f, "\"Vacuum\" is built in, so it must not be listed"),
@@ -395,6 +411,18 @@ pub struct ElementTable {
 }
 
 impl ElementTable {
+    /// Checks the properties that keep a generated Planet’s protected floor inert.
+    pub fn check_bedrock(&self) -> Result<(), ElementError> {
+        if self.id_of("Bedrock").is_some_and(|id| {
+            let e = self.get(id);
+            e.phase == Phase::Solid && e.conductivity == 0.0 && e.low.is_none() && e.high.is_none()
+        }) {
+            Ok(())
+        } else {
+            Err(ElementError::InvalidBedrock)
+        }
+    }
+
     pub fn new() -> Self {
         Self {
             elements: vec![

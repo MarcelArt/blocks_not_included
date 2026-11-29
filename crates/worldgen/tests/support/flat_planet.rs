@@ -20,10 +20,7 @@
 
 use sim::{Bounds, CHUNK_SIZE, Cell, CellPos, ChunkPos, ChunkSource, ElementId, ElementTable};
 
-use crate::{
-    CARBON_DIOXIDE, DIRT, GRANITE, IGNEOUS_ROCK, MissingElements, OXYGEN, WATER, full_mass_grams,
-    missing_from,
-};
+use worldgen::MissingElements;
 
 /// The Element of the Planet's floor.
 const BEDROCK: &str = "Bedrock";
@@ -160,20 +157,25 @@ impl PrototypePlanet {
             });
             Cell {
                 element,
-                mass_grams: full_mass_grams(elements.get(element).density),
+                mass_grams: ((f64::from(elements.get(element).density) * 1000.0).round() as u32)
+                    .max(1),
                 temperature_k,
             }
         };
         let planet = Self {
-            oxygen: find(OXYGEN, ATMOSPHERE_TEMPERATURE_K),
-            dirt: find(DIRT, GROUND_TEMPERATURE_K),
-            granite: find(GRANITE, GROUND_TEMPERATURE_K),
-            igneous_rock: find(IGNEOUS_ROCK, GROUND_TEMPERATURE_K),
-            water: find(WATER, GROUND_TEMPERATURE_K),
-            carbon_dioxide: find(CARBON_DIOXIDE, ATMOSPHERE_TEMPERATURE_K),
+            oxygen: find("Oxygen", ATMOSPHERE_TEMPERATURE_K),
+            dirt: find("Dirt", GROUND_TEMPERATURE_K),
+            granite: find("Granite", GROUND_TEMPERATURE_K),
+            igneous_rock: find("Igneous Rock", GROUND_TEMPERATURE_K),
+            water: find("Water", GROUND_TEMPERATURE_K),
+            carbon_dioxide: find("Carbon Dioxide", ATMOSPHERE_TEMPERATURE_K),
             bedrock: find(BEDROCK, GROUND_TEMPERATURE_K),
         };
-        missing_from(missing).map(|()| planet)
+        if missing.is_empty() {
+            Ok(planet)
+        } else {
+            Err(MissingElements { names: missing })
+        }
     }
 
     /// The Cell at `pos`, a canonical address.

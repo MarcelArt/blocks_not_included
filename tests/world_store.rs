@@ -125,7 +125,10 @@ fn fresh_save(seed: u64) -> WorldSave {
     for x in -2..2 {
         for y in -1..1 {
             for z in -2..2 {
-                chunks.insert(ChunkPos::new(x, y, z), generated(false));
+                chunks.insert(
+                    worldgen::FIRST_PLANET_BOUNDS.canonical_chunk(ChunkPos::new(x, y, z)),
+                    generated(false),
+                );
             }
         }
     }
@@ -143,7 +146,11 @@ fn fresh_save(seed: u64) -> WorldSave {
             checkpoint,
             elements: elements.clone(),
             settings: shipped_settings(),
-            generation: Some(Generation { seed, elements }),
+            generation: Some(Generation {
+                seed,
+                elements,
+                bounds: worldgen::FIRST_PLANET_BOUNDS,
+            }),
         },
         player: PlayerState {
             body: Body {
@@ -209,9 +216,9 @@ fn changed_save(seed: u64) -> WorldSave {
         .insert(ChunkPos::new(1, -1, 0), active(ChunkContents::Vacuum));
     checkpoint
         .chunks
-        .insert(ChunkPos::new(-1, 0, 1), generated(true));
+        .insert(ChunkPos::new(15, 0, 1), generated(true));
     checkpoint.chunks.insert(
-        ChunkPos::new(400, -3, -250),
+        ChunkPos::new(8, -3, 6),
         ChunkCheckpoint {
             contents: ChunkContents::Cells(cells(1)),
             settled: false,
@@ -450,7 +457,7 @@ fn fresh_and_changed_saves_load_into_the_same_values() {
         ChunkContents::Vacuum
     );
     assert!(matches!(
-        chunks[&ChunkPos::new(400, -3, -250)].contents,
+        chunks[&ChunkPos::new(8, -3, 6)].contents,
         ChunkContents::Cells(_)
     ));
 }
@@ -459,7 +466,11 @@ fn fresh_and_changed_saves_load_into_the_same_values() {
 fn a_saved_simulation_restores_from_its_loaded_save() {
     let elements = shipped_elements();
     let settings = shipped_settings();
+    let bounds = sim::Bounds::wrapped(12, 8)
+        .with_vertical_limits(-128, 128)
+        .with_floor();
     let generation = Generation {
+        bounds,
         seed: SEED,
         elements: elements.clone(),
     };
@@ -470,8 +481,9 @@ fn a_saved_simulation_restores_from_its_loaded_save() {
                 .expect("the shipped Elements suffice"),
         )
     };
-    let mut sim = Simulation::with_source(elements.clone(), generator());
+    let mut sim = Simulation::with_bounds(elements.clone(), generator(), generation.bounds);
     sim.set_settings(settings.clone()).expect("valid");
+    sim.focus_on(CellPos::new(384, 0, -256));
     let water = elements.id_of("Water").expect("shipped");
     sim.apply(sim::Edit::Place {
         pos: CellPos::new(3, 40, 3),
@@ -484,7 +496,7 @@ fn a_saved_simulation_restores_from_its_loaded_save() {
     sim.tick();
     sim.tick();
     // Dig out a whole Chunk below the surface, which the generator fills with ground.
-    let dug = ChunkPos::new(-1, -1, -1);
+    let dug = ChunkPos::new(6, -1, 4);
     let origin = dug.origin();
     for dy in 0..CHUNK_SIZE as i32 {
         for dz in 0..CHUNK_SIZE as i32 {
@@ -518,13 +530,27 @@ fn a_saved_simulation_restores_from_its_loaded_save() {
         generation,
     } = loaded.capture;
     let source = generation.expect("generated").generator().expect("valid");
-    let restored = Simulation::restore(elements, settings, Box::new(source), loaded_checkpoint)
-        .expect("the loaded save restores");
+    let mut restored = Simulation::restore_with_bounds(
+        elements,
+        settings,
+        Box::new(source),
+        loaded_checkpoint,
+        bounds,
+    )
+    .expect("the loaded save restores");
 
     assert!(
         restored.checkpoint() == checkpoint,
         "the restored simulation differs"
     );
+    assert_eq!(restored.bounds(), bounds);
+    assert_eq!(restored.focus(), CellPos::new(384, 0, -256));
+    let mass = sim.total_mass_grams();
+    for world in [&mut sim, &mut restored] {
+        world.tick();
+        assert_eq!(world.total_mass_grams(), mass);
+    }
+    assert!(restored.checkpoint() == sim.checkpoint());
 }
 
 /// The shipped Elements as a hot reload might leave them: Oxygen denser, and a new Element
@@ -579,6 +605,7 @@ fn a_development_save_restores_its_own_rules_whatever_the_files_say_now() {
     assert_eq!(
         loaded.capture.generation,
         Some(Generation {
+            bounds: worldgen::FIRST_PLANET_BOUNDS,
             seed: SEED,
             elements: shipped_elements(),
         })
@@ -668,12 +695,20 @@ fn unsupported_format_and_rule_revisions_are_refused_without_a_write() {
         &format!("simulation_rules: {simulation},"),
         &format!("simulation_rules: {},", simulation + 41),
     );
+    let old = include_bytes!("fixtures/infinite-world-v1.bin").to_vec();
     let cases = [
+        (
+            old,
+            Incompatibility::Format {
+                saved: 1,
+                supported: 2,
+            },
+        ),
         (
             future_format,
             Incompatibility::Format {
                 saved: 99,
-                supported: 1,
+                supported: 2,
             },
         ),
         (
@@ -917,6 +952,12 @@ fn a_save_must_come_from_the_worlds_own_seed_and_generator() {
     let mut not_generated = fresh_save(SEED);
     not_generated.capture.generation = None;
 
+    let mut different = fresh_save(SEED);
+    different.capture.generation.as_mut().unwrap().bounds = sim::Bounds::wrapped(8, 8).with_floor();
+    assert!(matches!(
+        store.save(store.ticket(&id), &different, at(2)),
+        Err(StoreError::GenerationMismatch)
+    ));
     let other_seed = store.save(store.ticket(&id), &fresh_save(SEED + 1), at(2));
     let saved = store.save(store.ticket(&id), &not_generated, at(3));
     let created = store.create("Nowhere", &not_generated, at(4));
@@ -1083,4 +1124,48 @@ fn opening_a_store_creates_its_folder_and_lists_only_world_saves() {
 
     let ids = listed_ids(&store);
     assert_eq!(ids, [id]);
+}
+
+#[test]
+fn damaged_dimensions_are_rejected_before_constructing_planet_bounds() {
+    use flate2::{Compression, read::ZlibDecoder, write::ZlibEncoder};
+    use std::io::{Read, Write};
+    let dir = TempDir::new("dimensions");
+    let store = dev_store(dir.path());
+    let id = store.create("Planet", &fresh_save(SEED), at(1)).unwrap().id;
+    let path = store.path_of(&id);
+    let file = fs::read(&path).unwrap();
+    let header_len = u32::from_le_bytes(file[12..16].try_into().unwrap()) as usize;
+    let body_at = 16 + header_len;
+    let body = &file[body_at..];
+    let mut raw = Vec::new();
+    ZlibDecoder::new(body).read_to_end(&mut raw).unwrap();
+    for (offset, value) in [
+        (0, 0u32),
+        (4, sim::MAX_WRAP_CHUNKS + 1),
+        (8, 256),
+        (12, 255),
+    ] {
+        let mut invalid = raw.clone();
+        invalid[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+        let mut compressed = ZlibEncoder::new(Vec::new(), Compression::fast());
+        compressed.write_all(&invalid).unwrap();
+        let invalid = compressed.finish().unwrap();
+        let patched = patch_header(
+            &file,
+            &format!("body_len: {},", body.len()),
+            &format!("body_len: {},", invalid.len()),
+        );
+        let mut patched = patch_header(
+            &patched,
+            &format!("body_crc32: {},", crc32fast::hash(body)),
+            &format!("body_crc32: {},", crc32fast::hash(&invalid)),
+        );
+        patched.truncate(patched.len() - body.len());
+        patched.extend_from_slice(&invalid);
+        fs::write(&path, patched).unwrap();
+        assert!(
+            matches!(store.load(&id),Err(StoreError::Corrupt(message)) if message.contains("dimensions"))
+        );
+    }
 }

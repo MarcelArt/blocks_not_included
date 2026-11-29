@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use crate::bounds::Bounds;
 use crate::cell::{Cell, CellPos};
 use crate::checkpoint::{Checkpoint, CheckpointError, ChunkCheckpoint, ChunkContents};
-use crate::chunk::{ActiveChunks, CHUNK_VOLUME, Chunk, ChunkPos, fingerprint, locate};
+use crate::chunk::{ActiveChunks, CHUNK_SIZE, CHUNK_VOLUME, Chunk, ChunkPos, fingerprint, locate};
 use crate::edit::Edit;
 use crate::element::{ElementError, ElementId, ElementTable};
 use crate::region::{ActiveRegion, Placement};
@@ -170,18 +170,22 @@ impl Simulation {
     /// `elements` must hold every Element the checkpoint names, at the same position, and may
     /// append more, as [`replace_elements`](Self::replace_elements) allows. Like
     /// [`new`](Self::new), this doesn't [validate](ElementTable::validate) the table.
-    ///
-    /// The restored world goes on without end along x and z: a Planet's checkpoint can't be
-    /// restored yet (`docs/phase-3-plans.md`).
-    ///
-    /// Rejects a checkpoint that doesn't fit the rules or the source, or that breaks the Cell
-    /// invariants, before anything is built. The source is asked for the Chunks of the Active
-    /// Region the checkpoint leaves to it, as [`with_source`](Self::with_source) would.
     pub fn restore(
         elements: ElementTable,
         settings: SimSettings,
         source: Box<dyn ChunkSource>,
         checkpoint: Checkpoint,
+    ) -> Result<Self, CheckpointError> {
+        Self::restore_with_bounds(elements, settings, source, checkpoint, Bounds::INFINITE)
+    }
+
+    /// Restores the checkpoint in its original local frame, under the saved world geometry.
+    pub fn restore_with_bounds(
+        elements: ElementTable,
+        settings: SimSettings,
+        source: Box<dyn ChunkSource>,
+        checkpoint: Checkpoint,
+        bounds: Bounds,
     ) -> Result<Self, CheckpointError> {
         settings.validate().map_err(CheckpointError::Settings)?;
         elements
@@ -200,7 +204,9 @@ impl Simulation {
                 placement_min: checkpoint.placement_min,
             });
         }
-        let bounds = Bounds::INFINITE;
+        if !bounds.fits_active_region(settings.active_region_chunks) {
+            return Err(CheckpointError::RegionTooWide);
+        }
         let region = placement.region(bounds);
         checkpoint.validate_chunks(region)?;
 
@@ -221,6 +227,23 @@ impl Simulation {
             pool: None,
         };
         for (pos, listed) in checkpoint.chunks {
+            if bounds
+                .floor_y()
+                .is_some_and(|y| pos.y == y / CHUNK_SIZE as i32)
+                && !matches!(listed.contents, ChunkContents::Generated)
+            {
+                // Cells are stored in horizontal layers, starting at the bottom.
+                let generated = sim.source.generate(pos);
+                let floor = &generated[..CHUNK_SIZE * CHUNK_SIZE];
+                let matches = match &listed.contents {
+                    ChunkContents::Cells(cells) => cells[..floor.len()] == *floor,
+                    ChunkContents::Vacuum => floor.iter().all(|cell| *cell == Cell::VACUUM),
+                    ChunkContents::Generated => unreachable!(),
+                };
+                if !matches {
+                    return Err(CheckpointError::ChangedFloor { chunk: pos });
+                }
+            }
             let mut chunk = match listed.contents {
                 ChunkContents::Generated => sim
                     .generate_cells(pos)

@@ -11,7 +11,10 @@ use sim::{
     Bounds, CHUNK_SIZE, Cell, CellPos, ChunkPos, ChunkSource, Edit, ElementTable, Phase,
     SimSettings, Simulation,
 };
-use worldgen::{MissingElements, PrototypePlanet};
+#[path = "support/flat_planet.rs"]
+mod flat_planet;
+use flat_planet::PrototypePlanet;
+use worldgen::MissingElements;
 
 const SHIPPED_ELEMENTS: &str = include_str!("../../../assets/elements.ron");
 

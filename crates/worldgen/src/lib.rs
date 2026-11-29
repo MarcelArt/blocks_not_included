@@ -1,6 +1,5 @@
 //! World generation, one Chunk at a time, deterministic per seed: for the Sim Sandbox, and for a
-//! Planet whose x and z wrap (`docs/plans/30-generate-wrapped-terrain.md`). And the prototype
-//! Planet, a flat test of the wrap ([`PrototypePlanet`]).
+//! Planet whose x and z wrap (`docs/plans/30-generate-wrapped-terrain.md`).
 //!
 //! Rolling hills around y = 0 under an Oxygen Atmosphere; a few Cells of Dirt over Granite that
 //! warms with depth, riddled with Oxygen-filled caves and small pockets of Water, Carbon Dioxide
@@ -14,7 +13,7 @@
 //! Vocabulary is defined in `CONTEXT.md` at the repository root.
 
 mod layout;
-mod prototype_planet;
+
 mod transitions;
 
 use std::fmt;
@@ -24,7 +23,7 @@ use sim::{Bounds, CHUNK_SIZE, Cell, CellPos, ChunkPos, ChunkSource, ElementId, E
 use layout::{
     ATMOSPHERE_TEMPERATURE_K, Column, MAGMA_BAND_CELLS, Pocket, Terrain, ground_temperature,
 };
-pub use prototype_planet::{Landmark, PrototypePlanet};
+
 use transitions::Transitions;
 
 /// The revision of the generation rules: which Cells a seed and a table of Elements generate.
@@ -34,7 +33,7 @@ use transitions::Transitions;
 /// with. Bump this whenever the same seed and Elements would generate different Cells; the test
 /// `the_generated_terrain_is_pinned_to_the_rules_revision` fails until you do. Changes that
 /// generate the same Cells, such as speeding the generator up, keep saves compatible.
-pub const RULES_REVISION: u32 = 1;
+pub const RULES_REVISION: u32 = 2;
 
 /// The Elements the layout uses, by name.
 const OXYGEN: &str = "Oxygen";
@@ -44,7 +43,7 @@ const MAGMA: &str = "Magma";
 const WATER: &str = "Water";
 const CARBON_DIOXIDE: &str = "Carbon Dioxide";
 const HYDROGEN: &str = "Hydrogen";
-const IGNEOUS_ROCK: &str = "Igneous Rock";
+
 const BEDROCK: &str = "Bedrock";
 
 /// Generates the Sim Sandbox world, or a Planet's, one Chunk at a time.

@@ -201,6 +201,7 @@ pub enum Incompatibility {
 impl fmt::Display for Incompatibility {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Format { saved: 1, .. } => f.write_str("file format 1 predates wrapped Planets"),
             Self::Format { saved, supported } => write!(
                 f,
                 "it was saved in file format {saved}, and this version reads format {supported}"
@@ -232,6 +233,7 @@ impl fmt::Display for Incompatibility {
 /// as it was.
 #[derive(Debug)]
 pub enum StoreError {
+    GenerationMismatch,
     /// A World's name is blank once trimmed.
     EmptyName,
     /// There is no World with this id: it was deleted, or never created.
@@ -243,7 +245,10 @@ pub enum StoreError {
     /// The save to write has no World Seed: its terrain doesn't come from the world generator.
     NotGenerated,
     /// The save to write comes from another World Seed than the World's.
-    SeedMismatch { world: u64, save: u64 },
+    SeedMismatch {
+        world: u64,
+        save: u64,
+    },
     /// A newer save of the World was committed first, so this one was dropped.
     Superseded,
     /// Reading or writing the World's file failed.
@@ -259,6 +264,9 @@ impl fmt::Display for StoreError {
             Self::Corrupt(why) => write!(f, "the save is damaged: {why}"),
             Self::NotGenerated => {
                 f.write_str("only a World whose terrain comes from a World Seed can be saved")
+            }
+            Self::GenerationMismatch => {
+                f.write_str("the saved Planet geometry or generator Elements differ")
             }
             Self::SeedMismatch { world, save } => write!(
                 f,
@@ -459,13 +467,18 @@ impl WorldStore {
         if superseded(&turns) {
             return Err(StoreError::Superseded);
         }
-        let committed = self.read_header(&ticket.id)?;
+        let file = File::open(self.path_of(&ticket.id)).map_err(|err| io_error(&ticket.id, err))?;
+        let len = file.metadata().map_err(StoreError::Io)?.len();
+        let mut reader = BufReader::new(file);
+        let committed = format::read_header(&mut reader, len)?;
+        compatibility(&committed).map_err(StoreError::Incompatible)?;
         if committed.seed != generation.seed {
             return Err(StoreError::SeedMismatch {
                 world: committed.seed,
                 save: generation.seed,
             });
         }
+        format::check_generation(reader, generation)?;
         let header = Header::new(committed.name, generation.seed, millis(now), &body);
         self.publish(&ticket.id, &format::assemble(&header, &body))?;
         turns.committed = ticket.order;
@@ -577,10 +590,15 @@ fn valid_name(name: &str) -> Result<&str, StoreError> {
 
 /// What a save's terrain comes from.
 fn generation_of(save: &WorldSave) -> Result<&Generation, StoreError> {
-    save.capture
+    let generation = save
+        .capture
         .generation
         .as_ref()
-        .ok_or(StoreError::NotGenerated)
+        .ok_or(StoreError::NotGenerated)?;
+    if !generation.bounds.is_wrapped() {
+        return Err(StoreError::GenerationMismatch);
+    }
+    Ok(generation)
 }
 
 /// Whether this build has the rules revisions `header` names.

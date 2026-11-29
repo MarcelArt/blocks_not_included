@@ -483,6 +483,7 @@ fn a_saved_flying_player_far_from_the_origin_carries_on_where_they_were() {
     let elements = ElementTable::from_ron(SHIPPED_ELEMENTS).expect("the shipped Elements");
     let settings: SimSettings = ron::from_str(SHIPPED_SETTINGS).expect("the shipped settings");
     let generation = Generation {
+        bounds: worldgen::FIRST_PLANET_BOUNDS,
         seed: 7,
         elements: elements.clone(),
     };
@@ -512,7 +513,7 @@ fn a_saved_flying_player_far_from_the_origin_carries_on_where_they_were() {
             .all(|cell| elements.get(cell.element).phase != Phase::Solid),
         "the test needs a Chunk of open sky"
     );
-    let mut sim = Simulation::with_source(elements.clone(), Box::new(generator));
+    let mut sim = Simulation::with_bounds(elements.clone(), Box::new(generator), generation.bounds);
     sim.set_settings(settings.clone()).expect("valid settings");
     sim.focus_on(focus);
     let granite = elements.id_of("Granite").expect("Granite");
@@ -567,7 +568,7 @@ fn a_saved_flying_player_far_from_the_origin_carries_on_where_they_were() {
     }
     update_until(&mut app, "the Granite is drawn", |app| {
         chunk_meshes(app).contains(&ChunkMesh {
-            pos: granite_chunk,
+            pos: worldgen::FIRST_PLANET_BOUNDS.canonical_chunk(granite_chunk),
             layer: ChunkLayer::Solid,
         })
     });
@@ -587,7 +588,10 @@ fn a_saved_flying_player_far_from_the_origin_carries_on_where_they_were() {
     // Every Chunk drawn lies around the saved player, none around the origin.
     for mesh in chunk_meshes(&mut app) {
         assert!(
-            within_render_distance(mesh.pos, ChunkPos::of(focus)),
+            within_render_distance(
+                worldgen::FIRST_PLANET_BOUNDS.nearest(mesh.pos, ChunkPos::of(focus)),
+                ChunkPos::of(focus)
+            ),
             "{:?} is drawn",
             mesh.pos
         );
@@ -1034,13 +1038,15 @@ fn a_tap_of_run_while_going_forward_runs_until_sneak_forward_released_or_a_pause
     assert_going(&mut app, 70.0, walking, "resumed with W and Ctrl held");
 }
 
-// --- The prototype Planet (`docs/plans/26-wrapped-planet.md`, `27-wrapped-simulation.md`) ---
+// --- Playing on the generated Planet ---
 
-/// The prototype Planet under the shipped rules.
-fn planet_prototype() -> WorldStart {
+/// A normal New Game under the shipped rules.
+fn generated_planet() -> WorldStart {
     let elements = ElementTable::from_ron(SHIPPED_ELEMENTS).expect("the shipped Elements");
     let settings: SimSettings = ron::from_str(SHIPPED_SETTINGS).expect("the shipped settings");
-    WorldStart::planet_prototype(elements, settings).expect("the shipped Elements are enough")
+    WorldStart::new_game(42, elements, settings)
+        .expect("the shipped Elements are enough")
+        .0
 }
 
 /// Every Chunk mesh drawn, and where it is drawn from.
@@ -1066,7 +1072,7 @@ fn local_chunk(at: Vec3) -> ChunkPos {
     ChunkPos::new(chunk.x, chunk.y, chunk.z)
 }
 
-/// Asserts that every Chunk mesh drawn on the prototype Planet, 16 Chunks around, stands for a
+/// Asserts that every Chunk mesh drawn on the generated Planet, 16 Chunks around, stands for a
 /// Chunk by its canonical address, once per layer, within the Planet's vertical limits, and is
 /// drawn within render distance of the Chunk at `centre`, by its local address: no gap, and no
 /// duplicate across a seam.
@@ -1079,9 +1085,9 @@ fn assert_drawn_once_around(app: &mut App, centre: ChunkPos) {
             (0..16).contains(&pos.x) && (0..16).contains(&pos.z),
             "{mesh:?} by a local address"
         );
-        // From y = −32 up to 128: Chunk layers −1 to 3.
+        // The generated Planet spans Chunk layers −32 through 7.
         assert!(
-            (-1..=3).contains(&pos.y),
+            (-32..8).contains(&pos.y),
             "{mesh:?} lies outside the Planet"
         );
         assert!(seen.insert((pos, mesh.layer)), "{mesh:?} drawn twice");
@@ -1093,69 +1099,9 @@ fn assert_drawn_once_around(app: &mut App, centre: ChunkPos) {
 }
 
 #[test]
-fn the_prototype_planet_opens_at_the_corner_with_its_seams_drawn_whole_and_its_clock_running() {
-    let mut app = session_app();
-    open(&mut app, planet_prototype());
-    update_until(&mut app, "the player is released", player_released);
-
-    // On the walkway crossing near the corner, 10 Cells from each seam, facing the corner.
-    let (body, rotation, _) = player(&mut app).expect("the player");
-    assert_eq!(body.feet, Vec3::new(10.5, 0.0, 10.5));
-    let facing = rotation * Vec3::NEG_Z;
-    assert!(facing.x < -0.7 && facing.z < -0.7, "facing {facing}");
-
-    // The corner pillar's four quarters, by the Chunks on either side of both seams, are drawn
-    // around the corner: those past a seam one Chunk before it, not 15 Chunks after it.
-    for (pos, at) in [
-        (ChunkPos::new(0, 0, 0), Vec3::new(0.0, 0.0, 0.0)),
-        (ChunkPos::new(15, 0, 0), Vec3::new(-32.0, 0.0, 0.0)),
-        (ChunkPos::new(0, 0, 15), Vec3::new(0.0, 0.0, -32.0)),
-        (ChunkPos::new(15, 0, 15), Vec3::new(-32.0, 0.0, -32.0)),
-    ] {
-        update_until(&mut app, &format!("{pos:?} is drawn"), |app| {
-            solid_drawn_at(app, pos).is_some()
-        });
-        assert_eq!(solid_drawn_at(&mut app, pos), Some(at), "{pos:?}");
-    }
-    // And every Chunk drawn is drawn once, within render distance of the player's, by its local
-    // address, while the rest of render distance loads and is meshed.
-    let centre = ChunkPos::of(cell_of_feet(body.feet));
-    update_for(&mut app, Duration::from_millis(500), |app| {
-        assert_drawn_once_around(app, centre);
-    });
-
-    // The clock runs, and Water spills across the X seam in the basin beside it, which starts
-    // with Oxygen past the seam (`crates/worldgen/tests/prototype_planet.rs`): the game sees it
-    // arrive on the far side, by both addresses of the Cell there.
-    assert!(!app.world().resource::<SimClock>().paused);
-    let water = app
-        .world()
-        .resource::<Elements>()
-        .id_of("Water")
-        .expect("Water");
-    let far_side = [CellPos::new(0, -4, 21), CellPos::new(512, -4, 21)];
-    update_until(&mut app, "Water crosses the X seam", |app| {
-        far_side.iter().all(|&pos| {
-            view(app)
-                .cell(pos)
-                .is_some_and(|cell| cell.element == water)
-        })
-    });
-    assert!(tick(&app) > 0);
-    // And P stops the clock, as in any World. A Tick under way when the thread hears of it still
-    // ends, however long it takes, so the clock stops at the Tick count a capture asked for after
-    // P sees: the thread takes it once it has handled the Pause.
-    tap(&mut app, KeyCode::KeyP);
-    let stopped_at = capture(&app).checkpoint.tick_count;
-    update_for(&mut app, Duration::from_millis(600), |_| {});
-    assert!(app.world().resource::<SimClock>().paused);
-    assert_eq!(tick(&app), stopped_at);
-}
-
-#[test]
 fn walking_across_a_seam_meets_an_edit_made_by_the_far_sides_address() {
     let mut app = session_app();
-    open(&mut app, planet_prototype());
+    open(&mut app, generated_planet());
     update_until(&mut app, "the player is released", player_released);
     // Ground on both sides of the X seam, and the air above it, at z = 32 to 63.
     update_until(&mut app, "the Chunks across the X seam load", |app| {
@@ -1165,8 +1111,7 @@ fn walking_across_a_seam_meets_an_edit_made_by_the_far_sides_address() {
                 .all(|y| view(app).chunk(ChunkPos::new(x, y, 1)).is_some())
         })
     });
-    // Nothing solid stands in the air there yet.
-    assert_eq!(solid_drawn_at(&mut app, ChunkPos::new(15, 0, 1)), None);
+    // Build a level path above the terrain so a collision isolates the wall.
 
     // A wall of Granite at canonical x = 509, three Cells high, across the player's path: by its
     // local address, 3 Cells before the X seam.
@@ -1177,7 +1122,18 @@ fn walking_across_a_seam_meets_an_edit_made_by_the_far_sides_address() {
         mass_grams: 2_700_000,
         temperature_k: 288.0,
     };
-    for y in 0..=2 {
+    for x in -4..=5 {
+        for z in 38..=45 {
+            send(
+                &app,
+                SimCommand::Edit(Edit::Place {
+                    pos: CellPos::new(x, 31, z),
+                    cell: wall,
+                }),
+            );
+        }
+    }
+    for y in 32..=34 {
         for z in 38..=45 {
             let pos = CellPos::new(509, y, z);
             send(&app, SimCommand::Edit(Edit::Place { pos, cell: wall }));
@@ -1185,16 +1141,16 @@ fn walking_across_a_seam_meets_an_edit_made_by_the_far_sides_address() {
     }
     update_until(&mut app, "the wall shows up by both addresses", |app| {
         let view = view(app);
-        view.cell(CellPos::new(509, 2, 45)) == Some(wall)
-            && view.cell(CellPos::new(-3, 2, 45)) == Some(wall)
+        view.cell(CellPos::new(509, 34, 45)) == Some(wall)
+            && view.cell(CellPos::new(-3, 34, 45)) == Some(wall)
     });
     // Its Chunk is drawn beside the player, just past the seam, not a lap away.
     update_until(&mut app, "the wall is drawn", |app| {
-        solid_drawn_at(app, ChunkPos::new(15, 0, 1)).is_some()
+        solid_drawn_at(app, ChunkPos::new(15, 1, 1)).is_some()
     });
     assert_eq!(
-        solid_drawn_at(&mut app, ChunkPos::new(15, 0, 1)),
-        Some(Vec3::new(-32.0, 0.0, 32.0))
+        solid_drawn_at(&mut app, ChunkPos::new(15, 1, 1)),
+        Some(Vec3::new(-32.0, 32.0, 32.0))
     );
 
     // The player stands 4.5 m past the seam, facing back across it towards the wall, and walks.
@@ -1206,7 +1162,7 @@ fn walking_across_a_seam_meets_an_edit_made_by_the_far_sides_address() {
             .expect("the player");
         **player.0 = Body {
             grounded: true,
-            ..Body::standing_at(Vec3::new(4.5, 0.0, 41.5))
+            ..Body::standing_at(Vec3::new(4.5, 32.0, 41.5))
         };
         *player.1 = Transform::default().looking_to(Vec3::NEG_X, Vec3::Y);
     }
@@ -1220,7 +1176,7 @@ fn walking_across_a_seam_meets_an_edit_made_by_the_far_sides_address() {
         let (body, _, _) = player(&mut app).expect("the player");
         // The ground runs on across the seam: the body neither falls nor stumbles.
         assert!(
-            body.grounded && body.feet.y == 0.0,
+            body.grounded && body.feet.y == 32.0,
             "frame {frame}: {body:?}"
         );
     }
@@ -1234,12 +1190,12 @@ fn walking_across_a_seam_meets_an_edit_made_by_the_far_sides_address() {
     // The focus followed the body across the seam in continuous local coordinates.
     assert_eq!(
         app.world().resource::<SimFocus>().0,
-        CellPos::new(-2, 0, 41)
+        CellPos::new(-2, 32, 41)
     );
     // Render distance follows it there: every Chunk drawn lies around the player's local Chunk,
     // −1 along x, once.
     update_for(&mut app, Duration::from_millis(500), |app| {
-        assert_drawn_once_around(app, ChunkPos::new(-1, 0, 1));
+        assert_drawn_once_around(app, ChunkPos::new(-1, 1, 1));
     });
 }
 
@@ -1285,7 +1241,7 @@ fn assert_flies(app: &mut App, from: Body, went: Vec3) -> Body {
     body
 }
 
-/// On the prototype Planet, with the default bindings, flight climbs past the height where step 28
+/// On a generated Planet, with the default bindings, flight climbs past the height where step 28
 /// took off into orbit, crosses both seams at the corner, comes back down and walks again, in the
 /// one terrain view throughout. Every frame of flight moves the body at flight's speed, through
 /// the old takeoff height both ways, with the camera at its eyes and the focus at its feet. Render
@@ -1294,7 +1250,7 @@ fn assert_flies(app: &mut App, from: Body, went: Vec3) -> Body {
 #[test]
 fn flight_past_the_old_takeoff_height_and_back_down_across_the_corner_stays_in_the_terrain_view() {
     let mut app = session_app();
-    open(&mut app, planet_prototype());
+    open(&mut app, generated_planet());
     // Cells of unloaded Chunks stop a walking body like walls, so wait for the ground and the air
     // above it all round the start, which takes in where the player comes down, past the corner.
     update_until(&mut app, "the Chunks around the start load", |app| {
@@ -1308,11 +1264,11 @@ fn flight_past_the_old_takeoff_height_and_back_down_across_the_corner_stays_in_t
         standing && (-1..=1).all(|x| (-1..=1).all(|z| loaded(x, z)))
     });
 
-    // A Granite block in the air beside the X walkway, in a Chunk with nothing solid above the
+    // A Granite block in the air beside the seam, in a Chunk with nothing solid above the
     // ground till then, Placed before the climb.
-    let block_at = CellPos::new(14, 0, 40);
+    let block_at = CellPos::new(14, 32, 40);
     let block_chunk = ChunkPos::of(block_at);
-    assert_eq!(block_chunk, ChunkPos::new(0, 0, 1));
+    assert_eq!(block_chunk, ChunkPos::new(0, 1, 1));
     assert_eq!(solid_drawn_at(&mut app, block_chunk), None);
     let granite = app
         .world()
@@ -1347,7 +1303,6 @@ fn flight_past_the_old_takeoff_height_and_back_down_across_the_corner_stays_in_t
     tap(&mut app, KeyCode::Space);
     let mut flying = body(&mut app);
     assert_eq!(flying.mode, MoveMode::Fly);
-    assert!(flying.feet.y < 2.0, "{flying:?}");
 
     // Holding Space climbs at 0.6 m a frame, through the old takeoff height and on past it.
     key(&mut app, KeyCode::Space, ButtonState::Pressed);
@@ -1360,19 +1315,19 @@ fn flight_past_the_old_takeoff_height_and_back_down_across_the_corner_stays_in_t
     key(&mut app, KeyCode::Space, ButtonState::Released);
     flying = assert_flies(&mut app, flying, Vec3::ZERO);
 
-    // Up there, W flies the way the player faces, towards the corner, and on across both seams,
-    // in continuous local coordinates: from 10.5 to past −10 along x and z.
+    // Up there, S flies backwards, towards the corner, and on across both seams,
+    // in continuous local coordinates: from spawn to past −10 along x and z.
     let (_, rotation, _) = player(&mut app).expect("the player");
-    let facing = (rotation * Vec3::NEG_Z).with_y(0.0).normalize();
+    let facing = -(rotation * Vec3::NEG_Z).with_y(0.0).normalize();
     assert!(facing.x < -0.7 && facing.z < -0.7, "facing {facing}");
-    key(&mut app, KeyCode::KeyW, ButtonState::Pressed);
+    key(&mut app, KeyCode::KeyS, ButtonState::Pressed);
     let mut frames = 0;
     while flying.feet.x > -10.0 || flying.feet.z > -10.0 {
         flying = assert_flies(&mut app, flying, facing * step);
         frames += 1;
         assert!(frames < 100, "still flying at {flying:?}");
     }
-    key(&mut app, KeyCode::KeyW, ButtonState::Released);
+    key(&mut app, KeyCode::KeyS, ButtonState::Released);
     flying = assert_flies(&mut app, flying, Vec3::ZERO);
     assert!(flying.feet.y > OLD_TAKEOFF_HEIGHT, "{flying:?}");
 
@@ -1397,7 +1352,7 @@ fn flight_past_the_old_takeoff_height_and_back_down_across_the_corner_stays_in_t
     // above the ground.
     key(&mut app, KeyCode::ShiftLeft, ButtonState::Pressed);
     let mut frames = 0;
-    while flying.feet.y > 2.0 {
+    while flying.feet.y > 24.0 {
         flying = assert_flies(&mut app, flying, Vec3::NEG_Y * step);
         frames += 1;
         assert!(frames < 200, "still descending at {flying:?}");
@@ -1409,11 +1364,11 @@ fn flight_past_the_old_takeoff_height_and_back_down_across_the_corner_stays_in_t
     tap(&mut app, KeyCode::Space);
     tap(&mut app, KeyCode::Space);
     assert_eq!(body(&mut app).mode, MoveMode::Walk);
-    for _ in 0..40 {
+    for _ in 0..120 {
         app.update();
     }
     let landed = body(&mut app);
-    assert!(landed.grounded && landed.feet.y == 0.0, "{landed:?}");
+    assert!(landed.grounded && landed.feet.y < 24.0, "{landed:?}");
     assert!(landed.feet.x < -10.0 && landed.feet.z < -10.0, "{landed:?}");
     assert_eq!(
         app.world().resource::<SimFocus>().0,
@@ -1428,6 +1383,6 @@ fn flight_past_the_old_takeoff_height_and_back_down_across_the_corner_stays_in_t
     );
     assert_eq!(
         solid_drawn_at(&mut app, block_chunk),
-        Some(Vec3::new(0.0, 0.0, 32.0))
+        Some(Vec3::new(0.0, 32.0, 32.0))
     );
 }
