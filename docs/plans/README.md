@@ -55,4 +55,4 @@ These independent follow-ups use the existing [Element and Phase terminology](..
 |---|---|---|
 | [26 Walkable X/Z wrap](26-wrapped-planet.md) | sim, worldgen, game | done |
 | [27 Simulation across the wrap](27-wrapped-simulation.md) | sim, worldgen, game | done |
-| [28 Seamless takeoff and landing](28-seamless-planetary-flight.md) | game | planned |
+| [28 Seamless takeoff and landing](28-seamless-planetary-flight.md) | game, worldgen | done |

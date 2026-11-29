@@ -25,10 +25,10 @@ const SKY: Color = Color::srgb(0.55, 0.75, 0.95);
 // light washes the colours out.
 
 /// The sun's illuminance, in lux: about 0.65 of a top face's colour.
-const SUN_ILLUMINANCE: f32 = 2_500.0;
+pub(crate) const SUN_ILLUMINANCE: f32 = 2_500.0;
 
 /// Which way sunlight travels: high, and from behind the player as they start out.
-const SUN_DIRECTION: Vec3 = Vec3::new(0.5, -1.0, 0.3);
+pub(crate) const SUN_DIRECTION: Vec3 = Vec3::new(0.5, -1.0, 0.3);
 
 /// Light from the sky, which also reaches faces the sun doesn't: slightly blue.
 const SKY_LIGHT: Color = Color::srgb(0.8, 0.87, 1.0);

@@ -166,6 +166,14 @@ The workspace uses **Bevy 0.20.1**, released in October 2026. Most tutorials and
 
 - **A screenshot needs frames after it.** `Screenshot::primary_window()` is read back over the next frames. A harness that writes `AppExit` on the frame it spawns one loses the file, so wait a second before quitting.
 
+## Found in step 28
+
+- **Render layers.** `bevy::camera::visibility::RenderLayers` on a camera picks what it draws; entities without one are on layer 0. A `DirectionalLight` lights only cameras whose layers intersect its own, so a scene on another layer needs a light on that layer. Gizmos default to layer 0.
+- **There is no far plane.** `PerspectiveProjection` builds an infinite reverse-Z projection, so `far` clips nothing: anything in view is drawn, however distant. Keep separate scenes apart with render layers, not distance.
+- **A mesh's first appearance can lag.** Bevy prepares the pipelines that draw a mesh the first time a camera sees it, which can take most of a second in a development build. A new kind of mesh or material that appears suddenly, as the globe does at takeoff, shows a frame of nothing until then. A copy far too small to see, kept in front of the camera beforehand, gets them ready.
+- **Fog and clear colour.** `DistanceFog` on a camera takes `FogFalloff::Linear { start, end }`; `directional_light_color: Color::NONE` turns off its glow towards the sun. `Camera::clear_color` takes `ClearColorConfig::Custom(color)` to override `ClearColor`. Neither `ClearColorConfig` nor `FogFalloff` implements `PartialEq`, so compare with `matches!`.
+- **Optional groups of parameters.** `Option<(Single<&A>, Res<B>)>` is a system parameter: `Some` only when every part of it is there.
+
 ## Threads and tasks
 
 - On this 8-thread laptop, Bevy's defaults are 4 compute threads, 2 async-compute threads and 2 IO threads. The sim runs on its own thread (ADR 0003) with its own sized pool (step 08), so leave Bevy's pools at their defaults unless you have a measurement that says otherwise.

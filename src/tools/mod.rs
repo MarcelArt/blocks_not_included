@@ -31,6 +31,7 @@ use bevy_egui::input::{EguiWantsInput, egui_wants_any_keyboard_input};
 use sim::{Cell, CellPos, Edit, ElementId, Phase};
 
 use crate::input_policy::{InputPolicy, gameplay_input};
+use crate::orbit::Orbiting;
 use crate::player::raycast::{Hit, REACH, raycast};
 use crate::player::{AwaitingSpawn, Player, PlayerSystems};
 use crate::session::{Play, Session, SessionSystems};
@@ -225,15 +226,24 @@ fn choose_tool(actions: ActionInput, mut palette: ResMut<Palette>) {
     }
 }
 
-/// Finds the Cell in view.
+/// The player's eyes, for [`aim`], and whether they are in orbit.
+type Eyes = (&'static Transform, Has<Orbiting>);
+
+/// Finds the Cell in view. In orbit there is none, so no tool reaches the ground from there. A
+/// player waiting to spawn keeps the last one.
 fn aim(
-    eyes: Single<&Transform, (With<Player>, Without<AwaitingSpawn>)>,
+    eyes: Single<Eyes, (With<Player>, Without<AwaitingSpawn>)>,
     cells: Cells,
     mut aim: ResMut<Aim>,
 ) {
-    let hit = raycast(eyes.translation, *eyes.forward(), REACH, |cell| {
-        cells.phase_at(cell).is_some_and(stops_sight)
-    });
+    let (eyes, orbiting) = *eyes;
+    let hit = if orbiting {
+        None
+    } else {
+        raycast(eyes.translation, *eyes.forward(), REACH, |cell| {
+            cells.phase_at(cell).is_some_and(stops_sight)
+        })
+    };
     aim.set_if_neq(Aim(hit));
 }
 

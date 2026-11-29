@@ -5,8 +5,8 @@
 //! a body stands at y = 0. Two walkways of Granite set flush in the ground run all the way around:
 //! the X walkway along x, at z = 8 to 11, across the X seam, and the Z walkway along z, at x = 8
 //! to 11, across the Z seam. The player starts where they cross, near the corner where the seams
-//! meet. Landmarks stand on and beside the seams, so a gap, a duplicate or a jump at a seam shows:
-//! see [`PrototypePlanet::LANDMARKS`].
+//! meet. Landmarks stand on and beside the seams, so a gap, a duplicate or a jump at a seam shows,
+//! and one on the far side of the Planet, half a lap from both: see [`PrototypePlanet::LANDMARKS`].
 //!
 //! Since `docs/plans/27-wrapped-simulation.md` its clock runs, and it reaches from y = −32 up to
 //! 128, unlike the sandbox. Its bottom layer is a floor of Bedrock, which conducts no heat and
@@ -84,7 +84,7 @@ impl PrototypePlanet {
     /// seam.
     pub const SPAWN: CellPos = CellPos::new(10, 0, 10);
 
-    /// The landmarks, each unlike the others in shape and Element.
+    /// The landmarks, each unlike the others in shape, and each unlike those near it in Element.
     ///
     /// - **Corner pillar**: Igneous Rock, 4 Cells square and 16 tall, centred on the corner where
     ///   the seams meet, a quarter of it in each of the four Chunks there.
@@ -94,7 +94,10 @@ impl PrototypePlanet {
     ///   walkway, straddling the Z seam.
     /// - **Halfway obelisk**: Igneous Rock, 3 Cells square and 32 tall, beside the X walkway half
     ///   a lap from the X seam.
-    pub const LANDMARKS: [Landmark; 4] = [
+    /// - **Far-side pyramid**: Granite in 8 steps, 15 Cells square at its foot, half a lap from
+    ///   both seams: the one landmark well away from them, for flights to the far side of the
+    ///   Planet (`docs/plans/28-seamless-planetary-flight.md`).
+    pub const LANDMARKS: [Landmark; 5] = [
         Landmark {
             name: "Corner pillar",
             pos: CellPos::new(0, 0, 0),
@@ -110,6 +113,10 @@ impl PrototypePlanet {
         Landmark {
             name: "Halfway obelisk",
             pos: CellPos::new(256, 0, 19),
+        },
+        Landmark {
+            name: "Far-side pyramid",
+            pos: CellPos::new(256, 0, 256),
         },
     ];
 
@@ -214,6 +221,12 @@ impl PrototypePlanet {
         // The halfway obelisk, which straddles x = 256, where `centred` jumps from 255 to −256.
         if within(x.rem_euclid(AROUND), 255, 257) && within(z, 18, 20) && within(y, 0, 31) {
             return Some(self.igneous_rock);
+        }
+        // The far-side pyramid, half a lap from both seams: each step a Cell narrower on every
+        // side than the one below.
+        let (from_x, from_z) = (x.rem_euclid(AROUND) - 256, z.rem_euclid(AROUND) - 256);
+        if within(y, 0, 7) && from_x.abs().max(from_z.abs()) <= 7 - y {
+            return Some(self.granite);
         }
         None
     }

@@ -33,6 +33,7 @@ use mesher::neighbours;
 pub(crate) use mesher::{ChunkGeometry, ChunkNeighbourhood, Faces, face_neighbours, mesh_greedy};
 use mesher::{SolidColors, mesh_solids};
 pub use scene::ScenePlugin;
+pub(crate) use scene::{SUN_DIRECTION, SUN_ILLUMINANCE};
 
 /// How many Chunks may start meshing each frame. Render distance fills in about 6 s, at some 200
 /// Chunks a second, and each arrival also sends its loaded neighbours back to be remeshed: on

@@ -224,6 +224,25 @@ fn each_landmark_stands_where_it_is_listed_in_its_own_shape_and_element() {
     assert_eq!(planet.name(CellPos::new(255, 0, 18)), "Igneous Rock");
     assert_eq!(planet.name(CellPos::new(257, 31, 20)), "Igneous Rock");
     assert_eq!(planet.phase(CellPos::new(256, 32, 19)), Phase::Gas);
+
+    // The far-side pyramid (`docs/plans/28-seamless-planetary-flight.md`): Granite in 8 steps,
+    // 15 Cells square at its foot and 1 at its top, centred half a lap from both seams. Each step
+    // is a Cell narrower on every side than the one below it: half a width of 7 − y.
+    assert_eq!(landmark("Far-side pyramid"), CellPos::new(256, 0, 256));
+    for (x, z) in [(249, 249), (263, 263), (249, 263), (256, 256)] {
+        assert_eq!(planet.name(CellPos::new(x, 0, z)), "Granite", "the foot");
+    }
+    assert_eq!(planet.phase(CellPos::new(248, 0, 256)), Phase::Gas);
+    assert_eq!(planet.phase(CellPos::new(256, 0, 264)), Phase::Gas);
+    // y = 1: from 250 to 262.
+    assert_eq!(planet.name(CellPos::new(250, 1, 262)), "Granite");
+    assert_eq!(planet.phase(CellPos::new(249, 1, 256)), Phase::Gas);
+    // The top, at y = 7, is a single Cell.
+    assert_eq!(planet.name(CellPos::new(256, 7, 256)), "Granite");
+    assert_eq!(planet.phase(CellPos::new(257, 7, 256)), Phase::Gas);
+    assert_eq!(planet.phase(CellPos::new(256, 8, 256)), Phase::Gas);
+    // It stands on the Dirt.
+    assert_eq!(planet.name(CellPos::new(256, -1, 256)), "Dirt");
 }
 
 #[test]
