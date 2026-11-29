@@ -4,23 +4,15 @@
 //!
 //! On a Planet whose x and z wrap, each Cell's canonical X and Z show beside its local position,
 //! so a seam crossing is easy to see: they jump from 511 to 0 as the local X runs on to 512.
-//!
-//! In orbit round such a Planet (`crate::orbit`), the panel shows where the player is instead:
-//! their height, the canonical X and Z beneath them, and their latitude and longitude on the
-//! globe; where they are headed down to, and whether the terrain there is ready; and the two
-//! landmarks the globe marks.
 
 use bevy::prelude::*;
 use bevy_egui::{EguiContexts, EguiPrimaryContextPass, egui};
 use sim::{Bounds, Cell, ElementTable, Phase};
 
-use crate::orbit::{
-    GLOBE_LANDMARKS, Globe, LANDING_HEIGHT, Orbiting, TAKEOFF_HEIGHT, landing_ready,
-};
 use crate::player::raycast::REACH;
-use crate::player::{OnTheGround, Player};
+use crate::player::{AwaitingSpawn, Player};
 use crate::session::Session;
-use crate::sim_bridge::{Destination, Elements};
+use crate::sim_bridge::Elements;
 use crate::tools::Aim;
 use crate::world::WorldView;
 
@@ -66,8 +58,7 @@ fn draw_readout(
     aim: Res<Aim>,
     view: Res<WorldView>,
     elements: Res<Elements>,
-    eyes: Query<&Transform, (With<Player>, OnTheGround)>,
-    orbit: Option<(Single<&Orbiting>, Res<Globe>, Res<Destination>)>,
+    eyes: Query<&Transform, (With<Player>, Without<AwaitingSpawn>)>,
 ) -> Result {
     egui::Window::new("Readout")
         .anchor(egui::Align2::RIGHT_TOP, [-8.0, 8.0])
@@ -78,10 +69,6 @@ fn draw_readout(
         .show(contexts.ctx_mut()?, |ui| {
             // Wide enough for most values, so the panel doesn't jitter as they change.
             ui.set_min_width(190.0);
-            if let Some((orbiting, globe, destination)) = &orbit {
-                orbit_rows(ui, orbiting, globe, destination.0, &view);
-                return;
-            }
             let bounds = view.bounds();
             ui.strong("Target");
             match **aim {
@@ -107,60 +94,6 @@ fn draw_readout(
             }
         });
     Ok(())
-}
-
-/// Rows saying where the player in orbit is, and where they are headed down to.
-fn orbit_rows(
-    ui: &mut egui::Ui,
-    orbiting: &Orbiting,
-    globe: &Globe,
-    destination: Option<sim::CellPos>,
-    view: &WorldView,
-) {
-    let ground = orbiting.ground(globe);
-    let (latitude, longitude) = globe.latitude_longitude(ground);
-    ui.strong("In orbit");
-    egui::Grid::new("orbit").num_columns(2).show(ui, |ui| {
-        ui.label("Height");
-        ui.label(format!("{:.0} m", ground.y));
-        ui.end_row();
-        ui.label("Below: X/Z");
-        ui.label(format!("{:.0}, {:.0}", ground.x.floor(), ground.z.floor()));
-        ui.end_row();
-        ui.label("Latitude");
-        ui.label(format!("{latitude:.1}°"));
-        ui.end_row();
-        ui.label("Longitude");
-        ui.label(format!("{longitude:.1}°"));
-        ui.end_row();
-        ui.label("Headed to X/Z");
-        match destination {
-            Some(cell) => {
-                let ready = if landing_ready(view, cell) {
-                    "ready"
-                } else {
-                    "loading"
-                };
-                ui.label(format!("{}, {} ({ready})", cell.x, cell.z));
-            }
-            None => {
-                ui.weak("Not heading down");
-            }
-        }
-        ui.end_row();
-    });
-    ui.weak(format!(
-        "Lands at {LANDING_HEIGHT:.0} m once ready; takes off above {TAKEOFF_HEIGHT:.0} m."
-    ));
-    ui.separator();
-    ui.strong("Landmarks");
-    egui::Grid::new("landmarks").num_columns(2).show(ui, |ui| {
-        for landmark in GLOBE_LANDMARKS {
-            ui.label(landmark.name);
-            ui.label(format!("{}, {}", landmark.pos.x, landmark.pos.z));
-            ui.end_row();
-        }
-    });
 }
 
 /// Rows naming the Cell at `pos`, its canonical X and Z in a world of `bounds` that wraps, `cell`

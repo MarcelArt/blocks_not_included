@@ -4,7 +4,6 @@ use blocks_not_included::debug_panel::DebugPanelPlugin;
 use blocks_not_included::input_policy::InputPolicyPlugin;
 use blocks_not_included::lifecycle::{Library, LifecyclePlugin, OpenPlanetPrototype};
 use blocks_not_included::menu::MenuPlugin;
-use blocks_not_included::orbit::OrbitPlugin;
 use blocks_not_included::overlay::OverlayPlugin;
 use blocks_not_included::player::PlayerPlugin;
 use blocks_not_included::readout::ReadoutPlugin;
@@ -42,7 +41,6 @@ fn main() {
         ChunkMeshPlugin,
         ScenePlugin,
         PlayerPlugin,
-        OrbitPlugin,
     ))
     .add_plugins((
         EguiPlugin::default(),

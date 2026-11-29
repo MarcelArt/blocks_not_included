@@ -12,11 +12,6 @@
 //! takes no input but still falls, swims and slides; while the World is paused, it doesn't move at
 //! all.
 //!
-//! On a Planet whose x and z wrap, flying high enough hands the player to orbit, round a globe of
-//! the Planet, and descending hands them back (`crate::orbit`). In orbit, `crate::orbit` moves
-//! them and turns their view instead, and their [`Player`] body stays as it was at takeoff until
-//! they land.
-//!
 //! A World opened without a player spawns them on the ground below the focus ([`ground_below`]).
 //! A saved World's player carries on exactly as saved: where they were, looking the same way,
 //! moving as they were. A new World from the main menu is saved before it opens, with its player
@@ -37,7 +32,6 @@ use bevy_egui::PrimaryEguiContext;
 use sim::{Bounds, CHUNK_SIZE, CellPos, ChunkPos, Phase};
 
 use crate::input_policy::{InputPolicy, gameplay_input};
-use crate::orbit::Orbiting;
 use crate::session::{Play, PlayerStart, Session, SessionSystems};
 use crate::settings::{Action, ActionInput, Bindings, Settings};
 use crate::sim_bridge::{Elements, RENDER_DISTANCE, SimFocus};
@@ -56,7 +50,7 @@ const PITCH_LIMIT: f32 = FRAC_PI_2 - 0.01;
 
 /// The longest step of time a single frame moves the body through, in seconds. After a stall,
 /// the body moves less than the time that passed, rather than one long, sudden step.
-pub(crate) const MAX_FRAME_STEP: f32 = 0.1;
+const MAX_FRAME_STEP: f32 = 0.1;
 
 /// The player: a first-person camera at the eyes of a body that moves through the world, and the
 /// Active Region's focus. Needs the session, the input policy and the sim bridge.
@@ -107,10 +101,6 @@ pub enum AwaitingSpawn {
     /// saved.
     AsSaved,
 }
-
-/// A filter for the player once they have spawned, while they are on the ground rather than in
-/// orbit (`crate::orbit`).
-pub(crate) type OnTheGround = (Without<AwaitingSpawn>, Without<Orbiting>);
 
 /// Which way a new player faces: along +x and +z, away from the sun.
 pub fn spawn_facing() -> Quat {
@@ -236,28 +226,21 @@ fn release_saved_player(
 }
 
 /// Turns the view with the mouse, as fast as the player's mouse sensitivity says. A player held
-/// while Chunks load keeps looking the way they spawned. In orbit, `crate::orbit` turns it.
+/// while Chunks load keeps looking the way they spawned.
 fn look_around(
     motion: Res<AccumulatedMouseMotion>,
     settings: Res<Settings>,
-    mut player: Single<&mut Transform, (With<Player>, OnTheGround)>,
+    mut player: Single<&mut Transform, (With<Player>, Without<AwaitingSpawn>)>,
 ) {
     if motion.delta == Vec2::ZERO {
         return;
     }
-    player.rotation = turned(player.rotation, motion.delta, settings.mouse_sensitivity);
-}
-
-/// `look`, a view with only yaw and pitch, turned by `delta` pixels of mouse movement at a mouse
-/// sensitivity of `sensitivity`: still level, and tilted no further than just short of straight
-/// up or down.
-pub(crate) fn turned(look: Quat, delta: Vec2, sensitivity: f32) -> Quat {
     // The mouse reports the whole movement since the last frame, so it isn't scaled by time.
-    let turn = delta * LOOK_SPEED * sensitivity;
-    let (yaw, pitch, _) = look.to_euler(EulerRot::YXZ);
+    let turn = motion.delta * LOOK_SPEED * settings.mouse_sensitivity;
+    let (yaw, pitch, _) = player.rotation.to_euler(EulerRot::YXZ);
     let yaw = yaw - turn.x;
     let pitch = (pitch - turn.y).clamp(-PITCH_LIMIT, PITCH_LIMIT);
-    Quat::from_euler(EulerRot::YXZ, yaw, pitch, 0.0)
+    player.rotation = Quat::from_euler(EulerRot::YXZ, yaw, pitch, 0.0);
 }
 
 /// What [`move_player`] changes on the player.
@@ -281,7 +264,7 @@ fn move_player(
     policy: Res<InputPolicy>,
     view: Res<WorldView>,
     elements: Res<Elements>,
-    player: Single<MovingPlayer, OnTheGround>,
+    player: Single<MovingPlayer, Without<AwaitingSpawn>>,
 ) {
     let (mut player, mut toggle, mut run, mut run_view, mut transform, mut projection) =
         player.into_inner();
@@ -388,7 +371,7 @@ fn stop_running(mut runs: Query<&mut TapRun>) {
 
 /// The movement actions during one frame, read through the player's bindings.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct Controls {
+struct Controls {
     forward: bool,
     back: bool,
     left: bool,
@@ -401,7 +384,7 @@ pub(crate) struct Controls {
 }
 
 impl Controls {
-    pub(crate) fn read(actions: &ActionInput) -> Self {
+    fn read(actions: &ActionInput) -> Self {
         Self {
             forward: actions.pressed(Action::MoveForward),
             back: actions.pressed(Action::MoveBack),
@@ -420,7 +403,7 @@ impl Controls {
     }
 
     /// What they ask of the body, which faces as `facing` does and runs as `running` says.
-    pub(crate) fn move_input(&self, facing: &Transform, running: bool) -> MoveInput {
+    fn move_input(&self, facing: &Transform, running: bool) -> MoveInput {
         let axis =
             |positive: bool, negative: bool| f32::from(i8::from(positive) - i8::from(negative));
         // Level, whichever way the view tilts.
@@ -489,12 +472,8 @@ pub fn flight_hint(bindings: &Bindings) -> String {
     }
 }
 
-/// Makes the Cell the player's feet are in the focus, which the Active Region follows. In orbit,
-/// the focus stays where they took off until they land (`crate::orbit`).
-fn focus_on_player(
-    mut focus: ResMut<SimFocus>,
-    player: Single<&Player, OnTheGround>,
-) {
+/// Makes the Cell the player's feet are in the focus, which the Active Region follows.
+fn focus_on_player(mut focus: ResMut<SimFocus>, player: Single<&Player, Without<AwaitingSpawn>>) {
     let cell = player.feet.floor().as_ivec3();
     focus.set_if_neq(SimFocus(CellPos::new(cell.x, cell.y, cell.z)));
 }

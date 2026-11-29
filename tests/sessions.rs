@@ -23,7 +23,9 @@ use bevy::window::{CursorGrabMode, CursorOptions, PrimaryWindow};
 use bevy_egui::input::EguiWantsInput;
 use blocks_not_included::debug_panel::{DebugPanelPlugin, SimClock};
 use blocks_not_included::input_policy::{InputPolicy, InputPolicyPlugin};
-use blocks_not_included::player::movement::{Body, MoveMode, RUN_SPEED, SNEAK_SPEED, WALK_SPEED};
+use blocks_not_included::player::movement::{
+    Body, FLY_SPEED, MoveMode, RUN_SPEED, SNEAK_SPEED, WALK_SPEED,
+};
 use blocks_not_included::player::{AwaitingSpawn, Player, PlayerPlugin};
 use blocks_not_included::render::{ChunkLayer, ChunkMesh, ChunkMeshPlugin};
 use blocks_not_included::saves::{PlayerState, WorldSave};
@@ -1140,12 +1142,11 @@ fn the_prototype_planet_opens_at_the_corner_with_its_seams_drawn_whole_and_its_c
         })
     });
     assert!(tick(&app) > 0);
-    // And P stops the clock, as in any World.
+    // And P stops the clock, as in any World. A Tick under way when the thread hears of it still
+    // ends, however long it takes, so the clock stops at the Tick count a capture asked for after
+    // P sees: the thread takes it once it has handled the Pause.
     tap(&mut app, KeyCode::KeyP);
-    let stopped_at = {
-        update_for(&mut app, Duration::from_millis(300), |_| {});
-        tick(&app)
-    };
+    let stopped_at = capture(&app).checkpoint.tick_count;
     update_for(&mut app, Duration::from_millis(600), |_| {});
     assert!(app.world().resource::<SimClock>().paused);
     assert_eq!(tick(&app), stopped_at);
@@ -1240,4 +1241,193 @@ fn walking_across_a_seam_meets_an_edit_made_by_the_far_sides_address() {
     update_for(&mut app, Duration::from_millis(500), |app| {
         assert_drawn_once_around(app, ChunkPos::new(-1, 0, 1));
     });
+}
+
+// --- Flight at every height (`docs/plans/29-remove-planetary-takeoff.md`) ---
+
+/// The height above which flight on the prototype Planet handed the player to orbit in
+/// `docs/plans/28-seamless-planetary-flight.md`, before step 29 removed the orbit.
+const OLD_TAKEOFF_HEIGHT: f32 = 88.0;
+
+fn body(app: &mut App) -> Body {
+    player(app).expect("the player").0
+}
+
+/// Runs a frame with the keys as they are, and asserts that the body flew `went` during it, from
+/// `from`, within 1 mm, with the camera at its eyes and the focus at its feet. Returns the body
+/// after.
+#[track_caller]
+fn assert_flies(app: &mut App, from: Body, went: Vec3) -> Body {
+    app.update();
+    let (player, transform) = app
+        .world_mut()
+        .query::<(&Player, &Transform)>()
+        .single(app.world())
+        .expect("the player's camera");
+    let body = **player;
+    assert_eq!(body.mode, MoveMode::Fly);
+    assert!(
+        (body.feet - from.feet - went).length() < 1e-3,
+        "went from {} to {}, not by {went}",
+        from.feet,
+        body.feet
+    );
+    assert_eq!(
+        transform.translation,
+        body.eyes(),
+        "the camera left the eyes"
+    );
+    assert_eq!(
+        app.world().resource::<SimFocus>().0,
+        cell_of_feet(body.feet),
+        "the focus left the feet"
+    );
+    body
+}
+
+/// On the prototype Planet, with the default bindings, flight climbs past the height where step 28
+/// took off into orbit, crosses both seams at the corner, comes back down and walks again, in the
+/// one terrain view throughout. Every frame of flight moves the body at flight's speed, through
+/// the old takeoff height both ways, with the camera at its eyes and the focus at its feet. Render
+/// distance follows it across the corner, and a block Placed before the climb is still there,
+/// drawn, after the landing.
+#[test]
+fn flight_past_the_old_takeoff_height_and_back_down_across_the_corner_stays_in_the_terrain_view() {
+    let mut app = session_app();
+    open(&mut app, planet_prototype());
+    // Cells of unloaded Chunks stop a walking body like walls, so wait for the ground and the air
+    // above it all round the start, which takes in where the player comes down, past the corner.
+    update_until(&mut app, "the Chunks around the start load", |app| {
+        let standing =
+            player(app).is_some_and(|(body, _, awaiting)| awaiting.is_none() && body.grounded);
+        let loaded = |x, z| {
+            [-1, 0]
+                .iter()
+                .all(|&y| view(app).chunk(ChunkPos::new(x, y, z)).is_some())
+        };
+        standing && (-1..=1).all(|x| (-1..=1).all(|z| loaded(x, z)))
+    });
+
+    // A Granite block in the air beside the X walkway, in a Chunk with nothing solid above the
+    // ground till then, Placed before the climb.
+    let block_at = CellPos::new(14, 0, 40);
+    let block_chunk = ChunkPos::of(block_at);
+    assert_eq!(block_chunk, ChunkPos::new(0, 0, 1));
+    assert_eq!(solid_drawn_at(&mut app, block_chunk), None);
+    let granite = app
+        .world()
+        .resource::<Elements>()
+        .id_of("Granite")
+        .expect("Granite");
+    let block = Cell {
+        element: granite,
+        mass_grams: 2_700_000,
+        temperature_k: 288.0,
+    };
+    send(
+        &app,
+        SimCommand::Edit(Edit::Place {
+            pos: block_at,
+            cell: block,
+        }),
+    );
+    update_until(&mut app, "the block is drawn", |app| {
+        view(app).cell(block_at).map(|cell| cell.element) == Some(granite)
+            && solid_drawn_at(app, block_chunk).is_some()
+    });
+
+    // Frames of 50 ms on the app's clocks: flight goes 12 m/s × 0.05 s = 0.6 m a frame.
+    app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
+        50,
+    )));
+    let step = FLY_SPEED * 0.05;
+
+    // Two taps of Space fly, as in any World.
+    tap(&mut app, KeyCode::Space);
+    tap(&mut app, KeyCode::Space);
+    let mut flying = body(&mut app);
+    assert_eq!(flying.mode, MoveMode::Fly);
+    assert!(flying.feet.y < 2.0, "{flying:?}");
+
+    // Holding Space climbs at 0.6 m a frame, through the old takeoff height and on past it.
+    key(&mut app, KeyCode::Space, ButtonState::Pressed);
+    let mut frames = 0;
+    while flying.feet.y < OLD_TAKEOFF_HEIGHT + 2.0 {
+        flying = assert_flies(&mut app, flying, Vec3::Y * step);
+        frames += 1;
+        assert!(frames < 200, "still climbing at {flying:?}");
+    }
+    key(&mut app, KeyCode::Space, ButtonState::Released);
+    flying = assert_flies(&mut app, flying, Vec3::ZERO);
+
+    // Up there, W flies the way the player faces, towards the corner, and on across both seams,
+    // in continuous local coordinates: from 10.5 to past −10 along x and z.
+    let (_, rotation, _) = player(&mut app).expect("the player");
+    let facing = (rotation * Vec3::NEG_Z).with_y(0.0).normalize();
+    assert!(facing.x < -0.7 && facing.z < -0.7, "facing {facing}");
+    key(&mut app, KeyCode::KeyW, ButtonState::Pressed);
+    let mut frames = 0;
+    while flying.feet.x > -10.0 || flying.feet.z > -10.0 {
+        flying = assert_flies(&mut app, flying, facing * step);
+        frames += 1;
+        assert!(frames < 100, "still flying at {flying:?}");
+    }
+    key(&mut app, KeyCode::KeyW, ButtonState::Released);
+    flying = assert_flies(&mut app, flying, Vec3::ZERO);
+    assert!(flying.feet.y > OLD_TAKEOFF_HEIGHT, "{flying:?}");
+
+    // Render distance follows the player across the corner, 6 Chunks each way from theirs,
+    // (−1, 2, −1). The Chunk at canonical (9, 0, 9), by its local address (−7, 0, −7), arrives,
+    // now 6 Chunks away along both seams, and every Chunk drawn lies around the player's.
+    let centre = ChunkPos::of(cell_of_feet(flying.feet));
+    assert_eq!(centre, ChunkPos::new(-1, 2, -1));
+    update_until(&mut app, "render distance follows the player", |app| {
+        let drawn = drawn_chunks(app);
+        view(app).chunk(ChunkPos::new(9, 0, 9)).is_some()
+            && view(app).chunk(ChunkPos::new(6, 0, 6)).is_none()
+            && drawn
+                .iter()
+                .all(|&(_, at)| within_render_distance(local_chunk(at), centre))
+    });
+    update_for(&mut app, Duration::from_millis(300), |app| {
+        assert_drawn_once_around(app, centre);
+    });
+
+    // Holding Shift flies down at 0.6 m a frame, back through the old takeoff height, to just
+    // above the ground.
+    key(&mut app, KeyCode::ShiftLeft, ButtonState::Pressed);
+    let mut frames = 0;
+    while flying.feet.y > 2.0 {
+        flying = assert_flies(&mut app, flying, Vec3::NEG_Y * step);
+        frames += 1;
+        assert!(frames < 200, "still descending at {flying:?}");
+    }
+    key(&mut app, KeyCode::ShiftLeft, ButtonState::Released);
+    assert_flies(&mut app, flying, Vec3::ZERO);
+
+    // Two more taps of Space walk again, and the body falls onto the ground past the corner.
+    tap(&mut app, KeyCode::Space);
+    tap(&mut app, KeyCode::Space);
+    assert_eq!(body(&mut app).mode, MoveMode::Walk);
+    for _ in 0..40 {
+        app.update();
+    }
+    let landed = body(&mut app);
+    assert!(landed.grounded && landed.feet.y == 0.0, "{landed:?}");
+    assert!(landed.feet.x < -10.0 && landed.feet.z < -10.0, "{landed:?}");
+    assert_eq!(
+        app.world().resource::<SimFocus>().0,
+        cell_of_feet(landed.feet)
+    );
+
+    // The block Placed before the climb is still there, drawn where its Chunk was, beside the
+    // player across the corner.
+    assert_eq!(
+        view(&app).cell(block_at).map(|cell| cell.element),
+        Some(granite)
+    );
+    assert_eq!(
+        solid_drawn_at(&mut app, block_chunk),
+        Some(Vec3::new(0.0, 0.0, 32.0))
+    );
 }

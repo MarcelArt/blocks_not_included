@@ -12,8 +12,7 @@
 //! what it starts from: a fresh world ([`SimStart::fresh`], [`SimStart::generated`]) or a capture
 //! ([`SimStart::restored`]). A fresh world can be built and captured before its thread starts
 //! ([`SimStart::capture_before_start`]), for a new World's first save. Opening a World starts the thread and inserts the World's resources:
-//! [`SimBridge`], [`Elements`], [`SimFocus`], [`Destination`], [`WorldView`], [`SimReport`] and
-//! [`TickRate`].
+//! [`SimBridge`], [`Elements`], [`SimFocus`], [`WorldView`], [`SimReport`] and [`TickRate`].
 //! Closing it removes them all and shuts the thread down, so nothing that thread sends reaches
 //! the next World, which starts from nothing.
 //!
@@ -42,14 +41,6 @@
 //! canonical address. Render distance never holds a Chunk twice: across a Planet narrower than it,
 //! it narrows to fit. Nor does it reach past the world's vertical limits, which a Planet may set
 //! for itself (`docs/plans/27-wrapped-simulation.md`).
-//!
-//! # Ahead of a landing
-//!
-//! While the player descends towards a Planet from orbit (`crate::orbit`), [`Destination`] names
-//! the Cell where they will reach the ground's view, and render distance moves there ahead of
-//! them, so the terrain and collision data around it load before they arrive. Each change of
-//! course that moves it to another Chunk moves render distance again. The focus, and with it the
-//! Active Region, stays where it was until they land.
 
 use std::collections::{HashSet, VecDeque};
 use std::ops::ControlFlow;
@@ -172,12 +163,6 @@ pub struct TickRate(pub f64);
 /// was captured. It stays there until the player moves it.
 #[derive(Resource, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SimFocus(pub CellPos);
-
-/// Where a player descending from orbit will reach the ground's view, if they are
-/// (`docs/plans/28-seamless-planetary-flight.md`). While it names a Cell, render distance follows
-/// it rather than the focus. `None` otherwise, as a World opens.
-#[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Destination(pub Option<CellPos>);
 
 /// The Element table the simulation runs with, for Element names and colours.
 #[derive(Resource, Clone, Debug, Deref)]
@@ -304,42 +289,20 @@ impl SimStart {
         settings: SimSettings,
     ) -> Result<Self, MissingElements> {
         let source = PrototypePlanet::new(&elements)?;
-        Ok(Self::planet(
-            elements,
-            settings,
-            Box::new(source),
-            PrototypePlanet::BOUNDS,
-            PrototypePlanet::SPAWN,
-        ))
-    }
-
-    /// A Planet reaching as far as `bounds` say, whose Chunks come from `source`, simulated with
-    /// `elements` under `settings`, with its focus at `focus`: the prototype Planet's terrain from
-    /// a source that may differ, as tests use. Its captures name no [`Generation`].
-    ///
-    /// # Panics
-    ///
-    /// If `settings` are invalid, or their Active Region is wider than the Planet.
-    pub fn planet(
-        elements: ElementTable,
-        settings: SimSettings,
-        source: Box<dyn ChunkSource>,
-        bounds: Bounds,
-        focus: CellPos,
-    ) -> Self {
+        let bounds = PrototypePlanet::BOUNDS;
         check(&settings, bounds);
-        Self {
-            focus,
+        Ok(Self {
+            focus: PrototypePlanet::SPAWN,
             tick_count: 0,
             generation: None,
             start: Start::Fresh {
                 elements: elements.clone(),
                 settings,
-                source,
+                source: Box::new(source),
                 bounds,
             },
             elements,
-        }
+        })
     }
 
     fn starting_fresh(
@@ -521,8 +484,8 @@ impl Plugin for SimBridgePlugin {
                 Update,
                 (measure_tick_rate, log_progress).chain().run_if(open),
             )
-            // While paused, the focus and the destination stay where they are: the simulation
-            // hears of any change once the World runs again.
+            // While paused, the focus stays where it is: the simulation hears of any change once
+            // the World runs again.
             .add_systems(
                 PostUpdate,
                 follow_focus
@@ -541,7 +504,7 @@ pub struct SendFocus;
 /// What the bridge's own systems keep for the World open.
 #[derive(Resource, Default)]
 struct BridgeState {
-    /// The Chunk render distance was last moved around: the focus's, or the [`Destination`]'s.
+    /// The Chunk render distance was last moved around.
     view_centre: Option<ChunkPos>,
     /// When [`TickRate`] was last measured, and the Tick count then.
     measured: Option<(Duration, u64)>,
@@ -564,7 +527,6 @@ fn start_simulation(world: &mut World) {
     } = start;
     world.insert_resource(Elements(elements));
     world.insert_resource(SimFocus(focus));
-    world.insert_resource(Destination::default());
     world.insert_resource(SimReport {
         tick: tick_count,
         ..default()
@@ -581,7 +543,6 @@ fn stop_simulation(world: &mut World) {
     world.remove_resource::<SimBridge>();
     world.remove_resource::<Elements>();
     world.remove_resource::<SimFocus>();
-    world.remove_resource::<Destination>();
     world.remove_resource::<SimReport>();
     world.remove_resource::<TickRate>();
     world.remove_resource::<WorldView>();
@@ -768,21 +729,14 @@ fn receive_updates(
     }
 }
 
-/// Sends the simulation every change of focus, and moves render distance whenever the Chunk it
-/// should be around changes: the [`Destination`]'s while there is one, and the focus's otherwise.
-fn follow_focus(
-    focus: Res<SimFocus>,
-    destination: Res<Destination>,
-    bridge: Res<SimBridge>,
-    mut state: ResMut<BridgeState>,
-) {
-    if focus.is_changed() {
-        bridge.send(SimCommand::Focus(focus.0));
-    }
-    if !focus.is_changed() && !destination.is_changed() {
+/// Sends the simulation every change of focus, and moves render distance whenever the focus
+/// enters another Chunk.
+fn follow_focus(focus: Res<SimFocus>, bridge: Res<SimBridge>, mut state: ResMut<BridgeState>) {
+    if !focus.is_changed() {
         return;
     }
-    let chunk = ChunkPos::of(destination.0.unwrap_or(focus.0));
+    bridge.send(SimCommand::Focus(focus.0));
+    let chunk = ChunkPos::of(focus.0);
     if state.view_centre != Some(chunk) {
         state.view_centre = Some(chunk);
         bridge.send(SimCommand::LoadAround {
