@@ -1,4 +1,4 @@
-//! Turns a Chunk's liquid Cells, and its gas Cells whose Element has a tint, into translucent
+//! Turns a Chunk's liquid Cells, and its gas Cells whose Element has a tint, into textured liquid and gas
 //! meshes.
 //!
 //! Each liquid Cell is drawn as a box whose top shows how full it is, as [`liquid_fill`] says: it
@@ -46,7 +46,7 @@ enum Look {
     Solid,
     Liquid {
         tile: LiquidTile,
-        /// Linear RGBA, at [`LIQUID_ALPHA`].
+        /// Linear RGBA.
         color: [f32; 4],
         /// Mass of a full Cell: Density × 1 m³.
         capacity_grams: f32,
@@ -80,7 +80,16 @@ impl FluidLooks {
                             "Magma" => LiquidTile::Magma,
                             _ => LiquidTile::Flat,
                         },
-                        color: [r, g, b, LIQUID_ALPHA],
+                        color: [
+                            r,
+                            g,
+                            b,
+                            if element.name == "Magma" {
+                                1.0
+                            } else {
+                                LIQUID_ALPHA
+                            },
+                        ],
                         capacity_grams: capacity_grams(element),
                     },
                     Phase::Gas if element.tint > 0.0 => Look::TintedGas {
@@ -111,12 +120,13 @@ impl FluidLooks {
     }
 }
 
-/// A Chunk's translucent geometry: its liquids, and its tinted gases. They are drawn with
+/// A Chunk's liquids and tinted gases. They are drawn with
 /// different materials.
 #[derive(Debug, Default)]
 pub struct FluidGeometry {
     pub liquid: ChunkGeometry,
     pub gas: ChunkGeometry,
+    pub magma: ChunkGeometry,
 }
 
 /// Meshes the liquid and tinted gas Cells of a Chunk. A Cell the neighbourhood doesn't hold counts
@@ -142,6 +152,11 @@ pub fn mesh_fluids(neighbourhood: &ChunkNeighbourhood, looks: &FluidLooks) -> Fl
             cell,
         };
         match look {
+            Look::Liquid {
+                tile: LiquidTile::Magma,
+                color,
+                capacity_grams,
+            } => around.mesh_liquid(color, capacity_grams, &mut geometry.magma),
             Look::Liquid {
                 color,
                 capacity_grams,
@@ -426,9 +441,21 @@ mod tests {
                     .phase(Phase::Liquid)
                     .color([0.4, 0.3, 0.7]),
             );
-            let liquid = mesh_fluids(&chunk, &FluidLooks::new(&table)).liquid;
+            let fluids = mesh_fluids(&chunk, &FluidLooks::new(&table));
+            let (liquid, alpha) = if name == "Magma" {
+                assert!(fluids.liquid.is_empty());
+                let lights = super::super::magma_lights(&fluids.magma);
+                assert_eq!(lights.len(), 1);
+                assert_eq!(lights[0].x, 5.5);
+                assert_eq!(lights[0].z, 7.5);
+                assert!(lights[0].y > fluids.magma.positions[0][1]);
+                (&fluids.magma, 1.0)
+            } else {
+                assert!(fluids.magma.is_empty());
+                (&fluids.liquid, LIQUID_ALPHA)
+            };
             assert_eq!(liquid.uvs[0][1], row);
-            assert_eq!(liquid.colors, vec![[0.4, 0.3, 0.7, LIQUID_ALPHA]; 24]);
+            assert_eq!(liquid.colors, vec![[0.4, 0.3, 0.7, alpha]; 24]);
             if name == "Brine" {
                 assert!(liquid.uvs.iter().all(|uv| uv[1] == 0.9));
             }

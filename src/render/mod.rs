@@ -1,5 +1,5 @@
 //! Drawing the world: every Chunk in [`WorldView`] has its solid Cells drawn as textured
-//! cubes, its liquids as translucent volumes, and its tinted gases as a faint haze, remeshed off
+//! cubes, its liquids as filled volumes, and its tinted gases as a faint haze, remeshed off
 //! the main thread whenever they change. [`ScenePlugin`] adds the sky and the sun.
 //!
 //! All of it lasts as long as the World: closing it despawns every Chunk's meshes and drops the
@@ -87,10 +87,17 @@ pub enum ChunkLayer {
     Liquid,
     /// A faint, unlit haze around each gas whose Element has a tint.
     Gas,
+    /// Opaque molten rock with a textured emissive surface.
+    Magma,
 }
 
 impl ChunkLayer {
-    const ALL: [ChunkLayer; 3] = [ChunkLayer::Solid, ChunkLayer::Liquid, ChunkLayer::Gas];
+    const ALL: [ChunkLayer; 4] = [
+        ChunkLayer::Solid,
+        ChunkLayer::Liquid,
+        ChunkLayer::Gas,
+        ChunkLayer::Magma,
+    ];
 
     fn index(self) -> usize {
         self as usize
@@ -105,21 +112,21 @@ pub struct ChunkMesh {
 }
 
 /// A Chunk's new meshes, by [`ChunkLayer`]: `None` for a layer with nothing to draw.
-type LayerMeshes = [Option<Mesh>; 3];
+type LayerMeshes = [Option<Mesh>; 4];
 
 /// What is drawn of each Chunk, and what is being meshed.
 #[derive(Resource)]
 struct ChunkMeshes {
     /// One material per [`ChunkLayer`], shared by every Chunk: white, so the vertex colours show.
-    materials: [Handle<StandardMaterial>; 3],
+    materials: [Handle<StandardMaterial>; 4],
     colors: Arc<SolidColors>,
     looks: Arc<FluidLooks>,
     /// Chunks in the view whose meshes are out of date and not yet being remade.
     stale: HashSet<ChunkPos>,
     /// Meshing under way. Dropping a task cancels it.
-    tasks: HashMap<ChunkPos, Task<LayerMeshes>>,
+    tasks: HashMap<ChunkPos, Task<(LayerMeshes, Vec<Vec3>)>>,
     /// The entities drawing each Chunk, by [`ChunkLayer`]. A layer with nothing to draw has none.
-    entities: HashMap<ChunkPos, [Option<Entity>; 3]>,
+    entities: HashMap<ChunkPos, [Option<Entity>; 4]>,
 }
 
 fn set_up_chunk_meshes(
@@ -161,6 +168,14 @@ fn set_up_chunk_meshes(
         cull_mode: None,
         ..default()
     };
+    let magma = StandardMaterial {
+        base_color_texture: liquid.base_color_texture.clone(),
+        emissive_texture: liquid.base_color_texture.clone(),
+        emissive: LinearRgba::rgb(4.0, 0.65, 0.025),
+        double_sided: true,
+        cull_mode: None,
+        ..default()
+    };
     let gas = StandardMaterial {
         base_color: Color::WHITE,
         alpha_mode: AlphaMode::Blend,
@@ -171,7 +186,7 @@ fn set_up_chunk_meshes(
         ..default()
     };
     commands.insert_resource(ChunkMeshes {
-        materials: [solid, liquid, gas].map(|material| materials.add(material)),
+        materials: [solid, liquid, gas, magma].map(|material| materials.add(material)),
         colors: Arc::new(SolidColors::new(&elements)),
         looks: Arc::new(FluidLooks::new(&elements)),
         stale: HashSet::new(),
@@ -244,12 +259,34 @@ fn start_meshing(view: Res<WorldView>, focus: Res<SimFocus>, mut meshes: ResMut<
         let task = pool.spawn(async move {
             let solid = mesh_solids(&neighbourhood, &colors);
             let fluids = mesh_fluids(&neighbourhood, &looks);
-            [solid, fluids.liquid, fluids.gas]
-                .map(|geometry| (!geometry.is_empty()).then(|| geometry.into_mesh()))
+            let lights = magma_lights(&fluids.magma);
+            let layers = [solid, fluids.liquid, fluids.gas, fluids.magma]
+                .map(|geometry| (!geometry.is_empty()).then(|| geometry.into_mesh()));
+            (layers, lights)
         });
         // This cancels any meshing of the Chunk already under way, which is out of date.
         meshes.tasks.insert(pos, task);
     }
+}
+
+/// Place one light on an exposed face per eight-cell region. Sampling actual faces keeps
+/// the source beside molten rock even when the region contains two disconnected pools.
+fn magma_lights(magma: &ChunkGeometry) -> Vec<Vec3> {
+    let mut regions = HashSet::new();
+    let mut lights = Vec::new();
+    for (corners, normals) in magma
+        .positions
+        .chunks_exact(4)
+        .zip(magma.normals.chunks_exact(4))
+    {
+        let normal = Vec3::from(normals[0]);
+        let center = (Vec3::from(corners[0]) + Vec3::from(corners[2])) * 0.5;
+        let region = ((center - normal * 0.001) / 8.0).floor().as_ivec3();
+        if regions.insert(region) {
+            lights.push(center + normal * 0.25);
+        }
+    }
+    lights
 }
 
 /// Takes up to `count` Chunks out of `stale`: those nearest the Chunk of `focus`, by the copy of
@@ -291,7 +328,7 @@ fn finish_meshing(
         ..
     } = &mut *meshes;
     tasks.retain(|&pos, task| {
-        let Some(layer_meshes) = check_ready(task) else {
+        let Some((layer_meshes, lights)) = check_ready(task) else {
             return true;
         };
         let drawn = entities.entry(pos).or_default();
@@ -311,7 +348,7 @@ fn finish_meshing(
                         MeshMaterial3d(materials[layer.index()].clone()),
                         Transform::from_translation(drawn_at(view.bounds(), pos, focus.0)),
                     ));
-                    if layer != ChunkLayer::Solid {
+                    if matches!(layer, ChunkLayer::Liquid | ChunkLayer::Gas) {
                         // Light passes through fluids.
                         spawned.insert(NotShadowCaster);
                     }
@@ -322,6 +359,21 @@ fn finish_meshing(
                     *entity = None;
                 }
                 (None, None) => {}
+            }
+        }
+        if let Some(magma) = drawn[ChunkLayer::Magma.index()] {
+            let mut surface = commands.entity(magma);
+            surface.despawn_children();
+            for offset in lights {
+                surface.with_child((
+                    PointLight {
+                        color: Color::srgb(1.0, 0.48, 0.12),
+                        intensity: 50_000.0,
+                        range: 9.0,
+                        ..default()
+                    },
+                    Transform::from_translation(offset),
+                ));
             }
         }
         if drawn.iter().all(Option::is_none) {
