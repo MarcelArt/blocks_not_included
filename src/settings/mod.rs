@@ -103,6 +103,8 @@ pub(crate) fn check_sensitivity(sensitivity: f32) -> Result<(), String> {
 /// How the game's window shows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Display {
+    #[serde(default)]
+    pub show_fps: bool,
     pub mode: DisplayMode,
     /// The window's size while it is a window, kept while it is fullscreen.
     pub window_size: WindowSize,
@@ -494,7 +496,7 @@ const WINDOW_SIZE_SETTLES: Duration = Duration::from_secs(1);
 /// The display as last shown, and the window size the game is still asking for.
 #[derive(Default)]
 struct ShownDisplay {
-    display: Option<Display>,
+    window: Option<(DisplayMode, WindowSize)>,
     /// The size to ask for again if the window takes another, until this time on the real clock.
     settling: Option<(WindowSize, Duration)>,
 }
@@ -513,11 +515,12 @@ fn apply_display(
     };
     let display = settings.display;
     let now = time.elapsed();
-    if shown.display != Some(display) {
+    let requested = (display.mode, display.window_size);
+    if shown.window != Some(requested) {
         window.mode = display.mode.window_mode();
         shown.settling = (display.mode == DisplayMode::Windowed)
             .then_some((display.window_size, now + WINDOW_SIZE_SETTLES));
-        shown.display = Some(display);
+        shown.window = Some(requested);
     }
     let Some((size, until)) = shown.settling else {
         return;

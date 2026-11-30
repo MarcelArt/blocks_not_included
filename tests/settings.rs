@@ -46,6 +46,7 @@ fn custom() -> Settings {
     bindings.set(Action::CycleOverlay, Vec::new());
     Settings {
         display: Display {
+            show_fps: true,
             mode: DisplayMode::BorderlessFullscreen,
             window_size: WindowSize::new(2560, 1440),
         },
@@ -107,6 +108,7 @@ fn every_setting_round_trips_through_the_file() {
             for sensitivity in [0.1, 1.0 / 3.0, 5.0] {
                 let settings = Settings {
                     display: Display {
+                        show_fps: index % 2 == 0,
                         mode,
                         window_size: WindowSize::CHOICES[index],
                     },

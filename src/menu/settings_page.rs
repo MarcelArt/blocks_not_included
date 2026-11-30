@@ -164,6 +164,7 @@ fn display_section(ui: &mut egui::Ui, editor: &mut SettingsEditor, screen: Optio
                 });
             ui.end_row();
         });
+    ui.checkbox(&mut display.show_fps, "Show FPS");
     if display.mode == DisplayMode::BorderlessFullscreen {
         ui.weak("Fullscreen fills the screen. The window size applies once it is a window again.");
     }

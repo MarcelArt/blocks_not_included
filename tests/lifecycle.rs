@@ -874,6 +874,7 @@ fn settings_over_the_pause_menu_keep_the_world_paused_and_apply_at_once() {
 
     // Back to a window, at the size chosen.
     settings_page(&mut app).expect("open").draft.display = blocks_not_included::settings::Display {
+        show_fps: false,
         mode: DisplayMode::Windowed,
         window_size: WindowSize::new(1600, 900),
     };

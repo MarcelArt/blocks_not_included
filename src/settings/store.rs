@@ -205,6 +205,7 @@ impl StoredSettings {
         if let Some(raw) = self.display {
             match raw.into_rust::<Display>() {
                 Ok(display) => {
+                    settings.display.show_fps = display.show_fps;
                     settings.display.mode = display.mode;
                     match display.window_size.check() {
                         Ok(()) => settings.display.window_size = display.window_size,

@@ -5,6 +5,7 @@
 //! On a Planet whose x and z wrap, each Cell's canonical X and Z show beside its local position,
 //! so a seam crossing is easy to see: they jump from 511 to 0 as the local X runs on to 512.
 
+use bevy::diagnostic::{DiagnosticsStore, FrameTimeDiagnosticsPlugin};
 use bevy::prelude::*;
 use bevy_egui::{EguiContexts, EguiPrimaryContextPass, egui};
 use sim::{Bounds, Cell, ElementTable, Phase};
@@ -12,6 +13,7 @@ use sim::{Bounds, Cell, ElementTable, Phase};
 use crate::player::raycast::REACH;
 use crate::player::{AwaitingSpawn, Player};
 use crate::session::Session;
+use crate::settings::Settings;
 use crate::sim_bridge::Elements;
 use crate::tools::Aim;
 use crate::world::WorldView;
@@ -25,10 +27,11 @@ pub struct ReadoutPlugin;
 
 impl Plugin for ReadoutPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(
-            EguiPrimaryContextPass,
-            (draw_crosshair, draw_readout).run_if(in_state(Session::Open)),
-        );
+        app.add_plugins(FrameTimeDiagnosticsPlugin::default())
+            .add_systems(
+                EguiPrimaryContextPass,
+                (draw_crosshair, draw_readout).run_if(in_state(Session::Open)),
+            );
     }
 }
 
@@ -55,6 +58,8 @@ fn draw_crosshair(mut contexts: EguiContexts) -> Result {
 /// Draws the readout panel in the top-right corner.
 fn draw_readout(
     mut contexts: EguiContexts,
+    settings: Res<Settings>,
+    diagnostics: Res<DiagnosticsStore>,
     aim: Res<Aim>,
     view: Res<WorldView>,
     elements: Res<Elements>,
@@ -69,6 +74,13 @@ fn draw_readout(
         .show(contexts.ctx_mut()?, |ui| {
             // Wide enough for most values, so the panel doesn't jitter as they change.
             ui.set_min_width(190.0);
+            if settings.display.show_fps
+                && let Some(fps) = diagnostics
+                    .get(&FrameTimeDiagnosticsPlugin::FPS)
+                    .and_then(|d| d.smoothed())
+            {
+                ui.monospace(format!("{fps:.0} FPS"));
+            }
             let bounds = view.bounds();
             ui.strong("Target");
             match **aim {
