@@ -49,7 +49,7 @@ These independent follow-ups use the existing [Element and Phase terminology](..
 
 ## Phase 3
 
-[Phase scope and later milestones](../phase-3-plans.md). Steps 26–28 record the prototype. Steps 29–31 remove planetary takeoff and make wrapped terrain the default. Survival Mode comes after the multi-Planet sandbox.
+[Phase scope and later milestones](../phase-3-plans.md). Steps 26–28 record the prototype. Steps 29–31 remove planetary takeoff and make wrapped terrain the default. Phase 4 introduces Survival on the wrapped Planet from step 31.
 
 | Step | Crate | Status |
 |---|---|---|
@@ -59,3 +59,18 @@ These independent follow-ups use the existing [Element and Phase terminology](..
 | [29 Remove planetary takeoff](29-remove-planetary-takeoff.md) | game | done · in-game check with step 31 |
 | [30 Generate seamless wrapped terrain](30-generate-wrapped-terrain.md) | worldgen | done |
 | [31 Use wrapped Planets in New Game and saves](31-default-wrapped-planets.md) | game, sim, worldgen | done |
+
+## Phase 4
+
+[Scope, decisions and suggested tuning](../phase-4-plans.md). Begin after step 31.
+
+| Step | Status |
+|---|---|
+| [32 Choose a Game Mode at World creation](32-world-modes.md) | planned |
+| [33 Light the Planet through day and night](33-daylight.md) | planned |
+| [34 Move matter displaced by player actions](34-player-displacement.md) | planned |
+| [35 Breathe, exchange heat and respawn](35-survival-physiology.md) | planned |
+| [36 Dig, carry and place solid matter](36-survival-inventory.md) | planned |
+| [37 Connect the hotbar, palette and tool controls](37-mode-controls.md) | planned |
+| [38 Control play through the Debug Console](38-debug-console.md) | planned |
+| [39 Redesign the complete game interface](39-phase-four-interface.md) | planned |

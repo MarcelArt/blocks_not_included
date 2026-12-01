@@ -31,7 +31,7 @@ A fixed property of each Element that decides which Element sinks beneath anothe
 _Avoid_: weight, heaviness
 
 **Capacity**:
-The most Mass one liquid Cell holds: its Element's Density × 1 m³, so 1,000,000 g for Water. Only a Cell that has just become a liquid through a Phase Transition can briefly hold more.
+The most Mass one liquid Cell holds: its Element's Density × 1 m³, so 1,000,000 g for Water. A liquid Cell can briefly hold more after a Phase Transition or when a placed solid displaces liquid into it. Liquid flow carries the excess away as space becomes available.
 _Avoid_: max mass, volume
 
 **Phase Transition**:
@@ -46,6 +46,15 @@ _Avoid_: pushing aside, shoving
 
 **World**:
 A named playthrough that holds the player's progress and the places they can explore. Worlds that begin with the same terrain change independently.
+
+**Game Mode**:
+The rules chosen when creating a World. In Sandbox the player shapes Cells with god tools. In Survival the player must breathe, maintain body temperature and gather the Mass they place.
+
+**Inventory**:
+The 36 slots in which a Survival player carries matter. Each occupied slot holds one Element with a Mass and temperature.
+
+**Hotbar**:
+The nine selections the player can reach with keys 1–9. In Survival they give access to Inventory slots. In Sandbox the player fills them from the Element palette.
 
 **World Seed**:
 The value that determines a World's initial generation under a given set of rules. The same World Seed can be used to create multiple Worlds.
