@@ -21,4 +21,4 @@ Start and resume distinct Sandbox and Survival Worlds.
 
 ## Done when
 
-- [ ] Both modes start through the menu, restore independently and enforce their movement rules.
+- [x] Both modes start through the menu, restore independently and enforce their movement rules.

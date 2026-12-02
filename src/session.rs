@@ -42,7 +42,7 @@ use worldgen::MissingElements;
 
 use crate::player::movement::Body;
 use crate::player::{feet_in, ground_below, ground_column, spawn_facing};
-use crate::saves::{PlayerState, WorldSave};
+use crate::saves::{GameMode, PlayerState, WorldSave};
 use crate::sim_bridge::{PendingSim, SimBridge, SimStart};
 use crate::world::locate;
 
@@ -102,6 +102,7 @@ impl WorldStart {
     ///
     /// Invalid Planet rules are reported before a World is created.
     pub fn new_game(
+        mode: GameMode,
         seed: u64,
         elements: ElementTable,
         settings: SimSettings,
@@ -119,6 +120,9 @@ impl WorldStart {
                 .is_some_and(|cells| sim.elements().get(cells[index].element).phase == Phase::Solid)
         });
         sim.set_focus(feet);
+        if mode == GameMode::Survival {
+            sim.survival = Some(crate::sim_bridge::SurvivalState { spawn: feet });
+        }
         let player = PlayerState::new(Body::standing_at(feet_in(feet)), spawn_facing());
         let (sim, capture) = sim.capture_before_start();
         let start = Self {

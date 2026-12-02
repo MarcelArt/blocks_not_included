@@ -14,7 +14,7 @@ use crate::lifecycle::{
     CatalogRow, CurrentWorld, Departure, Destination, Leaving, Library, MainMenu, MenuAction,
     MenuJob, SaveReason, SaveStatus, Saving, WallClock, parse_seed,
 };
-use crate::saves::{WorldId, WorldSummary};
+use crate::saves::{GameMode, WorldId, WorldSummary};
 use crate::session::{Play, Session};
 use crate::settings::{SettingsAction, SettingsPage, SettingsStatus};
 
@@ -58,6 +58,7 @@ enum MenuScreen {
     #[default]
     Home,
     NewGame {
+        mode: GameMode,
         name: String,
         seed: String,
         /// Whether the page has just opened, so the name field takes the keyboard.
@@ -118,8 +119,13 @@ fn draw_main_menu(
             }
             None => {}
         },
-        MenuScreen::NewGame { name, seed, opened } => {
-            if new_game(ui, name, seed, opened, &menu, &mut act) {
+        MenuScreen::NewGame {
+            mode,
+            name,
+            seed,
+            opened,
+        } => {
+            if new_game(ui, name, seed, mode, opened, &menu, &mut act) {
                 *screen = MenuScreen::Home;
             }
         }
@@ -230,6 +236,7 @@ fn home(
         next = Some(HomeChoice::Page(MenuScreen::NewGame {
             name: String::new(),
             seed: String::new(),
+            mode: GameMode::Sandbox,
             opened: true,
         }));
     }
@@ -251,6 +258,7 @@ fn new_game(
     ui: &mut egui::Ui,
     name: &mut String,
     seed: &mut String,
+    mode: &mut GameMode,
     opened: &mut bool,
     menu: &MainMenu,
     act: &mut impl FnMut(MenuAction),
@@ -268,6 +276,13 @@ fn new_game(
     if std::mem::take(opened) {
         name_field.request_focus();
     }
+    ui.label("Game Mode");
+    ui.add_enabled_ui(!creating, |ui| {
+        ui.horizontal(|ui| {
+            ui.radio_value(mode, GameMode::Sandbox, "Sandbox");
+            ui.radio_value(mode, GameMode::Survival, "Survival");
+        });
+    });
     ui.label("World Seed");
     let seed_field = ui.add_enabled(
         !creating,
@@ -308,6 +323,7 @@ fn new_game(
     {
         act(MenuAction::NewGame {
             name: name.trim().to_owned(),
+            mode: *mode,
             seed,
         });
     }
@@ -458,7 +474,7 @@ fn world_row(
     let (name, last_played, detail, detail_color) = match &row.world {
         Ok(world) => {
             let detail = match &world.compatibility {
-                Ok(()) => (format!("Seed {}", world.seed), weak),
+                Ok(()) => (format!("{:?} · Seed {}", world.mode, world.seed), weak),
                 Err(why) => (format!("Can't load: {why}"), error),
             };
             let ago = time_ago(world.last_played, now);

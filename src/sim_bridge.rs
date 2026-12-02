@@ -187,6 +187,13 @@ impl Generation {
     }
 }
 
+/// Survival progress owned by the worker between captures.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SurvivalState {
+    /// The original ground spawn, independent of the current player and Focus.
+    pub spawn: CellPos,
+}
+
 /// The simulation captured between two Ticks, as [`SimBridge::capture`] answers: its
 /// [`Checkpoint`], with the rules it ran under and, for a generated world, what its terrain comes
 /// from. [`SimStart::restored`] starts the simulation from it again.
@@ -195,6 +202,7 @@ impl Generation {
 /// written anywhere, at any pace. [`WorldStore`](crate::saves::WorldStore) saves it to disk.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SimCapture {
+    pub survival: Option<SurvivalState>,
     pub checkpoint: Checkpoint,
     /// The Element table the simulation ran with: the last one it accepted, or the one it
     /// started with.
@@ -213,6 +221,7 @@ pub struct SimCapture {
 /// restoring a capture both take a while. A capture that fails its checks is rejected here,
 /// before anything starts.
 pub struct SimStart {
+    pub(crate) survival: Option<SurvivalState>,
     /// The Element table the simulation starts with, for [`Elements`].
     elements: ElementTable,
     generation: Option<Generation>,
@@ -289,6 +298,7 @@ impl SimStart {
         let bounds = generation.as_ref().map_or(Bounds::INFINITE, |g| g.bounds);
         check(&settings, bounds);
         Self {
+            survival: None,
             focus: just_above_surface(&*source, &elements, bounds, 0, 0),
             tick_count: 0,
             generation,
@@ -317,6 +327,7 @@ impl SimStart {
             elements,
             settings,
             generation,
+            survival,
         } = capture;
         let tick_count = checkpoint.tick_count;
         let bounds = generation.as_ref().map_or(Bounds::INFINITE, |g| g.bounds);
@@ -335,6 +346,7 @@ impl SimStart {
         Ok(Self {
             elements,
             generation,
+            survival,
             focus: sim.focus(),
             tick_count,
             start: Start::Built(Box::new(sim)),
@@ -382,6 +394,7 @@ impl SimStart {
         let Self {
             elements,
             generation,
+            survival,
             focus,
             tick_count,
             start,
@@ -399,10 +412,11 @@ impl SimStart {
             }
             Start::Built(sim) => *sim,
         };
-        let capture = capture_of(&sim, &generation);
+        let capture = capture_of(&sim, &generation, survival);
         let start = Self {
             elements,
             generation,
+            survival,
             focus,
             tick_count,
             start: Start::Built(Box::new(sim)),
@@ -438,8 +452,13 @@ fn build(
 }
 
 /// `sim` as it stands, with its rules and what its terrain comes from.
-fn capture_of(sim: &Simulation, generation: &Option<Generation>) -> SimCapture {
+fn capture_of(
+    sim: &Simulation,
+    generation: &Option<Generation>,
+    survival: Option<SurvivalState>,
+) -> SimCapture {
     SimCapture {
+        survival,
         checkpoint: sim.checkpoint(),
         elements: sim.elements().clone(),
         settings: sim.settings().clone(),
@@ -508,10 +527,12 @@ fn start_simulation(world: &mut World) {
     let SimStart {
         elements,
         generation,
+        survival,
         focus,
         tick_count,
         start,
     } = start;
+    world.insert_resource(crate::saves::GameMode::from_survival(survival));
     world.insert_resource(Elements(elements));
     world.insert_resource(SimFocus(focus));
     world.insert_resource(SimReport {
@@ -521,11 +542,12 @@ fn start_simulation(world: &mut World) {
     world.insert_resource(TickRate::default());
     world.insert_resource(WorldView::new(bounds));
     world.insert_resource(BridgeState::default());
-    world.insert_resource(SimBridge::spawn(start, generation));
+    world.insert_resource(SimBridge::spawn(start, generation, survival));
 }
 
 /// Shuts the simulation thread down as the World closes, and removes the World's resources.
 fn stop_simulation(world: &mut World) {
+    world.remove_resource::<crate::saves::GameMode>();
     // Dropping the bridge shuts the thread down and waits for it to end.
     world.remove_resource::<SimBridge>();
     world.remove_resource::<Elements>();
@@ -563,7 +585,11 @@ enum Freeze {
 
 impl SimBridge {
     /// Starts the simulation thread.
-    fn spawn(start: Start, generation: Option<Generation>) -> Self {
+    fn spawn(
+        start: Start,
+        generation: Option<Generation>,
+        survival: Option<SurvivalState>,
+    ) -> Self {
         let (commands, command_receiver) = crossbeam_channel::unbounded();
         let (update_sender, updates) = crossbeam_channel::unbounded();
         let thread = thread::Builder::new()
@@ -578,7 +604,7 @@ impl SimBridge {
                     } => build(elements, settings, source, bounds),
                     Start::Built(sim) => *sim,
                 };
-                SimThread::new(sim, generation, command_receiver, update_sender).run();
+                SimThread::new(sim, generation, survival, command_receiver, update_sender).run();
             })
             .expect("the simulation thread starts");
         Self {
@@ -842,6 +868,7 @@ struct ChunkUpdate {
 
 /// The simulation thread: the simulation, its clock, and what the game has been sent.
 struct SimThread {
+    survival: Option<SurvivalState>,
     sim: Simulation,
     /// What the world generator was built from, for captures.
     generation: Option<Generation>,
@@ -878,12 +905,14 @@ impl SimThread {
     fn new(
         sim: Simulation,
         generation: Option<Generation>,
+        survival: Option<SurvivalState>,
         commands: Receiver<SimCommand>,
         updates: Sender<SimUpdate>,
     ) -> Self {
         Self {
             sim,
             generation,
+            survival,
             commands,
             updates,
             paused: false,
@@ -1008,7 +1037,7 @@ impl SimThread {
 
     /// The simulation as it stands, with its rules and what its terrain comes from.
     fn capture(&self) -> SimCapture {
-        capture_of(&self.sim, &self.generation)
+        capture_of(&self.sim, &self.generation, self.survival)
     }
 
     /// Moves the focus to `pos`, and logs where the Active Region goes if it moves.

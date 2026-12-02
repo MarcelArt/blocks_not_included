@@ -148,6 +148,7 @@ fn saved_world(player: PlayerState, ticks: u64) -> WorldStart {
         sim.tick();
     }
     let capture = SimCapture {
+        survival: None,
         checkpoint: sim.checkpoint(),
         elements,
         settings: SimSettings::default(),
@@ -523,6 +524,7 @@ fn a_saved_flying_player_far_from_the_origin_carries_on_where_they_were() {
     });
     let save = WorldSave {
         capture: SimCapture {
+            survival: None,
             checkpoint: sim.checkpoint(),
             elements,
             settings,
@@ -1044,9 +1046,14 @@ fn a_tap_of_run_while_going_forward_runs_until_sneak_forward_released_or_a_pause
 fn generated_planet() -> WorldStart {
     let elements = ElementTable::from_ron(SHIPPED_ELEMENTS).expect("the shipped Elements");
     let settings: SimSettings = ron::from_str(SHIPPED_SETTINGS).expect("the shipped settings");
-    WorldStart::new_game(42, elements, settings)
-        .expect("the shipped Elements are enough")
-        .0
+    WorldStart::new_game(
+        blocks_not_included::saves::GameMode::Sandbox,
+        42,
+        elements,
+        settings,
+    )
+    .expect("the shipped Elements are enough")
+    .0
 }
 
 /// Every Chunk mesh drawn, and where it is drawn from.

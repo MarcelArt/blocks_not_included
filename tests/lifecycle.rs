@@ -33,7 +33,7 @@ use blocks_not_included::lifecycle::{
 };
 use blocks_not_included::player::movement::Body;
 use blocks_not_included::player::{AwaitingSpawn, Player, PlayerPlugin};
-use blocks_not_included::saves::{RulesPolicy, WorldId, WorldStore, WorldSummary};
+use blocks_not_included::saves::{GameMode, RulesPolicy, WorldId, WorldStore, WorldSummary};
 use blocks_not_included::session::{Play, Session, SessionPlugin};
 use blocks_not_included::settings::{
     Action, AutosaveInterval, DisplayMode, Input, Rebinding, Settings, SettingsAction,
@@ -302,10 +302,15 @@ fn world_ready(app: &mut App) {
 
 /// Creates a World from the main menu and waits until it can be played.
 fn new_game(app: &mut App, name: &str, seed: Option<u64>) -> WorldSummary {
+    new_game_mode(app, name, seed, GameMode::Sandbox)
+}
+
+fn new_game_mode(app: &mut App, name: &str, seed: Option<u64>, mode: GameMode) -> WorldSummary {
     menu_idle(app);
     act(
         app,
         MenuAction::NewGame {
+            mode,
             name: name.into(),
             seed,
         },
@@ -1186,6 +1191,7 @@ fn invalid_planet_rules_return_to_the_menu_before_creating_a_save() {
     let dir = TempDir::new("planet-rules");
     let writes = Writes::default();
     let mut app = lifecycle_app(&dir.0, &writes, &Wall::default());
+    menu_idle(&mut app);
     let assets = dir.0.join("rules");
     fs::create_dir(&assets).unwrap();
     app.insert_resource(Library::new(writes.store(&dir.0), &assets));
@@ -1221,6 +1227,7 @@ fn invalid_planet_rules_return_to_the_menu_before_creating_a_save() {
         act(
             &mut app,
             MenuAction::NewGame {
+                mode: GameMode::Sandbox,
                 name: "Rejected".into(),
                 seed: Some(1),
             },
@@ -1230,5 +1237,55 @@ fn invalid_planet_rules_return_to_the_menu_before_creating_a_save() {
         assert!(problem.message.contains(reason), "{}", problem.message);
         assert_eq!(session(&app), Session::Closed);
         assert_eq!(writes.attempts(), 0);
+    }
+}
+
+#[test]
+fn reopened_worlds_enforce_their_flight_rules() {
+    use blocks_not_included::player::movement::MoveMode;
+    let dir = TempDir::new("world-modes");
+    let mut app = lifecycle_app(&dir.0, &Writes::default(), &Wall::default());
+    for (mode, movement) in [
+        (GameMode::Sandbox, MoveMode::Fly),
+        (GameMode::Survival, MoveMode::Walk),
+    ] {
+        let world = new_game_mode(&mut app, "Mode", Some(42), mode);
+        assert_eq!(world.mode, mode);
+        let spawn = cell_of(player(&mut app).unwrap().0.feet);
+        return_to_menu(&mut app);
+        let loaded = store(&app).load(&world.id).unwrap();
+        assert_eq!(loaded.summary.mode, mode);
+        if mode == GameMode::Survival {
+            assert_eq!(loaded.save.capture.survival.unwrap().spawn, spawn);
+            let mut save = loaded.save;
+            save.player.body.mode = MoveMode::Fly;
+            save.player.body.feet.x += 3.0;
+            store(&app)
+                .save(store(&app).ticket(&world.id), &save, Wall::at(1))
+                .unwrap();
+        }
+        load_game(&mut app, world.id);
+        let restored = player(&mut app).unwrap().0;
+        assert_eq!(restored.mode, MoveMode::Walk);
+        if mode == GameMode::Survival {
+            assert_eq!(cell_of(restored.feet).x, spawn.x + 3);
+        }
+        tap(&mut app, KeyCode::Space);
+        tap(&mut app, KeyCode::Space);
+        assert_eq!(player(&mut app).unwrap().0.mode, movement);
+        return_to_menu(&mut app);
+        if mode == GameMode::Survival {
+            assert_eq!(
+                store(&app)
+                    .load(&world.id)
+                    .unwrap()
+                    .save
+                    .capture
+                    .survival
+                    .unwrap()
+                    .spawn,
+                spawn
+            );
+        }
     }
 }

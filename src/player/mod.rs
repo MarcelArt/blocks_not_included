@@ -32,6 +32,7 @@ use bevy_egui::PrimaryEguiContext;
 use sim::{Bounds, CHUNK_SIZE, CellPos, ChunkPos, Phase};
 
 use crate::input_policy::{InputPolicy, gameplay_input};
+use crate::saves::GameMode;
 use crate::session::{Play, PlayerStart, Session, SessionSystems};
 use crate::settings::{Action, ActionInput, Bindings, Settings};
 use crate::sim_bridge::{Elements, RENDER_DISTANCE, SimFocus};
@@ -112,14 +113,22 @@ pub fn spawn_facing() -> Quat {
 /// Spawns the player with the World, held in place until the Chunks around them load: as saved,
 /// or at the focus, facing as [`spawn_facing`] says. Their camera holds egui's primary context,
 /// which a new camera doesn't otherwise get once the first World's camera is gone.
-fn spawn_player(mut commands: Commands, start: Res<PlayerStart>, focus: Res<SimFocus>) {
-    let (body, rotation, awaiting) = match start.0 {
+fn spawn_player(
+    mode: Res<GameMode>,
+    mut commands: Commands,
+    start: Res<PlayerStart>,
+    focus: Res<SimFocus>,
+) {
+    let (mut body, rotation, awaiting) = match start.0 {
         Some(saved) => (saved.body, saved.rotation(), AwaitingSpawn::AsSaved),
         None => {
             let body = Body::standing_at(feet_in(focus.0));
             (body, spawn_facing(), AwaitingSpawn::OnGround)
         }
     };
+    if *mode == GameMode::Survival {
+        body.mode = MoveMode::Walk;
+    }
     commands.spawn((
         Player(body),
         awaiting,
@@ -258,8 +267,8 @@ type MovingPlayer = (
 /// Without gameplay input, the body moves as if no control were held. The view widens while the
 /// body runs, and narrows again after.
 fn move_player(
-    time: Res<Time>,
-    real_time: Res<Time<Real>>,
+    mode: Res<GameMode>,
+    (time, real_time): (Res<Time>, Res<Time<Real>>),
     actions: ActionInput,
     policy: Res<InputPolicy>,
     view: Res<WorldView>,
@@ -277,7 +286,7 @@ fn move_player(
         gameplay: policy.gameplay,
         swimming: swimming(&player, matter_at),
     };
-    if toggle.read(jump) {
+    if *mode == GameMode::Sandbox && toggle.read(jump) {
         player.mode = player.mode.toggled();
         player.velocity = Vec3::ZERO;
         info!("flying: {}", player.mode == MoveMode::Fly);

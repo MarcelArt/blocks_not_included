@@ -143,6 +143,7 @@ fn fresh_save(seed: u64) -> WorldSave {
     };
     WorldSave {
         capture: SimCapture {
+            survival: None,
             checkpoint,
             elements: elements.clone(),
             settings: shipped_settings(),
@@ -510,6 +511,7 @@ fn a_saved_simulation_restores_from_its_loaded_save() {
     assert_eq!(checkpoint.chunks[&dug].contents, ChunkContents::Vacuum);
     let save = WorldSave {
         capture: SimCapture {
+            survival: None,
             checkpoint: checkpoint.clone(),
             elements,
             settings,
@@ -524,6 +526,7 @@ fn a_saved_simulation_restores_from_its_loaded_save() {
     let loaded = release_store(dir.path()).load(&id).expect("loaded").save;
     assert_same(&loaded, &save);
     let SimCapture {
+        survival: _,
         checkpoint: loaded_checkpoint,
         elements,
         settings,
@@ -701,14 +704,14 @@ fn unsupported_format_and_rule_revisions_are_refused_without_a_write() {
             old,
             Incompatibility::Format {
                 saved: 1,
-                supported: 2,
+                supported: 3,
             },
         ),
         (
             future_format,
             Incompatibility::Format {
                 saved: 99,
-                supported: 2,
+                supported: 3,
             },
         ),
         (
@@ -1168,4 +1171,46 @@ fn damaged_dimensions_are_rejected_before_constructing_planet_bounds() {
             matches!(store.load(&id),Err(StoreError::Corrupt(message)) if message.contains("dimensions"))
         );
     }
+}
+
+#[test]
+fn wrapped_revision_two_restores_its_sandbox_terrain_pose_and_tick() {
+    let dir = TempDir::new("wrapped-v2");
+    let store = dev_store(dir.path());
+    let id = WorldId::parse("0000000000000001").unwrap();
+    fs::write(
+        store.path_of(&id),
+        include_bytes!("fixtures/wrapped-sandbox-v2.bin"),
+    )
+    .unwrap();
+    let loaded = store.load(&id).unwrap();
+    assert_eq!(loaded.summary.mode, GameMode::Sandbox);
+    assert!(loaded.save.capture.survival.is_none());
+    let mut expected = fresh_save(SEED);
+    expected.capture.checkpoint.tick_count = 17;
+    expected
+        .capture
+        .checkpoint
+        .chunks
+        .get_mut(&ChunkPos::new(0, -1, 0))
+        .unwrap()
+        .contents = ChunkContents::Vacuum;
+    expected.player.body.feet = Vec3::new(4.5, 7.0, 2.5);
+    assert_same(&loaded.save, &expected);
+}
+
+#[test]
+fn a_save_cannot_change_the_worlds_game_mode() {
+    let dir = TempDir::new("mode-mismatch");
+    let store = dev_store(dir.path());
+    let mut save = fresh_save(SEED);
+    let id = store.create("Sandbox", &save, at(1)).unwrap().id;
+    save.capture.survival = Some(blocks_not_included::sim_bridge::SurvivalState {
+        spawn: CellPos::new(0, 3, 0),
+    });
+    assert!(matches!(
+        store.save(store.ticket(&id), &save, at(2)),
+        Err(StoreError::ModeMismatch)
+    ));
+    assert_eq!(store.load(&id).unwrap().summary.mode, GameMode::Sandbox);
 }

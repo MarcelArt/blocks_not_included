@@ -47,7 +47,9 @@ use bevy::tasks::{AsyncComputeTaskPool, Task};
 use bevy::window::WindowCloseRequested;
 
 use crate::input_policy::InputPolicySystems;
-use crate::saves::{StoreError, WorldEntry, WorldId, WorldStore, WorldSummary, random_u64};
+use crate::saves::{
+    GameMode, StoreError, WorldEntry, WorldId, WorldStore, WorldSummary, random_u64,
+};
 use crate::session::{CloseWorld, OpenWorld, PauseControl, Play, Session, WorldStart};
 use crate::settings::Settings;
 use crate::sim_bridge::SendFocus;
@@ -115,7 +117,11 @@ pub enum MenuAction {
     ListWorlds,
     /// Creates a World called `name`, generated from `seed`, or from a random World Seed if
     /// `None`, and opens it once its first save commits.
-    NewGame { name: String, seed: Option<u64> },
+    NewGame {
+        mode: GameMode,
+        name: String,
+        seed: Option<u64>,
+    },
     /// Selects a World in the list.
     Select(WorldId),
     /// Loads a saved World and opens it.
@@ -425,7 +431,7 @@ fn handle_menu_action(
         MenuAction::CancelDelete => menu.confirming_delete = None,
         _ if menu.job.is_some() => debug!("ignored {action:?}: the menu is busy"),
         MenuAction::ListWorlds => list_worlds_now(menu, library),
-        MenuAction::NewGame { name, seed } => {
+        MenuAction::NewGame { mode, name, seed } => {
             if name.trim().is_empty() {
                 menu.problem = Some(MenuProblem {
                     job: MenuJob::Creating,
@@ -436,7 +442,9 @@ fn handle_menu_action(
             let assets = library.assets.clone();
             let now = clock.now();
             start_job(menu, library, MenuJob::Creating, move |store| {
-                JobOutcome::Opened(create_world(store, &assets, &name, seed, now).map(Box::new))
+                JobOutcome::Opened(
+                    create_world(store, &assets, &name, mode, seed, now).map(Box::new),
+                )
             });
         }
         MenuAction::LoadGame(id) => {
@@ -495,13 +503,14 @@ fn create_world(
     store: &WorldStore,
     assets: &std::path::Path,
     name: &str,
+    mode: GameMode,
     seed: Option<u64>,
     now: SystemTime,
 ) -> Result<(WorldSummary, WorldStart), String> {
     let (elements, settings) = read_rules(assets).map_err(|error| error.to_string())?;
     let seed = seed.unwrap_or_else(random_u64);
     let (start, save) =
-        WorldStart::new_game(seed, elements, settings).map_err(|error| error.to_string())?;
+        WorldStart::new_game(mode, seed, elements, settings).map_err(|error| error.to_string())?;
     let summary = store
         .create(name, &save, now)
         .map_err(|error| error.to_string())?;

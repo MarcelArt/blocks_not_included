@@ -23,7 +23,7 @@
 //!
 //! A save records the revision of its file format, of the generation rules
 //! ([`worldgen::RULES_REVISION`]), and of the simulation rules ([`sim::RULES_REVISION`]). A build
-//! loads only its own revisions, and reports which one differs. A save also holds the Elements
+//! also reads the preceding wrapped Sandbox format and reports incompatible revisions. A save also holds the Elements
 //! and settings themselves, which the store's [`RulesPolicy`] checks. Reading a save never changes
 //! it, whether it loads or not.
 
@@ -79,11 +79,23 @@ impl fmt::Display for WorldId {
     }
 }
 
-/// How a World is played. Only the sandbox exists so far.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// How a World is played.
+#[derive(bevy::prelude::Resource, Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum GameMode {
     #[serde(rename = "sandbox")]
     Sandbox,
+    #[serde(rename = "survival")]
+    Survival,
+}
+
+impl GameMode {
+    pub(crate) fn from_survival(state: Option<crate::sim_bridge::SurvivalState>) -> Self {
+        if state.is_some() {
+            Self::Survival
+        } else {
+            Self::Sandbox
+        }
+    }
 }
 
 /// The player as a save keeps them: enough to carry on moving exactly as they were.
@@ -234,6 +246,8 @@ impl fmt::Display for Incompatibility {
 #[derive(Debug)]
 pub enum StoreError {
     GenerationMismatch,
+    /// A World keeps the Game Mode selected when it was created.
+    ModeMismatch,
     /// A World's name is blank once trimmed.
     EmptyName,
     /// There is no World with this id: it was deleted, or never created.
@@ -265,6 +279,7 @@ impl fmt::Display for StoreError {
             Self::NotGenerated => {
                 f.write_str("only a World whose terrain comes from a World Seed can be saved")
             }
+            Self::ModeMismatch => f.write_str("the state to save has a different Game Mode"),
             Self::GenerationMismatch => {
                 f.write_str("the saved Planet geometry or generator Elements differ")
             }
@@ -403,7 +418,13 @@ impl WorldStore {
         let name = valid_name(name)?;
         let generation = generation_of(save)?;
         let body = format::encode_body(save, generation);
-        let header = Header::new(name.to_owned(), generation.seed, millis(now), &body);
+        let header = Header::new(
+            name.to_owned(),
+            generation.seed,
+            GameMode::from_survival(save.capture.survival),
+            millis(now),
+            &body,
+        );
         let file = format::assemble(&header, &body);
         loop {
             let id = WorldId::generate();
@@ -478,8 +499,17 @@ impl WorldStore {
                 save: generation.seed,
             });
         }
+        if committed.mode != GameMode::from_survival(save.capture.survival) {
+            return Err(StoreError::ModeMismatch);
+        }
         format::check_generation(reader, generation)?;
-        let header = Header::new(committed.name, generation.seed, millis(now), &body);
+        let header = Header::new(
+            committed.name,
+            generation.seed,
+            committed.mode,
+            millis(now),
+            &body,
+        );
         self.publish(&ticket.id, &format::assemble(&header, &body))?;
         turns.committed = ticket.order;
         Ok(summary(ticket.id, &header))

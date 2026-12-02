@@ -19,7 +19,8 @@
 //! 3. the checkpoint: Element names; focus; the Active Region's placement; Tick count; Mass lost
 //!    to space; then each Chunk with its Settled flag and contents. A Chunk's Cells are stored a
 //!    field at a time: every Element index, then every Mass, then every temperature's bits,
-//!    which compresses far better than Cell by Cell.
+//!    which compresses far better than Cell by Cell;
+//! 4. for Survival, the original spawn Cell (x, y and z as i32).
 //!
 //! Text is a u32 byte length followed by UTF-8. Every float is stored by its bits, so it comes
 //! back exactly, NaN payloads and −0 included.
@@ -42,9 +43,8 @@ use crate::sim_bridge::{Generation, SimCapture};
 const MAGIC: [u8; 8] = *b"BNIWORLD";
 
 /// The revision of this layout. Bump it with any change to the layout, including the header's
-/// fields and the body's encoding. Builds read only their own revision: migrating saves is
-/// deferred.
-pub(super) const FORMAT: u32 = 2;
+/// fields and the body's encoding. Revision 2 wrapped Sandbox bodies are still readable.
+pub(super) const FORMAT: u32 = 3;
 
 /// The magic, the format revision and the header's length.
 const PREFIX_LEN: usize = 16;
@@ -75,12 +75,12 @@ pub(super) struct Header {
 
 impl Header {
     /// The header of a save of `body` under this build's rules.
-    pub fn new(name: String, seed: u64, last_played_ms: u64, body: &[u8]) -> Self {
+    pub fn new(name: String, seed: u64, mode: GameMode, last_played_ms: u64, body: &[u8]) -> Self {
         Self {
             name,
             seed,
             last_played_ms,
-            mode: GameMode::Sandbox,
+            mode,
             generation_rules: worldgen::RULES_REVISION,
             simulation_rules: sim::RULES_REVISION,
             body_len: body.len() as u64,
@@ -121,7 +121,7 @@ pub(super) fn read_header(file: &mut impl Read, file_len: u64) -> Result<Header,
         return Err(corrupt("the file isn't a World save"));
     }
     let format = u32::from_le_bytes(prefix[8..12].try_into().expect("4 bytes"));
-    if format != FORMAT {
+    if format != 2 && format != FORMAT {
         return Err(StoreError::Incompatible(super::Incompatibility::Format {
             saved: format,
             supported: FORMAT,
@@ -140,6 +140,9 @@ pub(super) fn read_header(file: &mut impl Read, file_len: u64) -> Result<Header,
     let text = std::str::from_utf8(&text).map_err(|_| corrupt("the header isn't text"))?;
     let header: Header = ron::from_str(text)
         .map_err(|error| corrupt(format!("the header is unreadable: {error}")))?;
+    if format == 2 && header.mode != GameMode::Sandbox {
+        return Err(corrupt("revision 2 only supports Sandbox"));
+    }
     let expected_len = (PREFIX_LEN as u64 + u64::from(header_len)).saturating_add(header.body_len);
     if file_len < expected_len {
         return Err(corrupt(format!(
@@ -172,6 +175,11 @@ pub(super) fn encode_body(save: &WorldSave, generation: &Generation) -> Vec<u8> 
     raw.text(&ron::to_string(&capture.settings).expect("settings can be written as RON"));
     raw.player(&save.player);
     raw.checkpoint(&capture.checkpoint);
+    if let Some(state) = capture.survival {
+        raw.i32(state.spawn.x);
+        raw.i32(state.spawn.y);
+        raw.i32(state.spawn.z);
+    }
 
     let mut encoder = ZlibEncoder::new(Vec::new(), Compression::fast());
     encoder
@@ -230,6 +238,12 @@ pub(super) fn decode_body(
     check_rules(&rules)?;
     let player = reader.player()?;
     let checkpoint = reader.checkpoint(&rules.elements)?;
+    let survival = match header.mode {
+        GameMode::Sandbox => None,
+        GameMode::Survival => Some(crate::sim_bridge::SurvivalState {
+            spawn: CellPos::new(reader.i32()?, reader.i32()?, reader.i32()?),
+        }),
+    };
     if !reader.0.is_empty() {
         return Err(corrupt("its contents run on past the checkpoint"));
     }
@@ -240,6 +254,7 @@ pub(super) fn decode_body(
     } = rules;
     Ok(WorldSave {
         capture: SimCapture {
+            survival,
             checkpoint,
             elements,
             settings,
