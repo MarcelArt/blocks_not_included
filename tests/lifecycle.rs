@@ -1289,3 +1289,29 @@ fn reopened_worlds_enforce_their_flight_rules() {
         }
     }
 }
+
+#[test]
+fn reopening_a_world_resumes_its_local_time_at_dusk() {
+    use blocks_not_included::daylight::DaylightClock;
+
+    let dir = TempDir::new("dusk");
+    let mut app = lifecycle_app(&dir.0, &Writes::default(), &Wall::default());
+    let world = new_game(&mut app, "Dusk", Some(42));
+    pause(&mut app);
+    let saved_tick = tick(&app);
+    app.world_mut()
+        .resource_mut::<DaylightClock>()
+        .set_local_tick(saved_tick, 4500);
+    return_to_menu(&mut app);
+    let saved = store(&app).load(&world.id).unwrap().save;
+    assert_eq!(saved.capture.checkpoint.tick_count, saved_tick);
+    load_game(&mut app, world.id);
+    // 18:00 when reopened, plus any Ticks completed while the player was loading.
+    let elapsed = tick(&app) - saved_tick;
+    assert_eq!(
+        app.world()
+            .resource::<DaylightClock>()
+            .local_tick(tick(&app)),
+        (4500 + elapsed) % 6000
+    );
+}

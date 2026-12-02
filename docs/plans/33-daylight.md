@@ -20,4 +20,4 @@ See the sun, dusk, stars and dawn from the same landmark.
 
 ## Done when
 
-- [ ] Time resumes at the saved hour and visibly changes lighting without changing Cell temperatures.
+- [x] Time resumes at the saved hour and visibly changes lighting without changing Cell temperatures.

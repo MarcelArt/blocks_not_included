@@ -9,10 +9,16 @@ use bevy::render::render_resource::{
 };
 use sim::{CHUNK_SIZE, CellPos, Phase};
 
+use crate::daylight::{DaylightClock, TICKS_PER_DAY};
+use crate::overlay::ShownOverlay;
+use crate::player::Player;
 use crate::player::raycast::raycast;
 use crate::session::{Session, SessionSystems};
+use crate::sim_bridge::SimReport;
 use crate::sim_bridge::{Elements, RENDER_DISTANCE};
 use crate::world::WorldView;
+use bevy::light::{NotShadowCaster, NotShadowReceiver};
+use bevy::mesh::PrimitiveTopology;
 
 /// A clear daytime blue.
 const SKY: Color = Color::srgb(0.55, 0.75, 0.95);
@@ -27,8 +33,8 @@ const SKY: Color = Color::srgb(0.55, 0.75, 0.95);
 /// The sun's illuminance, in lux: about 0.65 of a top face's colour.
 const SUN_ILLUMINANCE: f32 = 2_500.0;
 
-/// Which way sunlight travels: high, and from behind the player as they start out.
-const SUN_DIRECTION: Vec3 = Vec3::new(0.5, -1.0, 0.3);
+/// Beyond the surface render distance, so terrain occludes celestial objects.
+const SKY_RADIUS: f32 = 1600.0;
 
 /// Light from the sky, which also reaches faces the sun doesn't: slightly blue.
 const SKY_LIGHT: Color = Color::srgb(0.8, 0.87, 1.0);
@@ -89,28 +95,115 @@ impl Plugin for ScenePlugin {
         app.insert_resource(ClearColor(SKY))
             // The sky light takes its place.
             .insert_resource(GlobalAmbientLight::NONE)
-            .add_systems(Startup, make_sky_light)
+            .add_systems(Startup, (make_sky_light, make_celestial_assets))
             .add_systems(
                 OnEnter(Session::Open),
                 spawn_sun.in_set(SessionSystems::Build),
             )
             .add_systems(
                 Update,
-                (light_cameras_with_the_sky, follow_daylight).run_if(in_state(Session::Open)),
+                (
+                    light_cameras_with_the_sky,
+                    update_sky.after(crate::player::PlayerSystems),
+                    follow_daylight,
+                )
+                    .chain()
+                    .run_if(in_state(Session::Open)),
             );
     }
 }
 
-fn spawn_sun(mut commands: Commands) {
+#[derive(Component)]
+struct Sun;
+
+#[derive(Component)]
+enum SkyBody {
+    Disc,
+    Stars,
+}
+
+#[derive(Resource)]
+struct CelestialAssets {
+    disc: Handle<Mesh>,
+    stars: Handle<Mesh>,
+    sunlight: Handle<StandardMaterial>,
+    starlight: Handle<StandardMaterial>,
+}
+
+fn make_celestial_assets(
+    mut commands: Commands,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+) {
+    // A fixed hemisphere of small triangles. One mesh keeps the whole star field one draw.
+    let mut vertices = Vec::new();
+    let mut random = 7321_u32;
+    let mut sample = || {
+        random = random.wrapping_mul(1664525).wrapping_add(1013904223);
+        (random >> 8) as f32 / 16777216.0
+    };
+    for _ in 0..900 {
+        let y = sample();
+        let azimuth = sample() * std::f32::consts::TAU;
+        let horizontal = Vec3::new(azimuth.cos(), 0.0, azimuth.sin());
+        let direction = horizontal * (1.0 - y * y).sqrt() + Vec3::Y * y;
+        let centre = direction * SKY_RADIUS;
+        let radius = 1.3 + 2.8 * sample().powi(3);
+        let right = horizontal.cross(Vec3::Y);
+        let up = right.cross(direction);
+        vertices.extend(
+            [
+                centre + up * radius,
+                centre - (right + up) * radius,
+                centre + (right - up) * radius,
+            ]
+            .map(|p| p.to_array()),
+        );
+    }
+    let stars = Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::RENDER_WORLD,
+    )
+    .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, vertices);
+    let material = |color| StandardMaterial {
+        base_color: color,
+        unlit: true,
+        fog_enabled: false,
+        cull_mode: None,
+        ..default()
+    };
+    commands.insert_resource(CelestialAssets {
+        disc: meshes.add(Sphere::new(30.0)),
+        stars: meshes.add(stars),
+        sunlight: materials.add(material(Color::srgb(1.0, 0.94, 0.73))),
+        starlight: materials.add(material(Color::WHITE)),
+    });
+}
+
+fn spawn_sun(mut commands: Commands, assets: Res<CelestialAssets>) {
+    for (body, mesh, material) in [
+        (SkyBody::Stars, &assets.stars, &assets.starlight),
+        (SkyBody::Disc, &assets.disc, &assets.sunlight),
+    ] {
+        commands.spawn((
+            body,
+            Mesh3d(mesh.clone()),
+            MeshMaterial3d(material.clone()),
+            NotShadowCaster,
+            NotShadowReceiver,
+            DespawnOnExit(Session::Open),
+        ));
+    }
     let render_distance = (RENDER_DISTANCE.horizontal as usize * CHUNK_SIZE) as f32;
     commands.spawn((
         DespawnOnExit(Session::Open),
+        Sun,
         DirectionalLight {
             illuminance: SUN_ILLUMINANCE,
             shadow_maps_enabled: true,
             ..default()
         },
-        Transform::default().looking_to(SUN_DIRECTION, Vec3::Y),
+        Transform::default(),
         CascadeShadowConfigBuilder {
             first_cascade_far_bound: 24.0,
             maximum_distance: render_distance,
@@ -118,6 +211,73 @@ fn spawn_sun(mut commands: Commands) {
         }
         .build(),
     ));
+}
+
+/// The tilted arc keeps the noon sun off the zenith and casts readable shadows.
+fn sun_direction(local_tick: u64) -> Vec3 {
+    let angle = local_tick as f32 / TICKS_PER_DAY as f32 * std::f32::consts::TAU;
+    Vec3::X * angle.sin() - Vec3::new(0.0, 0.90, 0.436).normalize() * angle.cos()
+}
+
+fn daylight_strength(elevation: f32) -> f32 {
+    let t = ((elevation + 0.12) / 0.48).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+fn update_sky(
+    clock: Res<DaylightClock>,
+    report: Res<SimReport>,
+    overlay: Option<Res<ShownOverlay>>,
+    mut camera: Query<(&Transform, &mut Camera), (With<Player>, Without<Sun>, Without<SkyBody>)>,
+    mut sun: Query<(&mut Transform, &mut DirectionalLight), (With<Sun>, Without<SkyBody>)>,
+    mut bodies: Query<(&SkyBody, &mut Transform, &mut Visibility)>,
+    assets: Res<CelestialAssets>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+) {
+    let Ok((eye, mut camera)) = camera.single_mut() else {
+        return;
+    };
+    let direction = sun_direction(clock.local_tick(report.tick));
+    let elevation = direction.y;
+    let day = daylight_strength(elevation);
+    let night = Color::srgb(0.036, 0.052, 0.11);
+    let dusk = Color::srgb(0.90, 0.48, 0.36);
+    let sky = night
+        .mix(&dusk, ((elevation + 0.22) / 0.22).clamp(0.0, 1.0))
+        .mix(&SKY, (elevation / 0.36).clamp(0.0, 1.0));
+    let hidden = overlay.is_some_and(|overlay| overlay.0.is_some());
+    camera.clear_color = if hidden {
+        ClearColorConfig::Default
+    } else {
+        ClearColorConfig::Custom(sky)
+    };
+    for (mut transform, mut light) in &mut sun {
+        transform.look_to(-direction, Vec3::Y);
+        light.illuminance = SUN_ILLUMINANCE * (elevation / 0.38).clamp(0.0, 1.0);
+        light.color = dusk.mix(&Color::WHITE, day);
+    }
+    let stars = (-elevation / 0.25).clamp(0.0, 1.0);
+    if let Some(mut material) = materials.get_mut(&assets.starlight) {
+        material.base_color = sky.mix(&Color::srgb(0.80, 0.88, 1.0), stars);
+    }
+    for (body, mut transform, mut visibility) in &mut bodies {
+        let visible = match body {
+            SkyBody::Disc => {
+                transform.translation = eye.translation + direction * SKY_RADIUS;
+                elevation > -0.022
+            }
+            SkyBody::Stars => {
+                transform.translation = eye.translation;
+                stars > 0.0
+            }
+        };
+        *visibility = if visible && !hidden {
+            Visibility::Visible
+        } else {
+            Visibility::Hidden
+        };
+    }
 }
 
 /// The light the sky casts on everything a camera sees, from every direction.
@@ -228,6 +388,8 @@ impl Daylight {
 /// Dims each camera's sky light, and brings up its lamp, as less of the sky shows from it.
 fn follow_daylight(
     time: Res<Time>,
+    clock: Res<DaylightClock>,
+    report: Res<SimReport>,
     view: Res<WorldView>,
     elements: Res<Elements>,
     mut cameras: Query<(
@@ -238,6 +400,8 @@ fn follow_daylight(
     )>,
     mut lamps: Query<&mut PointLight, With<Lamp>>,
 ) {
+    let day = daylight_strength(sun_direction(clock.local_tick(report.tick)).y);
+    let open_intensity = 140.0 + (SKY_LIGHT_INTENSITY - 140.0) * day;
     let now = time.elapsed_secs();
     let ease = 1.0 - (-DAYLIGHT_RATE * time.delta_secs()).exp();
     let is_solid = |cell: IVec3| {
@@ -251,8 +415,8 @@ fn follow_daylight(
         }
         daylight.level += (daylight.target - daylight.level) * ease;
         let level = daylight.level;
-        sky.intensity = ENCLOSED_SKY_LIGHT_INTENSITY
-            + (SKY_LIGHT_INTENSITY - ENCLOSED_SKY_LIGHT_INTENSITY) * level;
+        sky.intensity =
+            ENCLOSED_SKY_LIGHT_INTENSITY + (open_intensity - ENCLOSED_SKY_LIGHT_INTENSITY) * level;
         for &child in children {
             if let Ok(mut lamp) = lamps.get_mut(child) {
                 lamp.intensity = LAMP_INTENSITY * (1.0 - level);
@@ -335,5 +499,19 @@ mod tests {
         assert_eq!(seen, 7.0 / 13.0);
         // Beside a cliff, under an overhang: still daylight.
         assert_eq!(daylight_from(seen), 1.0);
+    }
+}
+
+#[cfg(test)]
+mod solar_tests {
+    use super::*;
+
+    #[test]
+    fn sunrise_is_on_the_eastern_horizon_and_midnight_wrap_is_continuous() {
+        // At 06:00 the sun rises due east. A Tick either side moves it through the horizon.
+        assert!(sun_direction(1500).distance(Vec3::X) < 0.0001);
+        assert!(sun_direction(1499).y < 0.0 && sun_direction(1501).y > 0.0);
+        // One Tick subtends 2π/6000 radians, including across midnight.
+        assert!(sun_direction(5999).distance(sun_direction(0)) < 0.0011);
     }
 }

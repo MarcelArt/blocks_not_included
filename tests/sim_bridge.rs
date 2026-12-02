@@ -119,6 +119,7 @@ fn app_starting(start: SimStart) -> App {
     let mut app = App::new();
     app.add_plugins((MinimalPlugins, StatesPlugin, SessionPlugin, SimBridgePlugin));
     app.world_mut().commands().queue(OpenWorld(WorldStart {
+        daylight: Default::default(),
         sim: start,
         player: None,
     }));
@@ -204,13 +205,25 @@ fn pause_stops_the_tick_count_and_step_advances_it_by_exactly_one() {
     // report to come through.
     update_for(&mut app, Duration::from_millis(600));
     let paused_at = tick(&app);
+    use blocks_not_included::daylight::DaylightClock;
+    // One Tick before midnight. The five paused intervals must leave the sky here.
+    app.world_mut()
+        .resource_mut::<DaylightClock>()
+        .set_local_tick(paused_at, 5999);
+    let local = |app: &App| {
+        app.world()
+            .resource::<DaylightClock>()
+            .local_tick(tick(app))
+    };
     // Five Tick intervals.
     update_for(&mut app, Duration::from_secs(1));
     assert_eq!(tick(&app), paused_at, "the clock ran while paused");
 
+    assert_eq!(local(&app), 5999);
     send(&app, SimCommand::Step);
     update_until(&mut app, "the Step's Tick", |app| tick(app) > paused_at);
     update_for(&mut app, Duration::from_secs(1));
+    assert_eq!(local(&app), 0);
     assert_eq!(tick(&app), paused_at + 1, "Step ran more than one Tick");
 
     send(&app, SimCommand::Resume);
@@ -520,8 +533,15 @@ fn a_restored_simulation_carries_on_through_the_bridge_as_the_captured_one_does(
 
     let restored = SimStart::restored(captured, Box::new(VacuumSource)).expect("restored");
     let mut resumed = paused_app(app_starting(restored));
-    step(&mut played);
-    step(&mut resumed);
+    // Identical gas and terrain fixtures, one at noon and one at midnight.
+    for (app, local) in [(&mut played, 3000), (&mut resumed, 0)] {
+        let completed = tick(app);
+        app.world_mut()
+            .resource_mut::<blocks_not_included::daylight::DaylightClock>()
+            .set_local_tick(completed, local);
+        step(app);
+    }
+    assert_eq!(capture(&played).checkpoint, capture(&resumed).checkpoint);
 
     let report = |app: &App| *app.world().resource::<SimReport>();
     assert_eq!(report(&resumed).stats, report(&played).stats);

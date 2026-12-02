@@ -162,7 +162,7 @@ fn draw_panel(
     mut contexts: EguiContexts,
     panel: Res<DebugPanel>,
     report: Res<SimReport>,
-    rate: Res<TickRate>,
+    (rate, mut daylight): (Res<TickRate>, ResMut<crate::daylight::DaylightClock>),
     files: Res<SimFileStatus>,
     mut clock: Clock,
     policy: Res<InputPolicy>,
@@ -180,6 +180,19 @@ fn draw_panel(
         .interactable(!captured)
         .show(contexts.ctx_mut()?, |ui| {
             ui.set_max_width(PANEL_WIDTH);
+            let mut minutes =
+                daylight.local_tick(report.tick) * 1440 / crate::daylight::TICKS_PER_DAY;
+            let slider = egui::Slider::new(&mut minutes, 0..=1439)
+                .text("Local time")
+                .custom_formatter(|value, _| {
+                    format!("{:02}:{:02}", value as u64 / 60, value as u64 % 60)
+                });
+            if ui.add_enabled(world_runs, slider).changed() {
+                daylight.set_local_tick(
+                    report.tick,
+                    (minutes * crate::daylight::TICKS_PER_DAY).div_ceil(1440),
+                );
+            }
             stats_grid(ui, &report, rate.0, clock.paused());
             ui.horizontal(|ui| {
                 let running = !clock.paused();

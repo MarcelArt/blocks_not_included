@@ -4,6 +4,7 @@
 //! Vocabulary is defined in `CONTEXT.md` at the repository root.
 
 mod atomic_write;
+pub mod daylight;
 pub mod debug_panel;
 pub mod input_policy;
 pub mod lifecycle;

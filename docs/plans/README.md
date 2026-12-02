@@ -67,7 +67,7 @@ These independent follow-ups use the existing [Element and Phase terminology](..
 | Step | Status |
 |---|---|
 | [32 Choose a Game Mode at World creation](32-world-modes.md) | done |
-| [33 Light the Planet through day and night](33-daylight.md) | planned |
+| [33 Light the Planet through day and night](33-daylight.md) | done |
 | [34 Move matter displaced by player actions](34-player-displacement.md) | planned |
 | [35 Breathe, exchange heat and respawn](35-survival-physiology.md) | planned |
 | [36 Dig, carry and place solid matter](36-survival-inventory.md) | planned |

@@ -109,6 +109,7 @@ impl Saving {
         let stage = match stage {
             Stage::Capturing {
                 ticket,
+                daylight,
                 player,
                 now,
                 capture,
@@ -118,11 +119,20 @@ impl Saving {
                         return Some((reason, Err("there is nowhere to save Worlds".into())));
                     };
                     Stage::Writing(AsyncComputeTaskPool::get().spawn(async move {
-                        store.save(ticket, &WorldSave { capture, player }, now)
+                        store.save(
+                            ticket,
+                            &WorldSave {
+                                capture,
+                                player,
+                                daylight,
+                            },
+                            now,
+                        )
                     }))
                 }
                 Err(TryRecvError::Empty) => Stage::Capturing {
                     ticket,
+                    daylight,
                     player,
                     now,
                     capture,
@@ -152,6 +162,7 @@ enum Stage {
     /// Waiting for the simulation's capture.
     Capturing {
         ticket: SaveTicket,
+        daylight: crate::daylight::DaylightClock,
         player: PlayerState,
         /// The last-played time to save.
         now: SystemTime,
@@ -193,6 +204,7 @@ pub(super) fn run_saves(
     current: Option<ResMut<CurrentWorld>>,
     (library, clock, time): (Res<Library>, Res<WallClock>, Res<Time<Real>>),
     bridge: Res<SimBridge>,
+    daylight: Res<crate::daylight::DaylightClock>,
     play: Res<State<Play>>,
     player: Query<(&Player, &Transform)>,
     mut commands: Commands,
@@ -247,6 +259,7 @@ pub(super) fn run_saves(
         reason,
         stage: Stage::Capturing {
             ticket: store.ticket(&current.0.id),
+            daylight: *daylight,
             player: PlayerState::new(**body, transform.rotation),
             now: clock.now(),
             capture: bridge.capture(),

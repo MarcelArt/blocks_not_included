@@ -43,8 +43,8 @@ use crate::sim_bridge::{Generation, SimCapture};
 const MAGIC: [u8; 8] = *b"BNIWORLD";
 
 /// The revision of this layout. Bump it with any change to the layout, including the header's
-/// fields and the body's encoding. Revision 2 wrapped Sandbox bodies are still readable.
-pub(super) const FORMAT: u32 = 3;
+/// fields and the body's encoding. Revisions 2 and 3 use the default morning offset.
+pub(super) const FORMAT: u32 = 4;
 
 /// The magic, the format revision and the header's length.
 const PREFIX_LEN: usize = 16;
@@ -63,6 +63,8 @@ pub(super) struct Header {
     /// When the World was last played, in milliseconds since the Unix epoch.
     pub last_played_ms: u64,
     pub mode: GameMode,
+    #[serde(default)]
+    pub daylight: crate::daylight::DaylightClock,
     /// The [`worldgen::RULES_REVISION`] the World's terrain was generated under.
     pub generation_rules: u32,
     /// The [`sim::RULES_REVISION`] the checkpoint was captured under.
@@ -75,12 +77,20 @@ pub(super) struct Header {
 
 impl Header {
     /// The header of a save of `body` under this build's rules.
-    pub fn new(name: String, seed: u64, mode: GameMode, last_played_ms: u64, body: &[u8]) -> Self {
+    pub fn new(
+        name: String,
+        seed: u64,
+        mode: GameMode,
+        daylight: crate::daylight::DaylightClock,
+        last_played_ms: u64,
+        body: &[u8],
+    ) -> Self {
         Self {
             name,
             seed,
             last_played_ms,
             mode,
+            daylight,
             generation_rules: worldgen::RULES_REVISION,
             simulation_rules: sim::RULES_REVISION,
             body_len: body.len() as u64,
@@ -121,7 +131,7 @@ pub(super) fn read_header(file: &mut impl Read, file_len: u64) -> Result<Header,
         return Err(corrupt("the file isn't a World save"));
     }
     let format = u32::from_le_bytes(prefix[8..12].try_into().expect("4 bytes"));
-    if format != 2 && format != FORMAT {
+    if !(2..=FORMAT).contains(&format) {
         return Err(StoreError::Incompatible(super::Incompatibility::Format {
             saved: format,
             supported: FORMAT,
@@ -253,6 +263,7 @@ pub(super) fn decode_body(
         settings,
     } = rules;
     Ok(WorldSave {
+        daylight: header.daylight,
         capture: SimCapture {
             survival,
             checkpoint,

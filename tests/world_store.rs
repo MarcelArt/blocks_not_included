@@ -142,6 +142,7 @@ fn fresh_save(seed: u64) -> WorldSave {
         chunks,
     };
     WorldSave {
+        daylight: Default::default(),
         capture: SimCapture {
             survival: None,
             checkpoint,
@@ -510,6 +511,7 @@ fn a_saved_simulation_restores_from_its_loaded_save() {
     let checkpoint = sim.checkpoint();
     assert_eq!(checkpoint.chunks[&dug].contents, ChunkContents::Vacuum);
     let save = WorldSave {
+        daylight: Default::default(),
         capture: SimCapture {
             survival: None,
             checkpoint: checkpoint.clone(),
@@ -704,14 +706,14 @@ fn unsupported_format_and_rule_revisions_are_refused_without_a_write() {
             old,
             Incompatibility::Format {
                 saved: 1,
-                supported: 3,
+                supported: 4,
             },
         ),
         (
             future_format,
             Incompatibility::Format {
                 saved: 99,
-                supported: 3,
+                supported: 4,
             },
         ),
         (
@@ -1213,4 +1215,17 @@ fn a_save_cannot_change_the_worlds_game_mode() {
         Err(StoreError::ModeMismatch)
     ));
     assert_eq!(store.load(&id).unwrap().summary.mode, GameMode::Sandbox);
+}
+
+#[test]
+fn daylight_resumes_at_dusk() {
+    let folder = TempDir::new("dusk");
+    let store = dev_store(folder.path());
+    let mut save = changed_save(SEED);
+    let tick = save.capture.checkpoint.tick_count;
+    save.daylight.set_local_tick(tick, 4500); // 18:00 of a 6000-Tick day.
+    let world = store.create("Dusk", &save, at(0)).unwrap();
+    let loaded = store.load(&world.id).unwrap().save;
+    assert_eq!(loaded.daylight.local_tick(tick), 4500);
+    assert_same(&loaded, &save);
 }

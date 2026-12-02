@@ -133,6 +133,7 @@ fn new_world(dropped: Option<Arc<AtomicBool>>) -> WorldStart {
         ..GroundSource::new(rock, gas)
     };
     WorldStart {
+        daylight: Default::default(),
         sim: SimStart::fresh(elements, SimSettings::default(), Box::new(source)),
         player: None,
     }
@@ -157,6 +158,7 @@ fn saved_world(player: PlayerState, ticks: u64) -> WorldStart {
     let sim = SimStart::restored(capture, Box::new(GroundSource::new(rock, gas)))
         .expect("the capture restores");
     WorldStart {
+        daylight: Default::default(),
         sim,
         player: Some(player),
     }
@@ -523,6 +525,7 @@ fn a_saved_flying_player_far_from_the_origin_carries_on_where_they_were() {
         cell: cell_of(granite, 293.15, &elements),
     });
     let save = WorldSave {
+        daylight: Default::default(),
         capture: SimCapture {
             survival: None,
             checkpoint: sim.checkpoint(),
