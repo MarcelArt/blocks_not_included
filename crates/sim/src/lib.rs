@@ -14,6 +14,7 @@ mod grid;
 mod heat;
 mod liquid;
 mod phase_transition;
+mod player_displacement;
 mod region;
 mod settings;
 mod settled;

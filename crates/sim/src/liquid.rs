@@ -3,7 +3,7 @@
 //! A liquid Cell holds at most its capacity: its Element's Density × 1 m³ (rule 1). Each Tick
 //! runs five passes, in this order:
 //!
-//! 1. **Shedding** (rule 1). A Cell over capacity, which only a Phase Transition can cause, moves
+//! 1. **Shedding** (rule 1). A Cell over capacity, after a Phase Transition or solid placement, moves
 //!    the excess into its face neighbours in all six directions.
 //! 2. **Layering** (rules 2 and 3). A liquid Cell directly above a gas, or above a different, less
 //!    dense liquid, swaps places with it entirely.

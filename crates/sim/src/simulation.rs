@@ -471,6 +471,36 @@ impl Simulation {
         true
     }
 
+    /// Places a solid, moving any fluid out first. On failure every Cell stays as it was.
+    pub fn place_solid(&mut self, pos: CellPos, solid: Cell) -> bool {
+        if self.elements.id_at(solid.element.index()) != Some(solid.element)
+            || self.elements.get(solid.element).phase != crate::Phase::Solid
+        {
+            return false;
+        }
+        crate::player_displacement::replace(self, self.ticks, pos, solid)
+    }
+
+    /// Emits a breath at head height. On failure every Cell stays as it was.
+    pub fn exhale(&mut self, head: CellPos, grams: u32, temperature_k: f32) -> bool {
+        let Some(element) = self.elements.id_of("Carbon Dioxide") else {
+            return false;
+        };
+        if self.elements.get(element).phase != crate::Phase::Gas {
+            return false;
+        }
+        crate::player_displacement::replace(
+            self,
+            self.ticks,
+            head,
+            Cell {
+                element,
+                mass_grams: grams,
+                temperature_k,
+            },
+        )
+    }
+
     /// The Cell at `pos`. A Cell in a Chunk that isn't loaded reads as Vacuum.
     pub fn get(&self, pos: CellPos) -> Cell {
         let (chunk, index) = self.locate(pos);

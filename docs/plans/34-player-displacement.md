@@ -21,4 +21,4 @@ Clear one Cell for exhalation or solid placement while accounting for every gram
 
 ## Done when
 
-- [ ] Breathing and placement share verified six-face transfer mechanics with distinct eligibility rules.
+- [x] Breathing and placement share verified six-face transfer mechanics with distinct eligibility rules.
