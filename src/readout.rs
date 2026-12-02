@@ -1,6 +1,7 @@
 //! The crosshair, and the readout panel in the top-right corner. The panel shows the Cell in view
 //! (the Target) and the Cell at the player's eyes (At head), as the game last heard them from the
-//! simulation: up to one Tick old (ADR 0003).
+//! simulation: up to one Tick old (ADR 0003). In Survival it also shows the player's Body: health,
+//! temperature, breath, and whatever is costing health.
 //!
 //! On a Planet whose x and z wrap, each Cell's canonical X and Z show beside its local position,
 //! so a seam crossing is easy to see: they jump from 511 to 0 as the local X runs on to 512.
@@ -8,13 +9,13 @@
 use bevy::diagnostic::{DiagnosticsStore, FrameTimeDiagnosticsPlugin};
 use bevy::prelude::*;
 use bevy_egui::{EguiContexts, EguiPrimaryContextPass, egui};
-use sim::{Bounds, Cell, ElementTable, Phase};
+use sim::{Bounds, Cell, ElementTable, Phase, Physiology, Vitals};
 
 use crate::player::raycast::REACH;
 use crate::player::{AwaitingSpawn, Player};
 use crate::session::Session;
 use crate::settings::Settings;
-use crate::sim_bridge::Elements;
+use crate::sim_bridge::{Elements, SimReport};
 use crate::tools::Aim;
 use crate::world::WorldView;
 
@@ -61,8 +62,7 @@ fn draw_readout(
     settings: Res<Settings>,
     diagnostics: Res<DiagnosticsStore>,
     aim: Res<Aim>,
-    view: Res<WorldView>,
-    elements: Res<Elements>,
+    (view, elements, report): (Res<WorldView>, Res<Elements>, Res<SimReport>),
     eyes: Query<&Transform, (With<Player>, Without<AwaitingSpawn>)>,
 ) -> Result {
     egui::Window::new("Readout")
@@ -104,8 +104,62 @@ fn draw_readout(
                     ui.weak("Waiting to spawn");
                 }
             }
+            if let Some(survival) = report.survival {
+                ui.separator();
+                ui.strong("Body");
+                body_rows(ui, &survival.vitals, &Physiology::default());
+            }
         });
     Ok(())
+}
+
+/// Rows of a Survival body's health, temperature and breath, and what is costing it health.
+fn body_rows(ui: &mut egui::Ui, vitals: &Vitals, rules: &Physiology) {
+    egui::Grid::new("body").num_columns(2).show(ui, |ui| {
+        ui.label("Health");
+        ui.label(format!("{} / {}", vitals.health, rules.max_health));
+        ui.end_row();
+        ui.label("Temperature");
+        ui.label(format_temperature(vitals.temperature_k));
+        ui.end_row();
+        ui.label("Breath");
+        ui.label(breath_text(vitals));
+        ui.end_row();
+        ui.label("Harm");
+        ui.label(harm_text(vitals, rules));
+        ui.end_row();
+    });
+}
+
+/// How the body's breathing goes: a breath held because the exhale is blocked, or how long since
+/// the last breath. A Tick is 0.2 s.
+fn breath_text(vitals: &Vitals) -> String {
+    if vitals.pending_exhale_grams > 0 {
+        format!("Exhale blocked ({} g held)", vitals.pending_exhale_grams)
+    } else {
+        format!(
+            "{:.1} s since last",
+            vitals.ticks_without_breath as f32 * 0.2
+        )
+    }
+}
+
+/// What is costing the body health, one point per Tick each, or "None".
+fn harm_text(vitals: &Vitals, rules: &Physiology) -> String {
+    let hazards = vitals.hazards(rules);
+    let names: Vec<&str> = [
+        (hazards.suffocating, "No Oxygen"),
+        (hazards.too_cold, "Too cold"),
+        (hazards.too_hot, "Too hot"),
+    ]
+    .into_iter()
+    .filter_map(|(active, name)| active.then_some(name))
+    .collect();
+    if names.is_empty() {
+        "None".to_owned()
+    } else {
+        names.join(", ")
+    }
 }
 
 /// Rows naming the Cell at `pos`, its canonical X and Z in a world of `bounds` that wraps, `cell`
@@ -281,6 +335,20 @@ mod tests {
             canonical_x_z(Bounds::INFINITE, IVec3::new(-1, 4, 512)),
             None
         );
+    }
+
+    #[test]
+    fn the_body_shows_what_costs_it_health_and_a_held_breath() {
+        let rules = Physiology::default();
+        let mut vitals = Vitals::new(&rules);
+        assert_eq!(harm_text(&vitals, &rules), "None");
+        assert_eq!(breath_text(&vitals), "0.0 s since last");
+        vitals.ticks_without_breath = 51;
+        vitals.temperature_k = 307.9;
+        assert_eq!(harm_text(&vitals, &rules), "No Oxygen, Too cold");
+        assert_eq!(breath_text(&vitals), "10.2 s since last");
+        vitals.pending_exhale_grams = 2;
+        assert_eq!(breath_text(&vitals), "Exhale blocked (2 g held)");
     }
 
     #[test]

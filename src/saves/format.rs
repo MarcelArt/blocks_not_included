@@ -20,7 +20,10 @@
 //!    to space; then each Chunk with its Settled flag and contents. A Chunk's Cells are stored a
 //!    field at a time: every Element index, then every Mass, then every temperature's bits,
 //!    which compresses far better than Cell by Cell;
-//! 4. for Survival, the original spawn Cell (x, y and z as i32).
+//! 4. for Survival, the original spawn Cell (x, y and z as i32), then the player's vitals: health
+//!    (u32), body temperature (f32), Ticks until the next breath, Ticks without a breath and the
+//!    grams of a held breath (u32 each). Revisions 3 and 4 end after the spawn, and load with a
+//!    body as it starts.
 //!
 //! Text is a u32 byte length followed by UTF-8. Every float is stored by its bits, so it comes
 //! back exactly, NaN payloads and −0 included.
@@ -33,6 +36,7 @@ use flate2::write::ZlibEncoder;
 use serde::{Deserialize, Serialize};
 use sim::{
     Cell, CellPos, Checkpoint, ChunkCheckpoint, ChunkContents, ChunkPos, ElementTable, SimSettings,
+    Vitals,
 };
 
 use super::{GameMode, PlayerState, StoreError, WorldSave};
@@ -43,8 +47,12 @@ use crate::sim_bridge::{Generation, SimCapture};
 const MAGIC: [u8; 8] = *b"BNIWORLD";
 
 /// The revision of this layout. Bump it with any change to the layout, including the header's
-/// fields and the body's encoding. Revisions 2 and 3 use the default morning offset.
-pub(super) const FORMAT: u32 = 4;
+/// fields and the body's encoding. Revisions 2 and 3 use the default morning offset, and
+/// Survival saves before revision 5 a fresh body.
+pub(super) const FORMAT: u32 = 5;
+
+/// The first revision whose Survival saves hold the player's vitals.
+const VITALS_FORMAT: u32 = 5;
 
 /// The magic, the format revision and the header's length.
 const PREFIX_LEN: usize = 16;
@@ -73,6 +81,9 @@ pub(super) struct Header {
     pub body_len: u64,
     /// The CRC-32 of the body, as stored.
     pub body_crc32: u32,
+    /// The revision the file was written in, from its prefix rather than its header text.
+    #[serde(skip)]
+    pub format: u32,
 }
 
 impl Header {
@@ -95,6 +106,7 @@ impl Header {
             simulation_rules: sim::RULES_REVISION,
             body_len: body.len() as u64,
             body_crc32: crc32fast::hash(body),
+            format: FORMAT,
         }
     }
 }
@@ -104,16 +116,17 @@ fn corrupt(what: impl Into<String>) -> StoreError {
     StoreError::Corrupt(what.into())
 }
 
-/// The whole save file: the prefix, `header` and `body`.
+/// The whole save file: the prefix, `header` and `body`. The prefix names the header's own
+/// revision, so renaming an older save keeps its body readable.
 pub(super) fn assemble(header: &Header, body: &[u8]) -> Vec<u8> {
-    let header = ron::ser::to_string_pretty(header, ron::ser::PrettyConfig::default())
+    let text = ron::ser::to_string_pretty(header, ron::ser::PrettyConfig::default())
         .expect("a header can be written as RON");
-    let header_len = u32::try_from(header.len()).expect("a header is short");
-    let mut file = Vec::with_capacity(PREFIX_LEN + header.len() + body.len());
+    let header_len = u32::try_from(text.len()).expect("a header is short");
+    let mut file = Vec::with_capacity(PREFIX_LEN + text.len() + body.len());
     file.extend_from_slice(&MAGIC);
-    file.extend_from_slice(&FORMAT.to_le_bytes());
+    file.extend_from_slice(&header.format.to_le_bytes());
     file.extend_from_slice(&header_len.to_le_bytes());
-    file.extend_from_slice(header.as_bytes());
+    file.extend_from_slice(text.as_bytes());
     file.extend_from_slice(body);
     file
 }
@@ -148,8 +161,9 @@ pub(super) fn read_header(file: &mut impl Read, file_len: u64) -> Result<Header,
             _ => StoreError::Io(error),
         })?;
     let text = std::str::from_utf8(&text).map_err(|_| corrupt("the header isn't text"))?;
-    let header: Header = ron::from_str(text)
+    let mut header: Header = ron::from_str(text)
         .map_err(|error| corrupt(format!("the header is unreadable: {error}")))?;
+    header.format = format;
     if format == 2 && header.mode != GameMode::Sandbox {
         return Err(corrupt("revision 2 only supports Sandbox"));
     }
@@ -189,6 +203,7 @@ pub(super) fn encode_body(save: &WorldSave, generation: &Generation) -> Vec<u8> 
         raw.i32(state.spawn.x);
         raw.i32(state.spawn.y);
         raw.i32(state.spawn.z);
+        raw.vitals(&state.vitals);
     }
 
     let mut encoder = ZlibEncoder::new(Vec::new(), Compression::fast());
@@ -250,9 +265,14 @@ pub(super) fn decode_body(
     let checkpoint = reader.checkpoint(&rules.elements)?;
     let survival = match header.mode {
         GameMode::Sandbox => None,
-        GameMode::Survival => Some(crate::sim_bridge::SurvivalState {
-            spawn: CellPos::new(reader.i32()?, reader.i32()?, reader.i32()?),
-        }),
+        GameMode::Survival => {
+            let spawn = CellPos::new(reader.i32()?, reader.i32()?, reader.i32()?);
+            let mut state = crate::sim_bridge::SurvivalState::new(spawn);
+            if header.format >= VITALS_FORMAT {
+                state.vitals = reader.vitals()?;
+            }
+            Some(state)
+        }
     };
     if !reader.0.is_empty() {
         return Err(corrupt("its contents run on past the checkpoint"));
@@ -358,6 +378,21 @@ impl Writer {
             MoveMode::Fly => 1,
         });
         self.u8(u8::from(grounded));
+    }
+
+    fn vitals(&mut self, vitals: &Vitals) {
+        let Vitals {
+            health,
+            temperature_k,
+            ticks_until_breath,
+            ticks_without_breath,
+            pending_exhale_grams,
+        } = *vitals;
+        self.u32(health);
+        self.f32(temperature_k);
+        self.u32(ticks_until_breath);
+        self.u32(ticks_without_breath);
+        self.u32(pending_exhale_grams);
     }
 
     fn checkpoint(&mut self, checkpoint: &Checkpoint) {
@@ -531,6 +566,16 @@ impl<'a> Reader<'a> {
             },
             yaw,
             pitch,
+        })
+    }
+
+    fn vitals(&mut self) -> Result<Vitals, StoreError> {
+        Ok(Vitals {
+            health: self.u32()?,
+            temperature_k: self.f32()?,
+            ticks_until_breath: self.u32()?,
+            ticks_without_breath: self.u32()?,
+            pending_exhale_grams: self.u32()?,
         })
     }
 

@@ -54,9 +54,9 @@ use bevy::prelude::*;
 // with, is stable. Bevy depends on it already, so it costs no extra build time.
 use crossbeam_channel::{Receiver, Sender, TryRecvError};
 use sim::{
-    ActiveRegion, Bounds, CHUNK_SIZE, Cell, CellPos, Checkpoint, CheckpointError, ChunkPos,
-    ChunkSource, Edit, ElementError, ElementTable, Phase, SettingsError, SimSettings, SimStats,
-    Simulation,
+    ActiveRegion, BodyContacts, Bounds, CHUNK_SIZE, Cell, CellPos, Checkpoint, CheckpointError,
+    ChunkPos, ChunkSource, Edit, ElementError, ElementTable, Phase, Physiology, SettingsError,
+    SimSettings, SimStats, Simulation, Vitals,
 };
 use worldgen::{FIRST_PLANET_BOUNDS, Generator, MissingElements};
 
@@ -86,6 +86,11 @@ pub enum SimCommand {
     /// Applies an Edit. One to a Planet's floor is refused, as [`Simulation::apply`] refuses
     /// it.
     Edit(Edit),
+    /// In Survival, the Cells the player's body touches during its `life`th life (see
+    /// [`SurvivalReport::life`]). The body's turn after each Tick uses the latest ones, and waits
+    /// until some arrive: as the World opens, and after each death. Contacts sent for an earlier
+    /// life, before the game heard of a death, are ignored. Ignored in Sandbox.
+    Body { life: u32, contacts: BodyContacts },
     /// Moves the focus, which the Active Region follows.
     Focus(CellPos),
     /// Moves render distance to `radius` around the Chunk at `center`. Chunks within it are
@@ -138,6 +143,19 @@ pub struct SimReport {
     /// How long the latest Tick took to compute.
     pub tick_duration: Duration,
     pub stats: SimStats,
+    /// In Survival, the player's body as of the latest Tick.
+    pub survival: Option<SurvivalReport>,
+}
+
+/// The Survival player's body, as of a Tick.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SurvivalReport {
+    pub vitals: Vitals,
+    /// How many times the player has died since the World opened. Each time it rises, the game
+    /// returns the player to `spawn`, once.
+    pub life: u32,
+    /// Where the player returns after dying.
+    pub spawn: CellPos,
 }
 
 /// The simulation's answer to a [`SimCommand::ReplaceElements`] or
@@ -187,11 +205,24 @@ impl Generation {
     }
 }
 
-/// Survival progress owned by the worker between captures.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Survival progress owned by the simulation thread, captured between Ticks with the Cells.
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SurvivalState {
-    /// The original ground spawn, independent of the current player and Focus.
+    /// The original ground spawn, independent of the current player and Focus. The player
+    /// returns here after dying.
     pub spawn: CellPos,
+    /// The player's body: health, temperature, breath timing and any breath held.
+    pub vitals: Vitals,
+}
+
+impl SurvivalState {
+    /// A new Survival World's player, starting at `spawn` with a body as it starts.
+    pub fn new(spawn: CellPos) -> Self {
+        Self {
+            spawn,
+            vitals: Vitals::new(&Physiology::default()),
+        }
+    }
 }
 
 /// The simulation captured between two Ticks, as [`SimBridge::capture`] answers: its
@@ -869,6 +900,11 @@ struct ChunkUpdate {
 /// The simulation thread: the simulation, its clock, and what the game has been sent.
 struct SimThread {
     survival: Option<SurvivalState>,
+    /// The Cells the Survival player's body touches in its current life, once the game says.
+    body: Option<BodyContacts>,
+    /// How many times the player has died since the World opened.
+    life: u32,
+    physiology: Physiology,
     sim: Simulation,
     /// What the world generator was built from, for captures.
     generation: Option<Generation>,
@@ -913,6 +949,9 @@ impl SimThread {
             sim,
             generation,
             survival,
+            body: None,
+            life: 0,
+            physiology: Physiology::default(),
             commands,
             updates,
             paused: false,
@@ -987,6 +1026,11 @@ impl SimThread {
             SimCommand::Edit(edit) => {
                 if !self.sim.apply(edit) {
                     debug!("refused {edit:?}: no Edit changes a Planet's floor");
+                }
+            }
+            SimCommand::Body { life, contacts } => {
+                if self.survival.is_some() && life == self.life {
+                    self.body = Some(contacts);
                 }
             }
             SimCommand::Focus(pos) => self.focus_on(pos),
@@ -1067,19 +1111,49 @@ impl SimThread {
     fn tick(&mut self) {
         let started = Instant::now();
         self.sim.tick();
+        self.advance_body();
         let tick_duration = started.elapsed();
         self.send_changed_chunks(None);
         self.report(tick_duration);
+    }
+
+    /// The Survival player's turn after a Tick, once the game has said what their body touches.
+    /// A death restores the body at once and starts the next life, which waits for the game to
+    /// return the player to the spawn and send their new contacts.
+    fn advance_body(&mut self) {
+        let (Some(state), Some(contacts)) = (&mut self.survival, &self.body) else {
+            return;
+        };
+        if self
+            .sim
+            .advance_body(&mut state.vitals, contacts, &self.physiology)
+            .died
+        {
+            state.vitals.respawn(&self.physiology);
+            self.life += 1;
+            self.body = None;
+            let spawn = state.spawn;
+            info!(
+                "the player died, and returns to ({}, {}, {})",
+                spawn.x, spawn.y, spawn.z
+            );
+        }
     }
 
     /// Sends the game how the simulation is doing, after a Tick that took `tick_duration`.
     fn report(&mut self, tick_duration: Duration) {
         let stats = self.sim.stats();
         self.tick_count = stats.tick_count;
+        let survival = self.survival.map(|state| SurvivalReport {
+            vitals: state.vitals,
+            life: self.life,
+            spawn: state.spawn,
+        });
         self.send(SimUpdate::Report(SimReport {
             tick: stats.tick_count,
             tick_duration,
             stats,
+            survival,
         }));
     }
 

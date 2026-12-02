@@ -706,14 +706,14 @@ fn unsupported_format_and_rule_revisions_are_refused_without_a_write() {
             old,
             Incompatibility::Format {
                 saved: 1,
-                supported: 4,
+                supported: 5,
             },
         ),
         (
             future_format,
             Incompatibility::Format {
                 saved: 99,
-                supported: 4,
+                supported: 5,
             },
         ),
         (
@@ -1207,9 +1207,9 @@ fn a_save_cannot_change_the_worlds_game_mode() {
     let store = dev_store(dir.path());
     let mut save = fresh_save(SEED);
     let id = store.create("Sandbox", &save, at(1)).unwrap().id;
-    save.capture.survival = Some(blocks_not_included::sim_bridge::SurvivalState {
-        spawn: CellPos::new(0, 3, 0),
-    });
+    save.capture.survival = Some(blocks_not_included::sim_bridge::SurvivalState::new(
+        CellPos::new(0, 3, 0),
+    ));
     assert!(matches!(
         store.save(store.ticket(&id), &save, at(2)),
         Err(StoreError::ModeMismatch)
@@ -1228,4 +1228,54 @@ fn daylight_resumes_at_dusk() {
     let loaded = store.load(&world.id).unwrap().save;
     assert_eq!(loaded.daylight.local_tick(tick), 4500);
     assert_same(&loaded, &save);
+}
+
+#[test]
+fn a_revision_four_survival_world_loads_with_a_fresh_body_and_survives_a_rename() {
+    use blocks_not_included::sim_bridge::SurvivalState;
+    let dir = TempDir::new("survival-v4");
+    let store = dev_store(dir.path());
+    let id = WorldId::parse("0000000000000004").unwrap();
+    fs::write(
+        store.path_of(&id),
+        include_bytes!("fixtures/wrapped-survival-v4.bin"),
+    )
+    .unwrap();
+    let mut expected = fresh_save(SEED);
+    expected.capture.checkpoint.tick_count = 23;
+    expected.capture.survival = Some(SurvivalState::new(CellPos::new(4, 7, 2)));
+    expected.player.body.feet = Vec3::new(6.5, 7.0, 3.5);
+
+    let loaded = store.load(&id).unwrap();
+    assert_eq!(loaded.summary.mode, GameMode::Survival);
+    assert_same(&loaded.save, &expected);
+    // Renaming rewrites the header, but not the body it describes.
+    store.rename(&id, "Renamed").unwrap();
+    assert_same(&store.load(&id).unwrap().save, &expected);
+}
+
+#[test]
+fn a_survival_save_keeps_vitals_breath_timing_and_a_held_breath() {
+    use blocks_not_included::sim_bridge::SurvivalState;
+    let dir = TempDir::new("vitals");
+    let store = dev_store(dir.path());
+    let mut save = changed_save(SEED);
+    let mut state = SurvivalState::new(CellPos::new(-3, 9, 40));
+    state.vitals = sim::Vitals {
+        health: 37,
+        temperature_k: f32::from_bits(307.5_f32.to_bits() + 1),
+        ticks_until_breath: 0,
+        ticks_without_breath: 61,
+        pending_exhale_grams: 2,
+    };
+    save.capture.survival = Some(state);
+    let id = store.create("Breathless", &save, at(1)).unwrap().id;
+    let loaded = store.load(&id).unwrap();
+    assert_eq!(loaded.summary.mode, GameMode::Survival);
+    assert_same(&loaded.save, &save);
+    // And again, through an ordinary save of the same World.
+    state.vitals.health = 36;
+    save.capture.survival = Some(state);
+    store.save(store.ticket(&id), &save, at(2)).unwrap();
+    assert_same(&store.load(&id).unwrap().save, &save);
 }

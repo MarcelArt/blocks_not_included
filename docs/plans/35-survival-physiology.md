@@ -21,4 +21,4 @@ Survive in breathable terrain and see why health changes in a sealed room or a c
 
 ## Done when
 
-- [ ] Oxygen deprivation and unsafe body temperature can each cause health loss and a recoverable death.
+- [x] Oxygen deprivation and unsafe body temperature can each cause health loss and a recoverable death.

@@ -26,6 +26,7 @@ use blocks_not_included::input_policy::{InputPolicy, InputPolicyPlugin};
 use blocks_not_included::player::movement::{
     Body, FLY_SPEED, MoveMode, RUN_SPEED, SNEAK_SPEED, WALK_SPEED,
 };
+use blocks_not_included::player::survival::{Life, body_contacts};
 use blocks_not_included::player::{AwaitingSpawn, Player, PlayerPlugin};
 use blocks_not_included::render::{ChunkLayer, ChunkMesh, ChunkMeshPlugin};
 use blocks_not_included::saves::{PlayerState, WorldSave};
@@ -34,7 +35,7 @@ use blocks_not_included::session::{
 };
 use blocks_not_included::sim_bridge::{
     Elements, Generation, RENDER_DISTANCE, ReplaceOutcome, SimBridge, SimBridgePlugin, SimCapture,
-    SimCommand, SimFocus, SimReport, SimStart, TickRate,
+    SimCommand, SimFocus, SimReport, SimStart, SurvivalReport, SurvivalState, TickRate,
 };
 use blocks_not_included::sim_files::{SettingsFile, SimFilesPlugin};
 use blocks_not_included::tools::{Aim, GodToolsPlugin, cell_of};
@@ -1395,4 +1396,191 @@ fn flight_past_the_old_takeoff_height_and_back_down_across_the_corner_stays_in_t
         solid_drawn_at(&mut app, block_chunk),
         Some(Vec3::new(0.0, 32.0, 32.0))
     );
+}
+
+// --- Survival (`docs/plans/35-survival-physiology.md`) ---
+
+/// TestRock, Oxygen and Carbon Dioxide. None of them conducts heat, so the player's body only
+/// breathes.
+fn breathable_elements() -> (ElementTable, ElementId, ElementId, ElementId) {
+    let mut elements = ElementTable::new();
+    let rock = elements.add(Element::new("TestRock").density(1_000.0).specific_heat(1.0));
+    let gas = |name: &str, density: f32| {
+        Element::new(name)
+            .phase(Phase::Gas)
+            .density(density)
+            .specific_heat(1.0)
+    };
+    let oxygen = elements.add(gas("Oxygen", 1.43));
+    let co2 = elements.add(gas("Carbon Dioxide", 1.98));
+    (elements, rock, oxygen, co2)
+}
+
+/// A World of TestRock under Oxygen, opened from `capture` with `player` as saved.
+fn breathable_start(capture: SimCapture, player: PlayerState) -> WorldStart {
+    let (_, rock, oxygen, _) = breathable_elements();
+    let sim = SimStart::restored(capture, Box::new(GroundSource::new(rock, oxygen)))
+        .expect("the capture restores");
+    WorldStart {
+        daylight: Default::default(),
+        sim,
+        player: Some(player),
+    }
+}
+
+/// A saved World of TestRock under Oxygen, before its first Tick: Survival with `survival`'s
+/// spawn and body, or Sandbox without.
+fn breathable_world(player: PlayerState, survival: Option<SurvivalState>) -> WorldStart {
+    let (elements, rock, oxygen, _) = breathable_elements();
+    let mut sim =
+        Simulation::with_source(elements.clone(), Box::new(GroundSource::new(rock, oxygen)));
+    sim.focus_on(cell_of_feet(player.body.feet));
+    let capture = SimCapture {
+        survival,
+        checkpoint: sim.checkpoint(),
+        elements,
+        settings: SimSettings::default(),
+        generation: None,
+    };
+    breathable_start(capture, player)
+}
+
+/// Standing on the ground, which tops out at y = 4, far from the spawn.
+fn standing_player() -> PlayerState {
+    PlayerState {
+        body: Body {
+            grounded: true,
+            ..Body::standing_at(Vec3::new(8.5, 5.0, 8.5))
+        },
+        yaw: 0.0,
+        pitch: 0.0,
+    }
+}
+
+fn life(app: &mut App) -> u32 {
+    app.world_mut()
+        .query::<&Life>()
+        .single(app.world())
+        .expect("the player's life")
+        .number
+}
+
+fn survival_report(app: &App) -> Option<SurvivalReport> {
+    app.world().resource::<SimReport>().survival
+}
+
+/// Saves the open World as the game does: the simulation's capture, and the player as they are.
+fn save_open_world(app: &mut App) -> (SimCapture, PlayerState) {
+    let (body, rotation, _) = player(app).expect("the player");
+    (capture(app), PlayerState::new(body, rotation))
+}
+
+#[test]
+fn a_survival_player_dying_with_forward_held_returns_to_the_spawn_once_and_reloads_twice() {
+    let mut app = session_app();
+    let spawn = CellPos::new(-40, 5, 3);
+    let spawn_feet = Vec3::new(-39.5, 5.0, 3.5);
+    // One health left and a breath long overdue, so the body dies on its first Tick. A breath
+    // held from before goes out then, exactly once.
+    let mut state = SurvivalState::new(spawn);
+    state.vitals.health = 1;
+    state.vitals.ticks_without_breath = 50;
+    state.vitals.ticks_until_breath = 5;
+    state.vitals.pending_exhale_grams = 2;
+    open(&mut app, breathable_world(standing_player(), Some(state)));
+    key(&mut app, KeyCode::KeyW, ButtonState::Pressed);
+
+    update_until(&mut app, "the player dies", |app| life(app) == 1);
+    // Back at the spawn on the frame the death is heard of, W held or not: at most one frame of
+    // walking from it.
+    let (body, _, _) = player(&mut app).expect("the player");
+    assert!(body.feet.distance(spawn_feet) < 0.5, "{body:?}");
+    let reported = survival_report(&app).expect("Survival");
+    assert_eq!(reported.life, 1);
+    assert_eq!(reported.vitals.health, 100);
+    assert_eq!(
+        reported.vitals.pending_exhale_grams, 0,
+        "the held breath went out"
+    );
+
+    // W still held, the player walks on in their second life, breathing the Oxygen.
+    update_until(&mut app, "the player walks away from the spawn", |app| {
+        player(app).expect("the player").0.feet.distance(spawn_feet) > 2.0
+    });
+    let walked_at = tick(&app);
+    update_until(&mut app, "two breaths' time", |app| {
+        tick(app) >= walked_at + 20
+    });
+    assert_eq!(life(&mut app), 1, "returned to the spawn more than once");
+    let reported = survival_report(&app).expect("Survival");
+    assert_eq!((reported.life, reported.vitals.health), (1, 100));
+    assert!(reported.vitals.ticks_without_breath <= 10, "{reported:?}");
+    key(&mut app, KeyCode::KeyW, ButtonState::Released);
+
+    // Save and load, twice. Each time the spawn and the body come back as saved, the player
+    // carries on where they were, and nobody returns to the spawn.
+    for reload in 1..=2 {
+        let (saved, saved_player) = save_open_world(&mut app);
+        let saved_state = saved.survival.expect("Survival");
+        assert_eq!(saved_state.spawn, spawn);
+        close(&mut app);
+        open(&mut app, breathable_start(saved.clone(), saved_player));
+        // Ticks would change the body, so hold the clock while comparing it.
+        send(&app, SimCommand::Pause);
+        update_until(&mut app, "the loaded body is reported", |app| {
+            survival_report(app).is_some()
+        });
+        let expected = SurvivalReport {
+            vitals: saved_state.vitals,
+            life: 0,
+            spawn,
+        };
+        assert_eq!(survival_report(&app), Some(expected), "reload {reload}");
+        assert_eq!(capture(&app).survival, Some(saved_state), "reload {reload}");
+        update_until(&mut app, "the player is released", player_released);
+        send(&app, SimCommand::Resume);
+        let resumed_at = tick(&app);
+        update_until(&mut app, "a breath's time", |app| {
+            tick(app) >= resumed_at + 12
+        });
+        let (body, _, _) = player(&mut app).expect("the player");
+        assert!(
+            body.feet.distance(saved_player.body.feet) < 0.1,
+            "reload {reload}: {body:?}"
+        );
+        assert_eq!(life(&mut app), 0, "reload {reload}");
+        let reported = survival_report(&app).expect("Survival");
+        assert_eq!((reported.life, reported.vitals.health), (0, 100));
+    }
+}
+
+#[test]
+fn a_sandbox_player_neither_breathes_nor_comes_to_harm() {
+    let mut app = session_app();
+    open(&mut app, breathable_world(standing_player(), None));
+    key(&mut app, KeyCode::KeyW, ButtonState::Pressed);
+    update_until(&mut app, "the player is released", player_released);
+    // Even body contacts sent straight to the simulation are ignored in Sandbox.
+    let (body, _, _) = player(&mut app).expect("the player");
+    send(
+        &app,
+        SimCommand::Body {
+            life: 0,
+            contacts: body_contacts(&body),
+        },
+    );
+    let started = tick(&app);
+    update_until(&mut app, "two breaths' time", |app| {
+        tick(app) >= started + 20
+    });
+    key(&mut app, KeyCode::KeyW, ButtonState::Released);
+
+    assert_eq!(survival_report(&app), None);
+    assert_eq!(life(&mut app), 0);
+    let (_, _, _, co2) = breathable_elements();
+    let exhaled = capture(&app).checkpoint.chunks.values().any(|chunk| {
+        matches!(&chunk.contents, sim::ChunkContents::Cells(cells)
+            if cells.iter().any(|cell| cell.element == co2))
+    });
+    assert!(!exhaled, "a Sandbox player breathed");
 }

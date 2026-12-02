@@ -122,7 +122,7 @@ impl WorldStart {
         });
         sim.set_focus(feet);
         if mode == GameMode::Survival {
-            sim.survival = Some(crate::sim_bridge::SurvivalState { spawn: feet });
+            sim.survival = Some(crate::sim_bridge::SurvivalState::new(feet));
         }
         let player = PlayerState::new(Body::standing_at(feet_in(feet)), spawn_facing());
         let (sim, capture) = sim.capture_before_start();

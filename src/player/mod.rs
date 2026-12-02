@@ -17,11 +17,15 @@
 //! moving as they were. A new World from the main menu is saved before it opens, with its player
 //! already standing on that ground, so it opens as saved. Either way, the player is held in place
 //! until the Chunks around them have loaded.
+//!
+//! In Survival, the player breathes and exchanges heat with the Cells around them, and returns to
+//! the spawn after dying ([`survival`]).
 
 pub mod collision;
 pub mod flight;
 pub mod movement;
 pub mod raycast;
+pub mod survival;
 pub mod view;
 
 use std::f32::consts::FRAC_PI_2;
@@ -35,10 +39,11 @@ use crate::input_policy::{InputPolicy, gameplay_input};
 use crate::saves::GameMode;
 use crate::session::{Play, PlayerStart, Session, SessionSystems};
 use crate::settings::{Action, ActionInput, Bindings, Settings};
-use crate::sim_bridge::{Elements, RENDER_DISTANCE, SimFocus};
+use crate::sim_bridge::{Elements, RENDER_DISTANCE, SendFocus, SimFocus};
 use crate::world::{WorldView, capacity_grams, liquid_fill};
 use flight::{FlightToggle, JumpFrame};
 use movement::{Body, Gait, Matter, MoveInput, MoveMode, gait, move_body, swimming};
+use survival::{Life, return_after_death, send_body_contacts};
 use view::{FIELD_OF_VIEW, RunView};
 
 /// How far the view turns per pixel the mouse moves at a mouse sensitivity of 1, in radians: about
@@ -59,26 +64,34 @@ pub struct PlayerPlugin;
 
 impl Plugin for PlayerPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<Settings>().add_systems(
-            OnEnter(Session::Open),
-            spawn_player.in_set(SessionSystems::Build),
-        )
-        .add_systems(
-            Update,
-            (
-                place_on_ground,
-                release_saved_player,
-                look_around.run_if(gameplay_input),
-                move_player,
-                focus_on_player,
+        app.init_resource::<Settings>()
+            .add_systems(
+                OnEnter(Session::Open),
+                spawn_player.in_set(SessionSystems::Build),
             )
-                .chain()
-                .in_set(PlayerSystems)
-                .run_if(in_state(Play::Running)),
-        )
-        // Pausing, leaving the World or closing it forgets a first press of Jump, and stops
-        // running.
-        .add_systems(OnExit(Play::Running), (forget_jump_presses, stop_running));
+            .add_systems(
+                Update,
+                (
+                    return_after_death,
+                    place_on_ground,
+                    release_saved_player,
+                    look_around.run_if(gameplay_input),
+                    move_player,
+                    focus_on_player,
+                )
+                    .chain()
+                    .in_set(PlayerSystems)
+                    .run_if(in_state(Play::Running)),
+            )
+            .add_systems(
+                PostUpdate,
+                send_body_contacts
+                    .after(SendFocus)
+                    .run_if(in_state(Play::Running)),
+            )
+            // Pausing, leaving the World or closing it forgets a first press of Jump, and stops
+            // running.
+            .add_systems(OnExit(Play::Running), (forget_jump_presses, stop_running));
     }
 }
 
@@ -98,8 +111,8 @@ pub enum AwaitingSpawn {
     /// A new World's player: once the focus's column has loaded, they stand on its highest solid
     /// Cell.
     OnGround,
-    /// A saved World's player: once the Chunks around them have loaded, they carry on exactly as
-    /// saved.
+    /// A saved World's player, or a Survival player returned to the spawn after dying: once the
+    /// Chunks around them have loaded, they carry on exactly as they are.
     AsSaved,
 }
 
@@ -135,6 +148,7 @@ fn spawn_player(
         FlightToggle::default(),
         TapRun::default(),
         RunView::default(),
+        Life::default(),
         Camera3d::default(),
         Projection::from(PerspectiveProjection {
             fov: FIELD_OF_VIEW.to_radians(),

@@ -501,6 +501,21 @@ impl Simulation {
         )
     }
 
+    /// Runs the player's body for one Tick against the Cells as they stand: it exchanges heat with
+    /// the Cells `contacts` name, breathes at the head when a breath is due, and loses health to
+    /// whatever harms it (`physiology.rs`). Call it once after each [`tick`](Self::tick).
+    ///
+    /// Only Cells of the Active Region, off a Planet's floor, are touched. The Mass of every Cell
+    /// plus [`Vitals::pending_exhale_grams`] stays the same.
+    pub fn advance_body(
+        &mut self,
+        vitals: &mut crate::Vitals,
+        contacts: &crate::BodyContacts,
+        rules: &crate::Physiology,
+    ) -> crate::BodyTick {
+        crate::physiology::advance(self, vitals, contacts, rules)
+    }
+
     /// The Cell at `pos`. A Cell in a Chunk that isn't loaded reads as Vacuum.
     pub fn get(&self, pos: CellPos) -> Cell {
         let (chunk, index) = self.locate(pos);

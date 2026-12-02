@@ -69,7 +69,7 @@ These independent follow-ups use the existing [Element and Phase terminology](..
 | [32 Choose a Game Mode at World creation](32-world-modes.md) | done |
 | [33 Light the Planet through day and night](33-daylight.md) | done |
 | [34 Move matter displaced by player actions](34-player-displacement.md) | done |
-| [35 Breathe, exchange heat and respawn](35-survival-physiology.md) | planned |
+| [35 Breathe, exchange heat and respawn](35-survival-physiology.md) | done · in-game check pending |
 | [36 Dig, carry and place solid matter](36-survival-inventory.md) | planned |
 | [37 Connect the hotbar, palette and tool controls](37-mode-controls.md) | planned |
 | [38 Control play through the Debug Console](38-debug-console.md) | planned |
