@@ -12,6 +12,8 @@ mod element;
 mod gas;
 mod grid;
 mod heat;
+mod inventory;
+pub use inventory::{DigHold, Inventory};
 mod liquid;
 mod phase_transition;
 mod physiology;

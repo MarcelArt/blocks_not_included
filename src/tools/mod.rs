@@ -22,7 +22,9 @@
 
 mod brush;
 mod palette;
+mod survival;
 mod target;
+use crate::saves::GameMode;
 
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
@@ -53,6 +55,14 @@ pub struct GodToolsPlugin;
 
 impl Plugin for GodToolsPlugin {
     fn build(&self, app: &mut App) {
+        app.init_resource::<survival::DigInput>()
+            .add_systems(OnExit(Play::Running), survival::reset_input)
+            .add_systems(
+                Last,
+                survival::input
+                    .run_if(in_state(Play::Running))
+                    .run_if(resource_exists_and_equals(GameMode::Survival)),
+            );
         app.init_resource::<Aim>()
             .init_resource::<WatchedCell>()
             .init_resource::<Settings>()
@@ -67,9 +77,10 @@ impl Plugin for GodToolsPlugin {
                 Update,
                 (
                     choose_tool
+                        .run_if(resource_exists_and_equals(GameMode::Sandbox))
                         .run_if(gameplay_input)
                         .run_if(not(egui_wants_any_keyboard_input)),
-                    use_tool,
+                    use_tool.run_if(resource_exists_and_equals(GameMode::Sandbox)),
                 )
                     .chain()
                     .before(PlayerSystems)
@@ -84,7 +95,12 @@ impl Plugin for GodToolsPlugin {
             )
             .add_systems(
                 EguiPrimaryContextPass,
-                palette::draw_palette.run_if(in_state(Session::Open)),
+                (
+                    palette::draw_palette.run_if(resource_exists_and_equals(GameMode::Sandbox)),
+                    survival::inventory_window
+                        .run_if(resource_exists_and_equals(GameMode::Survival)),
+                )
+                    .run_if(in_state(Session::Open)),
             );
     }
 }
@@ -229,10 +245,17 @@ fn choose_tool(actions: ActionInput, mut palette: ResMut<Palette>) {
 fn aim(
     eyes: Single<&Transform, (With<Player>, Without<AwaitingSpawn>)>,
     cells: Cells,
+    mode: Res<GameMode>,
     mut aim: ResMut<Aim>,
 ) {
     let hit = raycast(eyes.translation, *eyes.forward(), REACH, |cell| {
-        cells.phase_at(cell).is_some_and(stops_sight)
+        cells.phase_at(cell).is_some_and(|phase| {
+            if *mode == GameMode::Survival {
+                phase == Phase::Solid
+            } else {
+                stops_sight(phase)
+            }
+        })
     });
     aim.set_if_neq(Aim(hit));
 }

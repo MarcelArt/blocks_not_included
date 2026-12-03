@@ -24,6 +24,8 @@
 //!    (u32), body temperature (f32), Ticks until the next breath, Ticks without a breath and the
 //!    grams of a held breath (u32 each). Revisions 3 and 4 end after the spawn, and load with a
 //!    body as it starts.
+//! 5. from revision 6, Survival adds 36 inventory Cells (Vacuum for an empty slot), nine
+//!    slot indices and the selected hotbar index (u8), then the selected Mass in grams (u32).
 //!
 //! Text is a u32 byte length followed by UTF-8. Every float is stored by its bits, so it comes
 //! back exactly, NaN payloads and −0 included.
@@ -49,7 +51,7 @@ const MAGIC: [u8; 8] = *b"BNIWORLD";
 /// The revision of this layout. Bump it with any change to the layout, including the header's
 /// fields and the body's encoding. Revisions 2 and 3 use the default morning offset, and
 /// Survival saves before revision 5 a fresh body.
-pub(super) const FORMAT: u32 = 5;
+pub(super) const FORMAT: u32 = 6;
 
 /// The first revision whose Survival saves hold the player's vitals.
 const VITALS_FORMAT: u32 = 5;
@@ -204,6 +206,11 @@ pub(super) fn encode_body(save: &WorldSave, generation: &Generation) -> Vec<u8> 
         raw.i32(state.spawn.y);
         raw.i32(state.spawn.z);
         raw.vitals(&state.vitals);
+        let inventory = state.inventory;
+        raw.cells(&inventory.slots.map(|slot| slot.unwrap_or(Cell::VACUUM)));
+        raw.0.extend_from_slice(&inventory.hotbar);
+        raw.u8(inventory.selected);
+        raw.u32(inventory.grams);
     }
 
     let mut encoder = ZlibEncoder::new(Vec::new(), Compression::fast());
@@ -270,6 +277,35 @@ pub(super) fn decode_body(
             let mut state = crate::sim_bridge::SurvivalState::new(spawn);
             if header.format >= VITALS_FORMAT {
                 state.vitals = reader.vitals()?;
+            }
+            if header.format >= 6 {
+                let inventory = &mut state.inventory;
+                let cells = reader.cells(&rules.elements)?;
+                if cells.len() != inventory.slots.len() {
+                    return Err(corrupt("invalid Inventory length"));
+                }
+                for (slot, cell) in inventory.slots.iter_mut().zip(cells) {
+                    if cell == Cell::VACUUM {
+                        continue;
+                    }
+                    if cell.mass_grams == 0
+                        || !cell.temperature_k.is_finite()
+                        || cell.temperature_k < 0.0
+                        || cell.element == sim::ElementId::VACUUM
+                    {
+                        return Err(corrupt("invalid Inventory Cell"));
+                    }
+                    *slot = Some(cell);
+                }
+                inventory.hotbar.copy_from_slice(reader.take(9)?);
+                inventory.selected = reader.u8()?;
+                inventory.grams = reader.u32()?;
+                if inventory.hotbar.iter().any(|&slot| slot >= 36)
+                    || inventory.selected >= 9
+                    || inventory.grams == 0
+                {
+                    return Err(corrupt("invalid Inventory selection"));
+                }
             }
             Some(state)
         }

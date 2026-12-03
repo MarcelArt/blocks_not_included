@@ -767,3 +767,105 @@ fn a_restored_simulation_reports_its_tick_count_from_the_start() {
     // Before the simulation's own first report.
     assert_eq!(tick(&resumed), 3);
 }
+
+#[test]
+fn survival_completion_and_queued_placements_are_atomic_in_captures() {
+    use blocks_not_included::player::raycast::Hit;
+    use blocks_not_included::sim_bridge::{SurvivalAim, SurvivalState};
+    let mut elements = ElementTable::new();
+    let ice = elements.add(Element::new("Ice").density(900.0).specific_heat(1.0));
+    let mut sim = sim::Simulation::new(elements.clone());
+    let stack = Cell {
+        element: ice,
+        mass_grams: 1000,
+        temperature_k: 260.0,
+    };
+    for x in [2, 4] {
+        sim.set(CellPos::new(x, 0, 0), stack);
+    }
+    let head = CellPos::new(0, 0, 0);
+    let saved = SimCapture {
+        survival: Some(SurvivalState::new(head)),
+        checkpoint: sim.checkpoint(),
+        elements,
+        settings: Default::default(),
+        generation: None,
+    };
+    let mut app = app_starting(SimStart::restored(saved, Box::new(VacuumSource)).unwrap());
+    send(
+        &app,
+        SimCommand::Body {
+            life: 0,
+            contacts: sim::BodyContacts {
+                head,
+                immersed: vec![sim::BodyContact::new(head, 1.0)],
+                support: vec![],
+            },
+        },
+    );
+    let aim = |x| SurvivalAim {
+        origin: Vec3::splat(0.5),
+        direction: Vec3::X,
+        hit: Hit {
+            cell: IVec3::new(x, 0, 0),
+            normal: IVec3::NEG_X,
+        },
+    };
+    send(
+        &app,
+        SimCommand::DigHeld {
+            life: 0,
+            aim: Some(aim(2)),
+        },
+    );
+    update_until(&mut app, "the ice is carried", |app| {
+        app.world()
+            .resource::<SimReport>()
+            .survival
+            .is_some_and(|state| state.inventory.slots[0].is_some())
+    });
+    let dug = capture(&app);
+    assert_eq!(
+        captured_cell(&dug, CellPos::new(2, 0, 0)),
+        Some(Cell::VACUUM)
+    );
+    assert_eq!(dug.survival.unwrap().inventory.slots[0], Some(stack));
+    send(
+        &app,
+        SimCommand::SelectCarried {
+            life: 0,
+            selected: 0,
+            slot: 0,
+            grams: 300,
+        },
+    );
+    for (life, x) in [(1, 4), (0, 4), (0, 3)] {
+        send(
+            &app,
+            SimCommand::PlaceCarried {
+                life,
+                sequence: 1,
+                aim: aim(x),
+            },
+        );
+    }
+    let saved = capture(&app);
+    assert_eq!(
+        captured_cell(&saved, CellPos::new(3, 0, 0)),
+        Some(Cell {
+            mass_grams: 300,
+            ..stack
+        })
+    );
+    assert_eq!(
+        saved.survival.unwrap().inventory.slots[0],
+        Some(Cell {
+            mass_grams: 700,
+            ..stack
+        })
+    );
+    assert_eq!(
+        captured_cell(&saved, CellPos::new(2, 0, 0)),
+        Some(Cell::VACUUM)
+    );
+}

@@ -21,4 +21,4 @@ Dig a solid Cell, put a chosen Mass back into the World and resume with the rema
 
 ## Done when
 
-- [ ] All-or-nothing digging and placement work with the 36-slot inventory, including across a Seam.
+- [x] All-or-nothing digging and placement work with the 36-slot inventory, including across a Seam.

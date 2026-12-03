@@ -706,14 +706,14 @@ fn unsupported_format_and_rule_revisions_are_refused_without_a_write() {
             old,
             Incompatibility::Format {
                 saved: 1,
-                supported: 5,
+                supported: 6,
             },
         ),
         (
             future_format,
             Incompatibility::Format {
                 saved: 99,
-                supported: 5,
+                supported: 6,
             },
         ),
         (
@@ -1268,6 +1268,14 @@ fn a_survival_save_keeps_vitals_breath_timing_and_a_held_breath() {
         ticks_without_breath: 61,
         pending_exhale_grams: 2,
     };
+    state.inventory.slots[35] = Some(Cell {
+        element: save.capture.elements.id_of("Granite").unwrap(),
+        mass_grams: 7000,
+        temperature_k: 301.15,
+    });
+    state.inventory.selected = 8;
+    state.inventory.hotbar[8] = 35;
+    state.inventory.grams = 3000;
     save.capture.survival = Some(state);
     let id = store.create("Breathless", &save, at(1)).unwrap().id;
     let loaded = store.load(&id).unwrap();

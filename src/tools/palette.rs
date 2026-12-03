@@ -156,7 +156,7 @@ pub fn cell_of(id: ElementId, temperature_k: f32, elements: &ElementTable) -> Ce
 /// The Mass of a Cell full of `element`: its Density × 1 m³, and at least 1 g.
 pub fn full_mass_grams(element: &Element) -> u32 {
     // kg/m³ × 1 m³ × 1000 g/kg, rounded as the simulation rounds a liquid's Capacity.
-    ((f64::from(element.density) * 1_000.0).round() as u32).max(1)
+    element.full_cell_grams()
 }
 
 /// The most Mass the palette puts down in one Cell of `element`. A liquid holds at most its

@@ -140,6 +140,21 @@ pub struct Element {
 }
 
 impl Element {
+    pub fn dig_ticks(&self) -> Option<u32> {
+        if self.phase != Phase::Solid || self.name == "Bedrock" {
+            return None;
+        }
+        Some(match self.name.as_str() {
+            "Ice" => 5,
+            "Dirt" => 10,
+            _ => 20,
+        })
+    }
+
+    pub fn full_cell_grams(&self) -> u32 {
+        ((f64::from(self.density) * 1000.0).round() as u32).max(1)
+    }
+
     /// A new grey, untinted solid with no Density, heat capacity, conductivity or Phase
     /// Transitions; set those with the builder methods.
     pub fn new(name: impl Into<String>) -> Self {

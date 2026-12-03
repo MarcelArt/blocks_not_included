@@ -1531,6 +1531,7 @@ fn a_survival_player_dying_with_forward_held_returns_to_the_spawn_once_and_reloa
             survival_report(app).is_some()
         });
         let expected = SurvivalReport {
+            inventory: saved_state.inventory,
             vitals: saved_state.vitals,
             life: 0,
             spawn,

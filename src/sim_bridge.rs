@@ -86,11 +86,29 @@ pub enum SimCommand {
     /// Applies an Edit. One to a Planet's floor is refused, as [`Simulation::apply`] refuses
     /// it.
     Edit(Edit),
+    DigHeld {
+        life: u32,
+        aim: Option<SurvivalAim>,
+    },
+    PlaceCarried {
+        life: u32,
+        sequence: u64,
+        aim: SurvivalAim,
+    },
+    SelectCarried {
+        life: u32,
+        selected: u8,
+        slot: u8,
+        grams: u32,
+    },
     /// In Survival, the Cells the player's body touches during its `life`th life (see
     /// [`SurvivalReport::life`]). The body's turn after each Tick uses the latest ones, and waits
     /// until some arrive: as the World opens, and after each death. Contacts sent for an earlier
     /// life, before the game heard of a death, are ignored. Ignored in Sandbox.
-    Body { life: u32, contacts: BodyContacts },
+    Body {
+        life: u32,
+        contacts: BodyContacts,
+    },
     /// Moves the focus, which the Active Region follows.
     Focus(CellPos),
     /// Moves render distance to `radius` around the Chunk at `center`. Chunks within it are
@@ -147,9 +165,18 @@ pub struct SimReport {
     pub survival: Option<SurvivalReport>,
 }
 
+/// The face visible at the time of input. The worker checks it against current terrain.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SurvivalAim {
+    pub origin: Vec3,
+    pub direction: Vec3,
+    pub hit: crate::player::raycast::Hit,
+}
+
 /// The Survival player's body, as of a Tick.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SurvivalReport {
+    pub inventory: sim::Inventory,
     pub vitals: Vitals,
     /// How many times the player has died since the World opened. Each time it rises, the game
     /// returns the player to `spawn`, once.
@@ -208,6 +235,7 @@ impl Generation {
 /// Survival progress owned by the simulation thread, captured between Ticks with the Cells.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SurvivalState {
+    pub inventory: sim::Inventory,
     /// The original ground spawn, independent of the current player and Focus. The player
     /// returns here after dying.
     pub spawn: CellPos,
@@ -220,6 +248,7 @@ impl SurvivalState {
     pub fn new(spawn: CellPos) -> Self {
         Self {
             spawn,
+            inventory: Default::default(),
             vitals: Vitals::new(&Physiology::default()),
         }
     }
@@ -738,7 +767,7 @@ fn receive_updates(
             Ok(SimUpdate::Chunk(ChunkUpdate { pos, cells })) => view.insert(pos, cells),
             Ok(SimUpdate::ChunkLeftView(pos)) => view.remove(pos),
             Ok(SimUpdate::ActiveRegion(region)) => view.set_active_region(region),
-            Ok(SimUpdate::Report(latest)) => *report = latest,
+            Ok(SimUpdate::Report(latest)) => *report = *latest,
             Ok(SimUpdate::ElementsReplaced(answer)) => {
                 let answer = match answer {
                     Ok(table) => {
@@ -878,7 +907,7 @@ enum SimUpdate {
     ChunkLeftView(ChunkPos),
     /// The Active Region has moved here.
     ActiveRegion(ActiveRegion),
-    Report(SimReport),
+    Report(Box<SimReport>),
     /// The answer to a [`SimCommand::ReplaceElements`]: the table now in use, or why it was
     /// rejected.
     ElementsReplaced(Result<ElementTable, ElementError>),
@@ -902,6 +931,9 @@ struct SimThread {
     survival: Option<SurvivalState>,
     /// The Cells the Survival player's body touches in its current life, once the game says.
     body: Option<BodyContacts>,
+    dig_hold: sim::DigHold,
+    digging: Option<SurvivalAim>,
+    last_place: u64,
     /// How many times the player has died since the World opened.
     life: u32,
     physiology: Physiology,
@@ -937,6 +969,10 @@ enum Wait {
     Indefinitely,
 }
 
+fn position(p: IVec3) -> CellPos {
+    CellPos::new(p.x, p.y, p.z)
+}
+
 impl SimThread {
     fn new(
         sim: Simulation,
@@ -950,6 +986,9 @@ impl SimThread {
             generation,
             survival,
             body: None,
+            dig_hold: Default::default(),
+            digging: None,
+            last_place: 0,
             life: 0,
             physiology: Physiology::default(),
             commands,
@@ -1024,10 +1063,57 @@ impl SimThread {
     fn handle(&mut self, command: SimCommand) -> ControlFlow<()> {
         match command {
             SimCommand::Edit(edit) => {
-                if !self.sim.apply(edit) {
+                if self.survival.is_none() && !self.sim.apply(edit) {
                     debug!("refused {edit:?}: no Edit changes a Planet's floor");
                 }
             }
+            SimCommand::DigHeld { life, aim } if life == self.life => {
+                self.digging = aim.filter(|aim| self.valid_aim(*aim));
+                self.dig_hold
+                    .target(&self.sim, self.digging.map(|aim| position(aim.hit.cell)));
+            }
+            SimCommand::PlaceCarried {
+                life,
+                sequence,
+                aim,
+            } if life == self.life && sequence > self.last_place => {
+                self.last_place = sequence;
+                if self.valid_aim(aim) && aim.hit.normal != IVec3::ZERO {
+                    let pos = self
+                        .sim
+                        .bounds()
+                        .canonical_cell(position(aim.hit.cell + aim.hit.normal));
+                    if self.body.as_ref().is_some_and(|body| {
+                        body.immersed
+                            .iter()
+                            .all(|c| self.sim.bounds().canonical_cell(c.pos) != pos)
+                    }) && let Some(state) = &mut self.survival
+                    {
+                        state.inventory.place(&mut self.sim, pos);
+                    }
+                }
+            }
+            SimCommand::SelectCarried {
+                life,
+                selected,
+                slot,
+                grams,
+            } if !self.frozen
+                && !self.paused
+                && life == self.life
+                && selected < 9
+                && slot < 36
+                && grams > 0 =>
+            {
+                if let Some(state) = &mut self.survival {
+                    state.inventory.hotbar[usize::from(selected)] = slot;
+                    state.inventory.selected = selected;
+                    state.inventory.grams = grams;
+                }
+            }
+            SimCommand::DigHeld { .. }
+            | SimCommand::PlaceCarried { .. }
+            | SimCommand::SelectCarried { .. } => {}
             SimCommand::Body { life, contacts } => {
                 if self.survival.is_some() && life == self.life {
                     self.body = Some(contacts);
@@ -1035,7 +1121,11 @@ impl SimThread {
             }
             SimCommand::Focus(pos) => self.focus_on(pos),
             SimCommand::LoadAround { center, radius } => self.show_around(center, radius),
-            SimCommand::Pause => self.paused = true,
+            SimCommand::Pause => {
+                self.dig_hold = Default::default();
+                self.digging = None;
+                self.paused = true;
+            }
             SimCommand::Resume if self.paused => {
                 self.paused = false;
                 self.next_tick = Instant::now() + TICK_INTERVAL;
@@ -1043,6 +1133,8 @@ impl SimThread {
             SimCommand::Step if self.paused && !self.frozen => self.tick(),
             SimCommand::Resume | SimCommand::Step => {}
             SimCommand::Freeze(request) => {
+                self.dig_hold = Default::default();
+                self.digging = None;
                 self.frozen = true;
                 // Everything the commands before changed reaches the game before the answer.
                 self.send_active_region();
@@ -1108,10 +1200,41 @@ impl SimThread {
         }
     }
 
+    fn valid_aim(&self, aim: SurvivalAim) -> bool {
+        use crate::player::raycast::{REACH, raycast};
+        let canonical = |p| self.sim.bounds().canonical_cell(p);
+        !self.paused
+            && !self.frozen
+            && aim.origin.is_finite()
+            && aim.direction.is_finite()
+            && self.body.as_ref().is_some_and(|body| {
+                canonical(body.head) == canonical(position(aim.origin.floor().as_ivec3()))
+            })
+            && raycast(aim.origin, aim.direction, REACH, |p| {
+                self.sim
+                    .elements()
+                    .get(self.sim.get(position(p)).element)
+                    .phase
+                    == sim::Phase::Solid
+            }) == Some(aim.hit)
+    }
+
+    fn advance_dig(&mut self) {
+        if self.digging.is_some_and(|aim| self.valid_aim(aim)) {
+            if let Some(state) = &mut self.survival {
+                self.dig_hold.advance(&mut self.sim, &mut state.inventory);
+            }
+        } else {
+            self.dig_hold = Default::default();
+            self.digging = None;
+        }
+    }
+
     fn tick(&mut self) {
         let started = Instant::now();
         self.sim.tick();
         self.advance_body();
+        self.advance_dig();
         let tick_duration = started.elapsed();
         self.send_changed_chunks(None);
         self.report(tick_duration);
@@ -1130,6 +1253,8 @@ impl SimThread {
             .died
         {
             state.vitals.respawn(&self.physiology);
+            self.dig_hold = Default::default();
+            self.digging = None;
             self.life += 1;
             self.body = None;
             let spawn = state.spawn;
@@ -1145,16 +1270,17 @@ impl SimThread {
         let stats = self.sim.stats();
         self.tick_count = stats.tick_count;
         let survival = self.survival.map(|state| SurvivalReport {
+            inventory: state.inventory,
             vitals: state.vitals,
             life: self.life,
             spawn: state.spawn,
         });
-        self.send(SimUpdate::Report(SimReport {
+        self.send(SimUpdate::Report(Box::new(SimReport {
             tick: stats.tick_count,
             tick_duration,
             stats,
             survival,
-        }));
+        })));
     }
 
     /// Moves render distance to `radius` around `center`: Chunks beyond it leave the game's view,
