@@ -21,6 +21,21 @@ impl Default for Inventory {
 }
 
 impl Inventory {
+    /// Reorder stacks without changing which material each shortcut selects.
+    pub fn swap_slots(&mut self, source: u8, destination: u8) {
+        if source >= 36 || destination >= 36 || self.slots[source as usize].is_none() {
+            return;
+        }
+        self.slots.swap(source as usize, destination as usize);
+        for binding in &mut self.hotbar {
+            if *binding == source {
+                *binding = destination;
+            } else if *binding == destination {
+                *binding = source;
+            }
+        }
+    }
+
     pub fn dig(&mut self, sim: &mut Simulation, pos: CellPos) -> bool {
         let pos = sim.bounds().canonical_cell(pos);
         if sim.bounds().floor_y() == Some(pos.y) || !sim.active_region().contains(locate(pos).0) {
@@ -94,6 +109,11 @@ pub struct DigHold {
 }
 
 impl DigHold {
+    pub fn progress(&self, sim: &Simulation) -> Option<(u32, u32)> {
+        let (_, element) = self.target?;
+        Some((self.elapsed, sim.elements().get(element).dig_ticks()?))
+    }
+
     pub fn target(&mut self, sim: &Simulation, pos: Option<CellPos>) {
         let next = pos.and_then(|p| {
             let pos = sim.bounds().canonical_cell(p);
@@ -107,13 +127,12 @@ impl DigHold {
         }
     }
 
-    pub fn advance(&mut self, sim: &mut Simulation, inventory: &mut Inventory) {
-        let Some((pos, id)) = self.target else {
-            return;
-        };
+    /// Returns the result of a completed dig, or None while waiting.
+    pub fn advance(&mut self, sim: &mut Simulation, inventory: &mut Inventory) -> Option<bool> {
+        let (pos, id) = self.target?;
         if sim.get(pos).element != id {
             *self = Self::default();
-            return;
+            return None;
         }
         self.elapsed += 1;
         if sim
@@ -122,8 +141,9 @@ impl DigHold {
             .dig_ticks()
             .is_none_or(|ticks| self.elapsed >= ticks)
         {
-            inventory.dig(sim, pos);
             *self = Self::default();
+            return Some(inventory.dig(sim, pos));
         }
+        None
     }
 }

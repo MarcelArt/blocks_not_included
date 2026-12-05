@@ -38,7 +38,17 @@ impl Plugin for ReadoutPlugin {
 
 /// Draws a small white cross, outlined in black so it shows against the sky, at the centre of the
 /// screen: where the player's line of sight points.
-fn draw_crosshair(mut contexts: EguiContexts) -> Result {
+fn draw_crosshair(
+    mut contexts: EguiContexts,
+    report: Res<SimReport>,
+    policy: Res<crate::input_policy::InputPolicy>,
+    elements: Res<Elements>,
+    feedback: Res<crate::tools::ActionFeedback>,
+    palette: Res<crate::tools::Palette>,
+) -> Result {
+    if !policy.gameplay {
+        return Ok(());
+    }
     let ctx = contexts.ctx_mut()?;
     let centre = ctx.viewport_rect().center();
     // Behind egui's windows, in front of the world.
@@ -53,6 +63,46 @@ fn draw_crosshair(mut contexts: EguiContexts) -> Result {
         painter.line_segment([centre - across, centre + across], stroke);
         painter.line_segment([centre - down, centre + down], stroke);
     }
+    let message = if let Some(note) = feedback.message {
+        Some(note.to_owned())
+    } else if let Some(state) = report.survival {
+        let inv = state.inventory;
+        let stack = inv.slots[inv.hotbar[inv.selected as usize] as usize];
+        if let Some(note) = state.action_note {
+            Some(note.to_owned())
+        } else if let Some((done, total)) = state.dig_progress {
+            Some(format!("Digging  {}%", 100 * done / total.max(1)))
+        } else {
+            stack.map(|s| {
+                format!(
+                    "{} · Place {}",
+                    elements.get(s.element).name,
+                    format_mass(inv.grams)
+                )
+            })
+        }
+    } else {
+        let cell = palette.slots[palette.selected];
+        Some(format!(
+            "{} · Place {}",
+            elements.get(cell.element).name,
+            format_mass(cell.mass_grams)
+        ))
+    };
+    if let Some(message) = message {
+        let galley = painter.layout_no_wrap(
+            message,
+            egui::FontId::proportional(13.),
+            egui::Color32::WHITE,
+        );
+        let pos = centre + egui::vec2(14., 14.);
+        painter.rect_filled(
+            egui::Rect::from_min_size(pos, galley.size()).expand(4.),
+            2,
+            egui::Color32::from_rgb(35, 53, 42),
+        );
+        painter.galley(pos, galley, egui::Color32::WHITE);
+    }
     Ok(())
 }
 
@@ -60,18 +110,33 @@ fn draw_crosshair(mut contexts: EguiContexts) -> Result {
 fn draw_readout(
     mut contexts: EguiContexts,
     settings: Res<Settings>,
+    policy: Res<crate::input_policy::InputPolicy>,
     diagnostics: Res<DiagnosticsStore>,
     aim: Res<Aim>,
     (view, elements, report): (Res<WorldView>, Res<Elements>, Res<SimReport>),
     eyes: Query<&Transform, (With<Player>, Without<AwaitingSpawn>)>,
 ) -> Result {
+    let ctx = contexts.ctx_mut()?;
+    if policy.panel.is_some() {
+        return Ok(());
+    }
+    if let Some(state) = report.survival {
+        egui::Window::new("Body")
+            .anchor(egui::Align2::LEFT_TOP, [8., 8.])
+            .title_bar(false)
+            .resizable(false)
+            .interactable(false)
+            .show(ctx, |ui| {
+                body_rows(ui, &state.vitals, &Physiology::default())
+            });
+    }
     egui::Window::new("Readout")
         .anchor(egui::Align2::RIGHT_TOP, [-8.0, 8.0])
         .title_bar(false)
         .resizable(false)
         // It only shows things, so it never takes the pointer.
         .interactable(false)
-        .show(contexts.ctx_mut()?, |ui| {
+        .show(ctx, |ui| {
             // Wide enough for most values, so the panel doesn't jitter as they change.
             ui.set_min_width(190.0);
             if settings.display.show_fps
@@ -80,6 +145,21 @@ fn draw_readout(
                     .and_then(|d| d.smoothed())
             {
                 ui.monospace(format!("{fps:.0} FPS"));
+            }
+            if ctx.viewport_rect().height() < 500. && !ctx.input(|i| i.modifiers.alt) {
+                let cell = aim.and_then(|hit| view.cell(cell_pos(hit.cell)));
+                if let Some(c) = cell {
+                    ui.strong(format!("Target · {}", elements.get(c.element).name));
+                    ui.label(format!(
+                        "{} · {}",
+                        format_mass(c.mass_grams),
+                        format_temperature(c.temperature_k)
+                    ));
+                } else {
+                    ui.label(format!("No target within {REACH} m"));
+                }
+                ui.weak("Hold Alt for Cell details");
+                return;
             }
             let bounds = view.bounds();
             ui.strong("Target");
@@ -92,6 +172,7 @@ fn draw_readout(
                     ui.weak(format!("Nothing solid or liquid within {REACH} m"));
                 }
             }
+
             ui.separator();
             ui.strong("At head");
             match eyes.single() {
@@ -103,11 +184,6 @@ fn draw_readout(
                 Err(_) => {
                     ui.weak("Waiting to spawn");
                 }
-            }
-            if let Some(survival) = report.survival {
-                ui.separator();
-                ui.strong("Body");
-                body_rows(ui, &survival.vitals, &Physiology::default());
             }
         });
     Ok(())
@@ -126,7 +202,15 @@ fn body_rows(ui: &mut egui::Ui, vitals: &Vitals, rules: &Physiology) {
         ui.label(breath_text(vitals));
         ui.end_row();
         ui.label("Harm");
-        ui.label(harm_text(vitals, rules));
+        let harm = harm_text(vitals, rules);
+        if harm == "None" {
+            ui.label(harm);
+        } else {
+            ui.colored_label(
+                egui::Color32::from_rgb(149, 44, 28),
+                egui::RichText::new(harm).strong(),
+            );
+        }
         ui.end_row();
     });
 }

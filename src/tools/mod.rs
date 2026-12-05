@@ -2,6 +2,7 @@
 
 mod brush;
 mod palette;
+mod slots;
 mod survival;
 mod target;
 use crate::saves::GameMode;
@@ -36,6 +37,7 @@ pub struct GodToolsPlugin;
 impl Plugin for GodToolsPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<survival::DigInput>()
+            .init_resource::<survival::HeldStack>()
             .add_systems(OnExit(Play::Running), survival::reset_input)
             .add_systems(
                 Last,
@@ -43,7 +45,8 @@ impl Plugin for GodToolsPlugin {
                     .run_if(in_state(Play::Running))
                     .run_if(resource_exists_and_equals(GameMode::Survival)),
             );
-        app.init_resource::<Aim>()
+        app.init_resource::<ActionFeedback>()
+            .init_resource::<Aim>()
             .init_resource::<WatchedCell>()
             .init_resource::<Settings>()
             .add_systems(
@@ -56,6 +59,7 @@ impl Plugin for GodToolsPlugin {
                 Update,
                 (
                     choose_slot.run_if(gameplay_input),
+                    action_feedback,
                     use_tool.run_if(resource_exists_and_equals(GameMode::Sandbox)),
                 )
                     .chain()
@@ -91,9 +95,15 @@ fn hotbar_window(
     let editing = policy.panel == Some(crate::input_policy::InputPanel::Inventory);
     let mut open = true;
     let window = if editing {
-        egui::Window::new(title).open(&mut open)
+        egui::Window::new(title)
+            .default_height((ctx.viewport_rect().height() - 48.).min(388.))
+            .max_height(ctx.viewport_rect().height() - 40.)
+            .vscroll(ctx.viewport_rect().height() < 500.)
+            .anchor(egui::Align2::CENTER_CENTER, [0., 0.])
+            .open(&mut open)
     } else {
         egui::Window::new("Hotbar")
+            .title_bar(false)
             .anchor(egui::Align2::CENTER_BOTTOM, [0.0, -8.0])
             .interactable(false)
     };
@@ -106,15 +116,6 @@ fn hotbar_window(
     }
 }
 
-fn hotbar_selector(ui: &mut egui::Ui, selected: &mut usize, bindings: &crate::settings::Bindings) {
-    ui.horizontal_wrapped(|ui| {
-        for (index, action) in Action::HOTBAR.into_iter().enumerate() {
-            ui.selectable_value(selected, index, (index + 1).to_string())
-                .on_hover_text(bindings.label(action));
-        }
-    });
-}
-
 /// The Cell in view: the first Cell within reach of the player's eyes, along their line of sight,
 /// that is neither Vacuum nor gas. Dig and the heat brush act on it, and Place puts
 /// down against it. `None` while nothing is in reach, or the player is waiting to spawn.
@@ -123,6 +124,47 @@ fn hotbar_selector(ui: &mut egui::Ui, selected: &mut usize, bindings: &crate::se
 /// [`PlayerSystems`] it is the Cell in view on the last frame drawn.
 #[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Deref)]
 pub struct Aim(pub Option<Hit>);
+
+/// A short-lived explanation beside the crosshair for client-side targeting failures.
+#[derive(Resource, Default)]
+pub(crate) struct ActionFeedback {
+    pub message: Option<&'static str>,
+    expires: f64,
+}
+
+fn action_feedback(
+    buttons: ToolButtons,
+    aim: Res<Aim>,
+    cells: Cells,
+    time: Res<Time>,
+    mut feedback: ResMut<ActionFeedback>,
+    mode: Res<GameMode>,
+) {
+    let now = time.elapsed_secs_f64();
+    let dig = buttons.just_pressed(Action::Dig);
+    let place = buttons.just_pressed(Action::Place);
+    if !(dig || place) {
+        if now >= feedback.expires {
+            feedback.message = None;
+        }
+        return;
+    }
+    feedback.message = match **aim {
+        None => Some("No target within reach"),
+        Some(hit) if dig && cells.is_floor(cell_pos(hit.cell)) => {
+            Some("The Planet floor cannot be dug")
+        }
+        Some(hit) if place && *mode == GameMode::Sandbox => match cells.placement_target(hit) {
+            None => Some("Aim at an exposed face"),
+            Some(pos) if cells.is_floor(cell_pos(pos)) => {
+                Some("The Planet floor cannot be changed")
+            }
+            _ => None,
+        },
+        _ => None,
+    };
+    feedback.expires = now + 2.0;
+}
 
 /// The Cell the latest Edit changed, which the log follows for [`WATCH_TICKS`].
 #[derive(Resource, Clone, Copy, Debug, Default)]
@@ -236,6 +278,7 @@ fn set_up_tools(
     mut aim: ResMut<Aim>,
     mut watched: ResMut<WatchedCell>,
 ) {
+    commands.insert_resource(ActionFeedback::default());
     commands.insert_resource(Palette::new(&elements));
     *aim = Aim::default();
     *watched = WatchedCell::default();

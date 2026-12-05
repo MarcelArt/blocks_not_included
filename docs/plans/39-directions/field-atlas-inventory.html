@@ -1,0 +1,39 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Field Atlas · Inventory study</title>
+<style>
+*{box-sizing:border-box}body{margin:0;min-height:100svh;display:grid;place-items:center;background:#66776b;color:#233c31;font:16px system-ui}main{width:min(94vw,650px);padding:clamp(12px,3vw,32px);background:#e6e3ca;border:3px solid #344d3e;box-shadow:6px 7px #303f34}header,footer{display:flex;align-items:baseline;justify-content:space-between;gap:8px}h1{font: bold clamp(30px,6vw,44px) Georgia;margin:0}h2{font:bold 21px Georgia;margin:22px 0 8px}.grid{display:grid;grid-template-columns:repeat(9,minmax(0,1fr));gap:3px}.slot{position:relative;aspect-ratio:1;border:1px solid #9b9e86;background:#d3d4b9;cursor:pointer;padding:8%;color:inherit}.slot:hover,.slot:focus-visible,.slot.over{outline:3px solid #335940;outline-offset:-3px;background:#c3d49f}.slot.chosen{box-shadow:inset 0 0 0 3px #567348}.slot svg{width:100%;height:100%;pointer-events:none}.slot small{position:absolute;bottom:1px;left:3px;font:bold 12px monospace}#tip{position:fixed;pointer-events:none;background:#203a2f;color:#fff9dd;padding:9px 13px;box-shadow:3px 3px #13261c55;z-index:2}p,footer{font-size:14px}footer{margin-top:12px}#bar .slot{background:#bfc5a8}
+</style>
+<main><header><h1>Inventory</h1><b>36 / 36</b></header><p>Click a stack to pick it up. Click a slot to place it, or press 1–9 to bind it.</p><div class="grid" id="pack"></div><h2>Hotbar</h2><div class="grid" id="bar"></div><footer aria-live="polite" id="status">Slot 1 · Granite</footer></main><div id="tip" hidden></div>
+<div id="held" style="position:fixed;width:46px;pointer-events:none;z-index:3" hidden></div>
+<script>
+const materials=[['Granite','#b9b3a7','#89877f','#696e68'],['Dirt','#be9066','#926542','#785539'],['Ice','#dbf3ed','#a4d8d7','#76afbc'],['Igneous Rock','#98878d','#70626c','#564e5c']];
+const stacks=Array.from({length:36},(_,i)=>({kind:(i+Math.floor(i/9))%4,mass:120+i*7}));
+const bindings=[0,1,null,3,null,null,null,null,null];let picked=null,active=0;
+const tip=document.querySelector('#tip'),statusLine=document.querySelector('#status');
+function icon(kind){const [,top,left,right]=materials[kind];const marks=[
+'M8 17l4 2m-2 4 3 1m6-3 4-2m-4 6 2-1','M6 16l7 4m-6 0 5 3m6-3 7-4','M6 14l8 11m5-8 2 5m2-9 2 4','M6 17l3 3 3-1 2 4m5-2 3-1 2-4'][kind];
+return '<svg viewBox="0 0 32 32" aria-hidden="true"><path fill="'+top+'" d="M3 10 16 3 29 10 16 17Z"/><path fill="'+left+'" d="M3 10 16 17V30L3 23Z"/><path fill="'+right+'" d="M16 17 29 10V23L16 30Z"/><path d="'+marks+'" fill="none" stroke="'+top+'" stroke-width="1.3"/></svg>'}
+function describe(i){if(i==null)return 'Empty';const s=stacks[i];return materials[s.kind][0]+' · '+s.mass+' kg'}
+const order=stacks.map((_,i)=>i);
+function finish(message){picked=null;held.hidden=true;paint();statusLine.textContent=message}
+function bind(n){bindings[n]=picked;active=n;finish('Bound '+describe(picked)+' to '+(n+1))}
+function position(x,y){held.style.left=(x+8)+'px';held.style.top=(y+8)+'px'}
+document.onpointermove=e=>position(e.clientX,e.clientY);
+document.onclick=()=>{if(picked!=null)finish('Returned '+describe(picked)+' to inventory')};
+function paint(){for(const [el,list,hot] of [[pack,order,false],[bar,bindings,true]]){
+el.replaceChildren();list.forEach((i,n)=>{const b=document.createElement('button');b.className='slot'+((hot?active===n:picked===i)?' chosen':'');b.innerHTML=(i==null?'':icon(stacks[i].kind))+(hot?'<small>'+(n+1)+'</small>':'');const label=(hot?'Key '+(n+1)+' · ':'')+describe(i);b.setAttribute('aria-label',label);
+function show(){if(picked!=null)return;const r=b.getBoundingClientRect();tip.textContent=label;tip.hidden=false;tip.style.left=Math.max(3,Math.min(r.left,innerWidth-tip.offsetWidth-3))+'px';tip.style.top=Math.max(0,r.top-tip.offsetHeight-4)+'px'}
+b.onmouseenter=b.onfocus=show;b.onmouseleave=b.onblur=()=>tip.hidden=true;
+b.onclick=e=>{
+ e.stopPropagation();
+ if(picked==null){
+  if(i==null)return;
+  picked=i;held.innerHTML=icon(stacks[i].kind);position(e.clientX,e.clientY);held.hidden=false;
+  paint();statusLine.textContent='Holding '+describe(i);return;
+ }
+ if(hot){bind(n);return}
+ const source=order.indexOf(picked);[order[source],order[n]]=[order[n],order[source]];
+ finish('Placed '+describe(order[n])+' in slot '+(n+1))
+};if(!hot && i===picked)b.innerHTML='';
+el.append(b)})}tip.hidden=true}
+document.onkeydown=e=>{if(e.key==='Escape' && picked!=null)finish('Returned stack to inventory');if(/^[1-9]$/.test(e.key)){active=Number(e.key)-1;if(picked!=null)bind(active);else paint();bar.children[active].focus()}};paint()
+</script></html>

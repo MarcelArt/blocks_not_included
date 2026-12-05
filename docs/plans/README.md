@@ -73,4 +73,4 @@ These independent follow-ups use the existing [Element and Phase terminology](..
 | [36 Dig, carry and place solid matter](36-survival-inventory.md) | done |
 | [37 Connect the hotbar, palette and tool controls](37-mode-controls.md) | done |
 | [38 Control play through the Debug Console](38-debug-console.md) | done |
-| [39 Redesign the complete game interface](39-phase-four-interface.md) | planned |
+| [39 Redesign the complete game interface](39-phase-four-interface.md) | done |

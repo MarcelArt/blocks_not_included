@@ -415,27 +415,52 @@ fn draw_legend(
     shown: Res<ShownOverlay>,
     elements: Res<Elements>,
     settings: Res<Settings>,
+    policy: Res<crate::input_policy::InputPolicy>,
 ) -> Result {
+    if policy.panel.is_some() {
+        return Ok(());
+    }
+    let ctx = contexts.ctx_mut()?;
+    let compact = ctx.viewport_rect().width() < 900.;
     egui::Window::new("Overlay")
-        .anchor(egui::Align2::RIGHT_BOTTOM, [-8.0, -8.0])
+        .title_bar(!compact)
+        .auto_sized()
+        .anchor(
+            egui::Align2::RIGHT_BOTTOM,
+            [-8., if compact { -87. } else { -8. }],
+        )
         .resizable(false)
         .collapsible(false)
         // It only shows things, so it never takes the pointer.
         .interactable(false)
-        .show(contexts.ctx_mut()?, |ui| {
+        .show(ctx, |ui| {
             match shown.0 {
                 None => {
+                    if compact {
+                        ui.weak(format!(
+                            "Overlay off · {}",
+                            settings.bindings.label(Action::CycleOverlay)
+                        ));
+                        return;
+                    }
                     ui.label("Off");
                 }
                 Some(overlay) => {
                     ui.strong(overlay.name());
                     match overlay {
                         Overlay::Element => {
-                            for (_, element) in elements.iter() {
-                                if element.phase != Phase::Vacuum {
+                            egui::Grid::new("atlas element legend").show(ui, |ui| {
+                                for (i, (_, element)) in elements
+                                    .iter()
+                                    .filter(|(_, e)| e.phase != Phase::Vacuum)
+                                    .enumerate()
+                                {
                                     swatch(ui, element.color, &element.name);
+                                    if !compact || i % 2 == 1 {
+                                        ui.end_row();
+                                    }
                                 }
-                            }
+                            });
                         }
                         Overlay::Temperature => {
                             for (temperature_k, color) in TEMPERATURE_STOPS.into_iter().rev() {

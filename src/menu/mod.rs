@@ -3,6 +3,7 @@
 //! `crate::lifecycle` and `crate::settings` hold, and ask them for everything through
 //! [`MenuAction`]s and [`SettingsAction`]s.
 
+mod atlas;
 mod settings_page;
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -19,7 +20,7 @@ use crate::session::{Play, Session};
 use crate::settings::{SettingsAction, SettingsPage, SettingsStatus};
 
 /// The main menu's background.
-const BACKDROP: Color = Color::srgb(0.06, 0.08, 0.11);
+const BACKDROP: Color = Color::srgb(0.68, 0.80, 0.82);
 
 /// How wide the menus are, in points.
 const MENU_WIDTH: f32 = 440.0;
@@ -40,6 +41,7 @@ pub struct MenuPlugin;
 impl Plugin for MenuPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<MenuScreen>()
+            .add_systems(PreUpdate, atlas::style)
             .add_systems(OnEnter(Session::Closed), (spawn_menu_camera, show_home))
             .add_systems(
                 EguiPrimaryContextPass,
@@ -99,6 +101,7 @@ fn draw_main_menu(
     mut actions: MessageWriter<MenuAction>,
     mut settings_actions: MessageWriter<SettingsAction>,
 ) -> Result {
+    atlas::landscape(contexts.ctx_mut()?);
     if page.is_open() {
         return Ok(());
     }
@@ -143,16 +146,27 @@ fn draw_main_menu(
 
 /// A window without a title bar in the middle of the screen.
 fn centred_window(id: &str, ctx: &egui::Context, contents: impl FnOnce(&mut egui::Ui)) {
+    let width = MENU_WIDTH.min(ctx.viewport_rect().width() - 36.);
+    let launch = id == "main menu" && ctx.viewport_rect().width() > 720.;
     egui::Window::new(id)
         .title_bar(false)
-        .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+        .anchor(
+            if launch {
+                egui::Align2::LEFT_CENTER
+            } else {
+                egui::Align2::CENTER_CENTER
+            },
+            [if launch { 32. } else { 0. }, 0.],
+        )
         .resizable(false)
         .collapsible(false)
-        .fixed_size([MENU_WIDTH, 0.0])
+        .default_size([width, ctx.viewport_rect().height() - 32.])
         .show(ctx, |ui| {
-            ui.set_width(MENU_WIDTH);
+            ui.set_width(width);
             ui.spacing_mut().item_spacing.y = 8.0;
-            contents(ui);
+            egui::ScrollArea::vertical()
+                .max_height(ctx.viewport_rect().height() - 40.)
+                .show(ui, contents);
         });
 }
 
@@ -212,12 +226,12 @@ fn home(
     settings: &SettingsStatus,
     act: &mut impl FnMut(MenuAction),
 ) -> Option<HomeChoice> {
-    ui.vertical_centered(|ui| {
+    ui.vertical(|ui| {
         ui.add_space(8.0);
         ui.label(
             egui::RichText::new("Blocks Not Included")
-                .size(34.0)
-                .strong(),
+                .heading()
+                .size(37.),
         );
         ui.label(egui::RichText::new("Every Cell simulated").weak());
         ui.add_space(12.0);

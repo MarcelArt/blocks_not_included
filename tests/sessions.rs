@@ -1550,6 +1550,8 @@ fn a_survival_player_dying_with_forward_held_returns_to_the_spawn_once_and_reloa
             survival_report(app).is_some()
         });
         let expected = SurvivalReport {
+            dig_progress: None,
+            action_note: None,
             inventory: saved_state.inventory,
             vitals: saved_state.vitals,
             life: 0,
@@ -1622,6 +1624,26 @@ fn survival_hotbar_places_carried_mass_and_inventory_captures_clicks() {
     update_until(&mut app, "player aims at the ground", |app| {
         app.world().resource::<Aim>().is_some()
     });
+    // Move the stack through the worker as the inventory does, and capture the new ordering.
+    send(
+        &app,
+        SimCommand::SwapCarried {
+            life: 0,
+            source: 35,
+            destination: 34,
+        },
+    );
+    let moved = capture(&app).survival.unwrap().inventory;
+    assert_eq!(moved.slots[34], Some(rock_cell(rock)));
+    assert!(moved.slots[35].is_none());
+    send(
+        &app,
+        SimCommand::SwapCarried {
+            life: 0,
+            source: 34,
+            destination: 35,
+        },
+    );
     // Reassign the last hotbar slot exactly as the open inventory does.
     send(
         &app,

@@ -21,4 +21,23 @@ Give the complete journey from launch to respawn one approved visual direction.
 
 ## Done when
 
-- [ ] The approved direction covers every game screen and both playthroughs pass in development and release builds.
+- [x] The approved direction covers every game screen and both playthroughs pass in development and release builds.
+
+## Implementation and evidence
+
+The player selected [Field Atlas](39-directions/direction-approved.md). The menu landscape, paper panels, serif headings and moss focus treatment extend through World creation, the catalog and confirmations, pause/save, settings and rebinding, the console and diagnostics. The HUD keeps the crosshair legible against terrain and reports the selected Element, placement Mass, dig progress and action refusals. Survival displays health, body temperature, breath and the cause of harm.
+
+A Survival inventory click holds a reference to the stack until the next click. Another inventory square swaps the two stacks, preserving every shortcut to either one. A hotbar square binds the carried stack. A click outside the slots or closing the inventory returns it to its source. The worker applies inventory changes between Ticks. The existing World format preserves the order and shortcuts on reload. Sandbox supplies Element icons from the World's rules and retains per-slot placement Mass and temperature.
+
+### In-game captures
+
+| Screen | 640 × 360 | 1280 × 720 |
+|---|---|---|
+| Survival by day | [Day](../../output/phase-four-interface/day-640x360.webp) | [Day](../../output/phase-four-interface/day-1280x720.webp) |
+| Survival by night | [Night](../../output/phase-four-interface/night-640x360.webp) | [Night](../../output/phase-four-interface/night-1280x720.webp) |
+| All 36 slots occupied | [Inventory](../../output/phase-four-interface/inventory-640x360.webp) | [Inventory](../../output/phase-four-interface/inventory-1280x720.webp) |
+| Other screens | [Debug panel and Element Overlay](../../output/phase-four-interface/diagnostics-640x360.webp) · [Heat damage](../../output/phase-four-interface/survival-danger.webp) | [Launch](../../output/phase-four-interface/main-menu.webp) · [Sandbox palette](../../output/phase-four-interface/sandbox-palette.webp) |
+
+Captures use isolated test Worlds. The full-inventory fixture starts with 36 populated slots. The Survival playthrough starts with an empty inventory, digs Dirt, binds it, places carried Mass, saves and reloads. The Sandbox playthrough assigns Granite, places it and heats it. The graphical checks also exercised a remapped inventory key, temperature damage and respawn. Workspace tests cover menu input capture, settings, saves and worker-side Mass transfers.
+
+Both playthroughs passed in development and optimized release builds. The release Survival check dug 4,500,000 g of Dirt, moved the stack to slot 36, bound it to key 9, placed seven 1 g Cells, and reopened with 4,499,993 g. The private test World temporarily used lower gravity to climb out of the excavation, then restored 25 m/s² before placement. [Held stack on the cursor](../../output/phase-four-interface/carried-stack.webp). The release Sandbox check placed Granite and applied the Heat Brush. All 392 workspace tests passed and workspace Clippy reported no warnings.

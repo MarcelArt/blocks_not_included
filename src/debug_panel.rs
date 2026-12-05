@@ -179,11 +179,24 @@ fn draw_panel(
     if !panel.shown {
         return Ok(());
     }
+    if policy.panel.is_some() {
+        return Ok(());
+    }
+    let compact = contexts.ctx_mut()?.viewport_rect().height() < 500.;
     let captured = policy.gameplay;
     let world_runs = clock.usable();
     let mut action = None;
     egui::Window::new("Simulation")
-        .anchor(egui::Align2::LEFT_BOTTOM, [8.0, -8.0])
+        .max_height(if compact {
+            150.
+        } else {
+            contexts.ctx_mut()?.viewport_rect().height() - 80.
+        })
+        .vscroll(true)
+        .anchor(
+            egui::Align2::LEFT_BOTTOM,
+            [8., if compact { -87. } else { -8. }],
+        )
         .resizable(false)
         .collapsible(false)
         .interactable(!captured)
@@ -336,6 +349,9 @@ fn draw_console(
     }
     let mut submit = false;
     egui::Window::new("Debug Console")
+        .anchor(egui::Align2::CENTER_TOP, [0., 12.])
+        .max_height(contexts.ctx_mut()?.viewport_rect().height() - 36.)
+        .vscroll(true)
         .collapsible(false)
         .show(contexts.ctx_mut()?, |ui| {
             ui.label(console::HELP);

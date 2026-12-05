@@ -142,15 +142,16 @@ pub fn mass_limit_grams(element: &Element) -> u32 {
     }
 }
 
-/// Draws the palette in the top-left corner. During gameplay, with the cursor captured, clicks
-/// pass through it, so the hidden cursor can't press its buttons and egui never wants the
-/// pointer.
+/// The Sandbox catalogue supplies unlimited Cells. The hotbar keeps each slot's
+/// Element, placement Mass and temperature together.
 pub(super) fn draw_palette(
     mut contexts: EguiContexts,
     mut palette: ResMut<Palette>,
     elements: Res<Elements>,
     settings: Res<Settings>,
     mut policy: ResMut<InputPolicy>,
+    actions: crate::settings::ActionInput,
+    mut held: Local<Option<ElementId>>,
 ) -> Result {
     let bindings = &settings.bindings;
     let mut edited = palette.clone();
@@ -158,11 +159,83 @@ pub(super) fn draw_palette(
         contexts.ctx_mut()?,
         "Sandbox palette",
         &mut policy,
-        |ui, inventory_open| {
-            super::hotbar_selector(ui, &mut edited.selected, bindings);
+        |ui, open| {
+            ui.spacing_mut().item_spacing.x = 3.;
+            let size = ((ui.ctx().viewport_rect().width() - 64.) / 9.).clamp(16., 36.);
+            let mut handled = false;
+            if open {
+                ui.weak("Pick an Element, then click a hotbar slot.");
+                let temperature = edited.slots[edited.selected].temperature_k;
+                egui::ScrollArea::vertical()
+                    .id_salt("element catalogue")
+                    .max_height(84.)
+                    .show(ui, |ui| {
+                        egui::Grid::new("palette elements")
+                            .spacing([3., 3.])
+                            .show(ui, |ui| {
+                                for (i, (id, _)) in elements
+                                    .iter()
+                                    .filter(|(_, e)| e.phase != Phase::Vacuum)
+                                    .enumerate()
+                                {
+                                    let cell = cell_of(id, temperature, &elements);
+                                    if super::slots::slot(
+                                        ui,
+                                        Some(cell),
+                                        &elements,
+                                        None,
+                                        *held == Some(id),
+                                        size,
+                                    )
+                                    .clicked()
+                                    {
+                                        handled = true;
+                                        *held = if held.is_none() { Some(id) } else { None };
+                                    }
+                                    if i % 9 == 8 {
+                                        ui.end_row();
+                                    }
+                                }
+                            });
+                    });
+                ui.separator();
+                ui.strong("Hotbar");
+            } else {
+                *held = None;
+            }
+            ui.horizontal(|ui| {
+                for (i, action) in Action::HOTBAR.into_iter().enumerate() {
+                    let response = super::slots::slot(
+                        ui,
+                        Some(edited.slots[i]),
+                        &elements,
+                        Some((i, bindings.label(action))),
+                        i == edited.selected,
+                        size,
+                    );
+                    if open
+                        && (response.clicked()
+                            || (!ui.ctx().text_edit_focused()
+                                && actions
+                                    .shortcut_pressed(action, ui.ctx().egui_wants_pointer_input())))
+                    {
+                        handled = true;
+                        edited.selected = i;
+                        if let Some(id) = held.take() {
+                            edited.slots[i] = cell_of(id, edited.slots[i].temperature_k, &elements);
+                        }
+                    }
+                }
+            });
             let cell = &mut edited.slots[edited.selected];
-            if inventory_open {
-                cell_picker(ui, cell, &elements);
+            ui.strong(format!(
+                "{} · Place {}",
+                elements.get(cell.element).name,
+                crate::readout::format_mass(cell.mass_grams)
+            ));
+            if open {
+                cell_properties(ui, cell, &elements);
+                ui.separator();
                 ui.label(tool_hint(Tool::HeatBrush, bindings));
                 ui.add(
                     egui::Slider::new(&mut edited.brush_radius, BRUSH_RADIUS_RANGE)
@@ -175,8 +248,15 @@ pub(super) fn draw_palette(
                         .suffix(" K/s")
                         .text("Strength"),
                 );
+                if !handled && ui.input(|i| i.pointer.primary_clicked()) {
+                    *held = None;
+                }
+                if let Some(id) = *held
+                    && let Some(pos) = ui.ctx().pointer_hover_pos()
+                {
+                    super::slots::cursor(ui, pos, elements.get(id));
+                }
             } else {
-                ui.label(&elements.get(cell.element).name);
                 ui.weak(format!(
                     "{} opens the palette",
                     bindings.label(Action::Inventory)
@@ -205,22 +285,8 @@ pub fn tool_hint(tool: Tool, bindings: &Bindings) -> String {
     }
 }
 
-/// The Element, Mass and temperature of the Cell `tool` puts down.
-fn cell_picker(ui: &mut egui::Ui, cell: &mut Cell, elements: &ElementTable) {
-    egui::ComboBox::from_label("Element")
-        .selected_text(elements.get(cell.element).name.as_str())
-        .show_ui(ui, |ui| {
-            let offered = elements
-                .iter()
-                .filter(|(_, element)| element.phase != Phase::Vacuum);
-            for (id, element) in offered {
-                let chosen = id == cell.element;
-                if ui.selectable_label(chosen, element.name.as_str()).clicked() && !chosen {
-                    *cell = cell_of(id, cell.temperature_k, elements);
-                }
-            }
-        });
-
+/// Adjust the placement Mass and temperature of the hotbar's selected Cell.
+fn cell_properties(ui: &mut egui::Ui, cell: &mut Cell, elements: &ElementTable) {
     let element = elements.get(cell.element);
     let heaviest_kg = f64::from(mass_limit_grams(element)) / 1_000.0;
     ui.add(

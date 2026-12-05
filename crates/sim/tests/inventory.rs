@@ -118,3 +118,18 @@ fn a_full_stack_can_be_placed_underwater_across_a_seam() {
     assert!(!inventory.place(&mut sim, pos));
     assert_eq!(sim.total_mass_grams(), 3500);
 }
+
+#[test]
+fn swapping_stacks_keeps_all_shortcuts_with_their_material() {
+    let mut elements = ElementTable::new();
+    let a = cell(elements.add(Element::new("Granite")), 150, 300.0);
+    let b = cell(elements.add(Element::new("Ice")), 75, 250.0);
+    let mut inv = Inventory::default();
+    inv.slots[0] = Some(a);
+    inv.slots[35] = Some(b);
+    inv.hotbar[2] = 35;
+    inv.hotbar[8] = 0;
+    inv.swap_slots(0, 35);
+    assert_eq!((inv.slots[0], inv.slots[35]), (Some(b), Some(a)));
+    assert_eq!(inv.hotbar, [35, 1, 0, 3, 4, 5, 6, 7, 35]);
+}

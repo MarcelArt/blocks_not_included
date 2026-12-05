@@ -120,6 +120,11 @@ pub enum SimCommand {
         life: u32,
         selected: u8,
     },
+    SwapCarried {
+        life: u32,
+        source: u8,
+        destination: u8,
+    },
     SelectCarried {
         life: u32,
         selected: u8,
@@ -203,6 +208,8 @@ pub struct SurvivalAim {
 /// The Survival player's body, as of a Tick.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SurvivalReport {
+    pub dig_progress: Option<(u32, u32)>,
+    pub action_note: Option<&'static str>,
     pub inventory: sim::Inventory,
     pub vitals: Vitals,
     /// How many times the player has died since the World opened. Each time it rises, the game
@@ -838,6 +845,11 @@ fn receive_updates(
             Ok(SimUpdate::ActiveRegion(region)) => view.set_active_region(region),
             Ok(SimUpdate::Daylight(clock)) => *daylight = clock,
             Ok(SimUpdate::Report(latest)) => *report = *latest,
+            Ok(SimUpdate::Inventory(inventory)) => {
+                if let Some(state) = &mut report.survival {
+                    state.inventory = *inventory;
+                }
+            }
             Ok(SimUpdate::CarriedSelection {
                 selected,
                 slot,
@@ -990,6 +1002,7 @@ enum SimUpdate {
     /// The Active Region has moved here.
     ActiveRegion(ActiveRegion),
     Report(Box<SimReport>),
+    Inventory(Box<sim::Inventory>),
     CarriedSelection {
         selected: u8,
         slot: u8,
@@ -1026,6 +1039,7 @@ struct SimThread {
     dig_hold: sim::DigHold,
     digging: Option<SurvivalAim>,
     last_place: u64,
+    action_note: Option<(u64, &'static str)>,
     /// How many times the player has died since the World opened.
     life: u32,
     physiology: Physiology,
@@ -1088,6 +1102,7 @@ impl SimThread {
             dig_hold: Default::default(),
             digging: None,
             last_place: 0,
+            action_note: None,
             life: 0,
             physiology: Physiology::default(),
             commands,
@@ -1177,20 +1192,48 @@ impl SimThread {
                 aim,
             } if life == self.life && sequence > self.last_place => {
                 self.last_place = sequence;
-                if self.valid_aim(aim) && aim.hit.normal != IVec3::ZERO {
+                let note = if !self.valid_aim(aim) || aim.hit.normal == IVec3::ZERO {
+                    Some("Aim at a solid face within reach")
+                } else {
                     let pos = self
                         .sim
                         .bounds()
                         .canonical_cell(position(aim.hit.cell + aim.hit.normal));
-                    if self.body.as_ref().is_some_and(|body| {
+                    if self.body.as_ref().is_none_or(|body| {
                         body.immersed
                             .iter()
-                            .all(|c| self.sim.bounds().canonical_cell(c.pos) != pos)
-                    }) && let Some(state) = &mut self.survival
-                    {
-                        state.inventory.place(&mut self.sim, pos);
+                            .any(|c| self.sim.bounds().canonical_cell(c.pos) == pos)
+                    }) {
+                        Some("Your body occupies this Cell")
+                    } else if let Some(state) = &mut self.survival {
+                        let inv = &mut state.inventory;
+                        let selected_stack = inv.slots[inv.hotbar[inv.selected as usize] as usize];
+                        match selected_stack {
+                            None => Some("The selected slot is empty"),
+                            Some(stack) if inv.grams > stack.mass_grams => {
+                                Some("Placement Mass exceeds the stack")
+                            }
+                            Some(_) if inv.place(&mut self.sim, pos) => None,
+                            Some(_) => {
+                                match self.sim.elements().get(self.sim.get(pos).element).phase {
+                                    sim::Phase::Gas => {
+                                        Some("No lighter neighbouring Cell for the displaced gas")
+                                    }
+                                    sim::Phase::Liquid => {
+                                        Some("No room nearby for the displaced liquid")
+                                    }
+                                    sim::Phase::Solid => Some("A solid occupies this Cell"),
+                                    sim::Phase::Vacuum => {
+                                        Some("This Cell is outside the editable region")
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        None
                     }
-                }
+                };
+                self.action_note = note.map(|m| (self.tick_count + 12, m));
             }
             SimCommand::SelectHotbar { life, selected } => {
                 if !self.frozen
@@ -1213,6 +1256,20 @@ impl SimThread {
                         slot: index,
                         grams,
                     });
+                }
+            }
+            SimCommand::SwapCarried {
+                life,
+                source,
+                destination,
+            } => {
+                if !self.frozen
+                    && life == self.life
+                    && let Some(state) = &mut self.survival
+                {
+                    state.inventory.swap_slots(source, destination);
+                    let inventory = state.inventory;
+                    self.send(SimUpdate::Inventory(Box::new(inventory)));
                 }
             }
             SimCommand::SelectCarried {
@@ -1426,8 +1483,20 @@ impl SimThread {
 
     fn advance_dig(&mut self) {
         if self.digging.is_some_and(|aim| self.valid_aim(aim)) {
-            if let Some(state) = &mut self.survival {
-                self.dig_hold.advance(&mut self.sim, &mut state.inventory);
+            if let Some(state) = &mut self.survival
+                && self.dig_hold.advance(&mut self.sim, &mut state.inventory) == Some(false)
+            {
+                let floor = self
+                    .digging
+                    .is_some_and(|aim| self.sim.bounds().floor_y() == Some(aim.hit.cell.y));
+                self.action_note = Some((
+                    self.tick_count + 12,
+                    if floor {
+                        "The Planet floor cannot be dug"
+                    } else {
+                        "No inventory capacity for this stack"
+                    },
+                ));
             }
         } else {
             self.dig_hold = Default::default();
@@ -1461,6 +1530,7 @@ impl SimThread {
             state.vitals.respawn(&self.physiology);
             self.dig_hold = Default::default();
             self.digging = None;
+            self.action_note = Some((self.tick_count + 16, "Respawned"));
             self.life += 1;
             self.body = None;
             let spawn = state.spawn;
@@ -1476,6 +1546,11 @@ impl SimThread {
         let stats = self.sim.stats();
         self.tick_count = stats.tick_count;
         let survival = self.survival.map(|state| SurvivalReport {
+            dig_progress: self.dig_hold.progress(&self.sim),
+            action_note: self
+                .action_note
+                .filter(|(until, _)| self.tick_count < *until)
+                .map(|(_, m)| m),
             inventory: state.inventory,
             vitals: state.vitals,
             life: self.life,
