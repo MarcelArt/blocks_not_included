@@ -37,7 +37,8 @@ fn the_defaults_bind_every_action_and_conflict_nowhere() {
         Action::Run,
         Action::Sneak,
         Action::Descend,
-        Action::ChooseDig,
+        Action::Hotbar1,
+        Action::Hotbar9,
         Action::Dig,
         Action::Place,
         Action::CycleOverlay,
@@ -54,17 +55,15 @@ fn the_defaults_bind_every_action_and_conflict_nowhere() {
             (Action::Run, "Ctrl".to_owned()),
             (Action::Sneak, "Shift".to_owned()),
             (Action::Descend, "Shift".to_owned()),
-            (Action::ChooseDig, "1".to_owned()),
+            (Action::Hotbar1, "1".to_owned()),
+            (Action::Hotbar9, "9".to_owned()),
             (Action::Dig, "Left Mouse".to_owned()),
             (Action::Place, "Right Mouse".to_owned()),
             (Action::CycleOverlay, "O".to_owned()),
         ]
     );
-    // Dig and the heat brush share the left button: only one tool is ever in hand.
-    assert_eq!(
-        bindings.inputs(Action::Dig),
-        bindings.inputs(Action::HeatBrush)
-    );
+    assert_eq!(bindings.inputs(Action::HeatBrush), [key(KeyCode::KeyH)]);
+    assert_eq!(bindings.inputs(Action::Inventory), [key(KeyCode::KeyE)]);
 }
 
 #[test]
@@ -155,44 +154,28 @@ fn an_input_another_action_uses_at_the_same_time_asks_before_it_is_taken() {
     assert_eq!(bindings.inputs(Action::Dig), [key(KeyCode::KeyW)]);
     assert_eq!(bindings.label(Action::MoveForward), "Up Arrow");
 
-    // Fly down applies in flight with any tool in hand, so the right button is Place's and Spawn
-    // fluid's at the same time.
+    // Place also applies in flight, so Fly down cannot share its mouse button.
     let mut editor = fresh_editor();
     editor.listen(Action::Descend);
     assert_eq!(editor.offer(mouse(MouseButton::Right)), Offered::Conflict);
     let Rebinding::Conflict { taken_from, .. } = editor.rebinding() else {
         panic!("a conflict");
     };
-    assert_eq!(*taken_from, [Action::Place, Action::SpawnFluid]);
+    assert_eq!(*taken_from, [Action::Place]);
 }
 
 #[test]
 fn actions_that_never_apply_at_once_may_share_an_input() {
     let mut editor = fresh_editor();
 
-    // Place takes the left button that Dig and the heat brush use, without asking: no two of
-    // them are ever in hand at once.
     editor.listen(Action::Place);
-    assert_eq!(editor.offer(mouse(MouseButton::Left)), Offered::Bound);
-    let bindings = &editor.draft.bindings;
-    for action in [Action::Dig, Action::HeatBrush, Action::Place] {
-        assert_eq!(
-            bindings.inputs(action),
-            [mouse(MouseButton::Left)],
-            "{action:?}"
-        );
-    }
-    assert_eq!(bindings.check(), Ok(()));
+    assert_eq!(editor.offer(mouse(MouseButton::Left)), Offered::Conflict);
 
     // Movement modes work the same way: an action only used in flight never applies with one
     // only used on foot (step 21's Sneak shares Shift with Fly down), but either applies with an
     // action used in both.
     assert!(!Context::flying().overlaps(Context::walking()));
     assert!(Context::flying().overlaps(Context::ALWAYS));
-    assert!(Context::walking().overlaps(Context::holding(Tool::Dig)));
-    assert!(!Context::holding(Tool::Dig).overlaps(Context::holding(Tool::Place)));
-    // In flight with Dig in hand, both apply.
-    assert!(Context::flying().overlaps(Context::holding(Tool::Dig)));
     assert_eq!(Action::Descend.context(), Context::flying());
 
     // By default, Sneak on foot and Fly down in flight share Shift.
@@ -301,7 +284,7 @@ fn the_hints_name_the_controls_as_bound() {
     );
     assert_eq!(
         tool_hint(Tool::HeatBrush, &bindings),
-        "Hold Left Mouse to heat the Cells around the one in view. Below 0 K/s it cools them."
+        "Hold H to heat the Cells around the one in view. Below 0 K/s it cools them."
     );
     assert_eq!(cycle_hint(&bindings), "O cycles the Overlays.");
     assert_eq!(
@@ -330,11 +313,11 @@ fn the_hints_name_the_controls_as_bound() {
         "Press J or Mouse 5 twice quickly to switch flying on and off."
     );
 
-    bindings.set(Action::SpawnFluid, Vec::new());
+    bindings.set(Action::Place, Vec::new());
     bindings.set(Action::CycleOverlay, Vec::new());
     assert_eq!(
-        tool_hint(Tool::SpawnFluid, &bindings),
-        "“Spawn fluid” is unbound. Bind it in Settings."
+        tool_hint(Tool::Place, &bindings),
+        "“Place” is unbound. Bind it in Settings."
     );
     assert_eq!(
         cycle_hint(&bindings),

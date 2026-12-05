@@ -22,7 +22,7 @@ use bevy::time::TimeUpdateStrategy;
 use bevy::window::{CursorGrabMode, CursorOptions, PrimaryWindow};
 use bevy_egui::input::EguiWantsInput;
 use blocks_not_included::debug_panel::{DebugPanelPlugin, SimClock};
-use blocks_not_included::input_policy::{InputPolicy, InputPolicyPlugin};
+use blocks_not_included::input_policy::{InputPanel, InputPolicy, InputPolicyPlugin};
 use blocks_not_included::player::movement::{
     Body, FLY_SPEED, MoveMode, RUN_SPEED, SNEAK_SPEED, WALK_SPEED,
 };
@@ -78,8 +78,11 @@ impl ChunkSource for GroundSource {
             .map(|i| {
                 // Cells are listed x fastest, then z, then y.
                 let y = chunk.origin().y + (i / (CHUNK_SIZE * CHUNK_SIZE)) as i32;
-                if y <= 4 {
+                // In the vacuum fixture a rock ceiling keeps the surrounding Chunks loaded.
+                if y <= 4 || (self.gas == ElementId::VACUUM && y >= CHUNK_SIZE as i32) {
                     rock_cell(self.rock)
+                } else if self.gas == ElementId::VACUUM {
+                    Cell::VACUUM
                 } else {
                     gas_cell(self.gas)
                 }
@@ -1431,9 +1434,20 @@ fn breathable_start(capture: SimCapture, player: PlayerState) -> WorldStart {
 /// A saved World of TestRock under Oxygen, before its first Tick: Survival with `survival`'s
 /// spawn and body, or Sandbox without.
 fn breathable_world(player: PlayerState, survival: Option<SurvivalState>) -> WorldStart {
-    let (elements, rock, oxygen, _) = breathable_elements();
-    let mut sim =
-        Simulation::with_source(elements.clone(), Box::new(GroundSource::new(rock, oxygen)));
+    let (_, _, oxygen, _) = breathable_elements();
+    ground_world(player, survival, oxygen)
+}
+
+fn ground_world(
+    player: PlayerState,
+    survival: Option<SurvivalState>,
+    atmosphere: ElementId,
+) -> WorldStart {
+    let (elements, rock, _, _) = breathable_elements();
+    let mut sim = Simulation::with_source(
+        elements.clone(),
+        Box::new(GroundSource::new(rock, atmosphere)),
+    );
     sim.focus_on(cell_of_feet(player.body.feet));
     let capture = SimCapture {
         survival,
@@ -1442,7 +1456,11 @@ fn breathable_world(player: PlayerState, survival: Option<SurvivalState>) -> Wor
         settings: SimSettings::default(),
         generation: None,
     };
-    breathable_start(capture, player)
+    WorldStart {
+        sim: SimStart::restored(capture, Box::new(GroundSource::new(rock, atmosphere))).unwrap(),
+        player: Some(player),
+        daylight: Default::default(),
+    }
 }
 
 /// Standing on the ground, which tops out at y = 4, far from the spawn.
@@ -1584,4 +1602,165 @@ fn a_sandbox_player_neither_breathes_nor_comes_to_harm() {
             if cells.iter().any(|cell| cell.element == co2))
     });
     assert!(!exhaled, "a Sandbox player breathed");
+}
+
+#[test]
+fn survival_hotbar_places_carried_mass_and_inventory_captures_clicks() {
+    let mut app = session_app();
+    let (_, rock, _, _) = breathable_elements();
+    let mut state = SurvivalState::new(CellPos::new(8, 5, 8));
+    state.inventory.slots[35] = Some(rock_cell(rock));
+    let player = PlayerState {
+        pitch: -0.7,
+        ..standing_player()
+    };
+    open(
+        &mut app,
+        ground_world(player, Some(state), ElementId::VACUUM),
+    );
+    update_until(&mut app, "player aims at the ground", |app| {
+        app.world().resource::<Aim>().is_some()
+    });
+    // Reassign the last hotbar slot exactly as the open inventory does.
+    send(
+        &app,
+        SimCommand::SelectCarried {
+            life: 0,
+            selected: 8,
+            slot: 35,
+            grams: 250,
+        },
+    );
+    tap(&mut app, KeyCode::Digit1);
+    tap(&mut app, KeyCode::Digit9);
+    tap(&mut app, KeyCode::KeyE);
+    assert!(app.world().resource::<InputPolicy>().panel == Some(InputPanel::Inventory));
+    mouse(&mut app, MouseButton::Right, ButtonState::Pressed);
+    tap(&mut app, KeyCode::Digit1);
+    tap(&mut app, KeyCode::Escape);
+    assert!(app.world().resource::<InputPolicy>().gameplay);
+    let inv = capture(&app).survival.unwrap().inventory;
+    assert_eq!(inv.selected, 8);
+    assert_eq!(inv.slots[35], Some(rock_cell(rock)));
+    mouse(&mut app, MouseButton::Right, ButtonState::Released);
+    app.update();
+    let hit = app.world().resource::<Aim>().unwrap();
+    let pos = hit.cell + hit.normal;
+    let target = CellPos::new(pos.x, pos.y, pos.z);
+    mouse(&mut app, MouseButton::Right, ButtonState::Pressed);
+    app.update();
+    let inv = capture(&app).survival.unwrap().inventory;
+    assert_eq!(inv.slots[35].unwrap().mass_grams, 750);
+    update_until(
+        &mut app,
+        "250 g of carried rock reaches the target",
+        |app| {
+            view(app)
+                .cell(target)
+                .is_some_and(|cell| cell.element == rock && cell.mass_grams == 250)
+        },
+    );
+    tap(&mut app, KeyCode::Digit1);
+    assert_eq!(capture(&app).survival.unwrap().inventory.selected, 0);
+}
+
+#[test]
+fn sandbox_places_gas_and_liquid_from_reassigned_slots_and_releases_the_brush() {
+    use blocks_not_included::tools::Palette;
+    let mut app = session_app();
+    let (mut table, rock, gas) = elements();
+    let liquid = table.add(
+        Element::new("TestWater")
+            .phase(Phase::Liquid)
+            .density(1000.0),
+    );
+    let water_cell = cell_of(liquid, 293.15, &table);
+    let gas_cell = cell_of(gas, 310.0, &table);
+    let sim = SimStart::fresh(
+        table,
+        SimSettings::default(),
+        Box::new(GroundSource::new(rock, gas)),
+    );
+    open(
+        &mut app,
+        WorldStart {
+            daylight: Default::default(),
+            sim,
+            player: Some(PlayerState {
+                pitch: -0.7,
+                ..standing_player()
+            }),
+        },
+    );
+    update_until(&mut app, "ground is in reach", |app| {
+        app.world().resource::<Aim>().is_some()
+    });
+    for (index, digit) in [
+        KeyCode::Digit1,
+        KeyCode::Digit2,
+        KeyCode::Digit3,
+        KeyCode::Digit4,
+        KeyCode::Digit5,
+        KeyCode::Digit6,
+        KeyCode::Digit7,
+        KeyCode::Digit8,
+        KeyCode::Digit9,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        tap(&mut app, digit);
+        assert_eq!(app.world().resource::<Palette>().selected, index);
+    }
+    send(&app, SimCommand::Pause); // Keep the placed liquid and gas stationary while inspecting them.
+    let hit = app.world().resource::<Aim>().unwrap();
+    let pos = hit.cell + hit.normal;
+    let target = CellPos::new(pos.x, pos.y, pos.z);
+    tap(&mut app, KeyCode::KeyE);
+    {
+        let mut palette = app.world_mut().resource_mut::<Palette>();
+        palette.slots[8] = gas_cell;
+        palette.slots[0] = water_cell;
+        palette.brush_radius = 0.0;
+    }
+    tap(&mut app, KeyCode::KeyE);
+    for (digit, cell) in [(KeyCode::Digit9, gas_cell), (KeyCode::Digit1, water_cell)] {
+        tap(&mut app, digit);
+        mouse(&mut app, MouseButton::Right, ButtonState::Pressed);
+        update_until(&mut app, "selected Element placed", |app| {
+            view(app).cell(target) == Some(cell)
+        });
+        mouse(&mut app, MouseButton::Right, ButtonState::Released);
+        app.update();
+    }
+    // The console owns both keyboard and pointer until it closes.
+    app.world_mut().resource_mut::<InputPolicy>().panel = Some(InputPanel::Console);
+    key(&mut app, KeyCode::KeyE, ButtonState::Pressed);
+    mouse(&mut app, MouseButton::Left, ButtonState::Pressed);
+    app.update();
+    assert_eq!(
+        app.world().resource::<InputPolicy>().panel,
+        Some(InputPanel::Console)
+    );
+    key(&mut app, KeyCode::KeyE, ButtonState::Released);
+    tap(&mut app, KeyCode::Escape);
+    mouse(&mut app, MouseButton::Left, ButtonState::Released);
+    app.update();
+    assert_eq!(view(&app).cell(target), Some(water_cell));
+    // The brush follows its rebound key and releases as soon as that key goes up.
+    use blocks_not_included::settings::{Action, Input, Settings};
+    app.world_mut()
+        .resource_mut::<Settings>()
+        .bindings
+        .set(Action::HeatBrush, vec![Input::Key(KeyCode::KeyJ)]);
+    key(&mut app, KeyCode::KeyJ, ButtonState::Pressed);
+    update_until(&mut app, "brush heats the liquid", |app| {
+        view(app).cell(target).unwrap().temperature_k > 293.15
+    });
+    key(&mut app, KeyCode::KeyJ, ButtonState::Released);
+    app.update();
+    update_for(&mut app, Duration::from_millis(150), |_| {});
+    let ended = view(&app).cell(target);
+    update_for(&mut app, Duration::from_millis(250), |_| {});
+    assert_eq!(view(&app).cell(target), ended);
 }

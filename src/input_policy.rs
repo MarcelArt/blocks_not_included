@@ -26,6 +26,7 @@ use bevy::window::{CursorGrabMode, CursorOptions, PrimaryWindow};
 use bevy_egui::input::EguiWantsInput;
 
 use crate::session::{PauseControl, Play};
+use crate::settings::{Action, ActionInput, Settings};
 
 /// The key that pauses the World, and resumes it.
 pub const PAUSE_KEY: KeyCode = KeyCode::Escape;
@@ -40,6 +41,14 @@ pub struct InputPolicy {
     /// Movement, mouse look and the god tools take input, and the cursor is captured: the World
     /// runs, its window has focus, and Alt isn't held.
     pub gameplay: bool,
+    /// The in-world panel that currently owns gameplay input.
+    pub panel: Option<InputPanel>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InputPanel {
+    Inventory,
+    Console,
 }
 
 /// A run condition: whether this frame's input is gameplay input.
@@ -56,12 +65,43 @@ pub struct InputPolicyPlugin;
 
 impl Plugin for InputPolicyPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<InputPolicy>().add_systems(
-            PreUpdate,
-            apply_input_policy
-                .in_set(InputPolicySystems)
-                .after(InputSystems),
-        );
+        app.init_resource::<InputPolicy>()
+            .init_resource::<Settings>()
+            .add_systems(
+                PreUpdate,
+                (toggle_inventory, apply_input_policy)
+                    .chain()
+                    .in_set(InputPolicySystems)
+                    .after(InputSystems),
+            );
+    }
+}
+
+fn toggle_inventory(
+    actions: ActionInput,
+    keys: Res<ButtonInput<KeyCode>>,
+    pause: PauseControl,
+    window: Option<Single<&Window, With<PrimaryWindow>>>,
+    ui: Option<Res<EguiWantsInput>>,
+    mut policy: ResMut<InputPolicy>,
+) {
+    if pause.state() != Some(Play::Running) {
+        policy.panel = None;
+    } else if window.is_none_or(|window| window.focused)
+        && !keys.just_pressed(PAUSE_KEY)
+        && (policy.panel == Some(InputPanel::Inventory)
+            || !ui.as_ref().is_some_and(|ui| ui.wants_any_keyboard_input()))
+        && policy.panel != Some(InputPanel::Console)
+        && actions.shortcut_pressed(
+            Action::Inventory,
+            ui.as_ref().is_some_and(|ui| ui.wants_any_pointer_input()),
+        )
+    {
+        policy.panel = if policy.panel.is_some() {
+            None
+        } else {
+            Some(InputPanel::Inventory)
+        };
     }
 }
 
@@ -79,16 +119,23 @@ fn apply_input_policy(
     // Esc in a text field is egui's, to leave it.
     let typing = ui.is_some_and(|ui| ui.wants_any_keyboard_input());
     if keys.just_pressed(PAUSE_KEY) && !typing {
-        pause.toggle();
+        if policy.panel.is_some() {
+            policy.panel = None;
+        } else {
+            pause.toggle();
+        }
     }
     let focused = window.as_ref().is_none_or(|window| window.0.focused);
-    let gameplay =
-        pause.state() == Some(Play::Running) && focused && !keys.any_pressed(FREE_CURSOR_KEYS);
+    let gameplay = pause.state() == Some(Play::Running)
+        && focused
+        && !typing
+        && policy.panel.is_none()
+        && !keys.any_pressed(FREE_CURSOR_KEYS);
     if gameplay && !policy.gameplay {
         mouse.reset_all();
         motion.delta = Vec2::ZERO;
     }
-    policy.set_if_neq(InputPolicy { gameplay });
+    policy.gameplay = gameplay;
     if let Some(window) = window {
         let (_, mut cursor) = window.into_inner();
         let (grab_mode, visible) = if gameplay {

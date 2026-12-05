@@ -11,7 +11,7 @@ pub fn stops_sight(phase: Phase) -> bool {
     matches!(phase, Phase::Solid | Phase::Liquid)
 }
 
-/// The Cell Place and Spawn fluid fill when `hit` is the Cell in view: the one in front of the
+/// The Cell Place fills when `hit` is the Cell in view: the one in front of the
 /// face the line of sight entered it through, provided that Cell holds Vacuum or a gas.
 /// `phase_at` gives the Phase of a Cell, or `None` where it isn't known, which refuses it.
 ///

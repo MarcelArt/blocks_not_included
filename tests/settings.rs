@@ -155,7 +155,7 @@ fn an_unreadable_file_is_reported_and_every_setting_takes_its_default() {
     for text in [
         "this isn't RON",
         // A newer layout, or none at all.
-        "(version: 2, mouse_sensitivity: 2.0)",
+        "(version: 3, mouse_sensitivity: 2.0)",
         "(mouse_sensitivity: 2.0)",
         "",
     ] {
@@ -328,4 +328,34 @@ fn development_and_release_builds_keep_settings_of_their_own() {
     release.save(&release_settings).expect("kept");
     assert_eq!(development.load(), loaded_cleanly(custom()));
     assert_eq!(release.load(), loaded_cleanly(release_settings));
+}
+
+#[test]
+fn legacy_tool_controls_yield_to_hotbar_and_preserve_custom_movement() {
+    let dir = TempDir::new("legacy-tools");
+    let store = SettingsStore::new(&dir.0);
+    write_file(
+        &store,
+        r#"(version: 1, controls: {
+        "choose_dig": [Key(KeyG)], "choose_place": [Key(Digit2)],
+        "heat_brush": [Mouse(Left)], "spawn_fluid": [Mouse(Right)],
+        "move_forward": [Key(Digit9)]
+    })"#,
+    );
+    let loaded = store.load();
+    let bindings = loaded.settings.bindings;
+    assert_eq!(
+        bindings.inputs(Action::MoveForward),
+        [Input::Key(KeyCode::Digit9)]
+    );
+    assert!(bindings.inputs(Action::Hotbar9).is_empty());
+    assert_eq!(
+        bindings.inputs(Action::Hotbar1),
+        [Input::Key(KeyCode::KeyG)]
+    );
+    assert_eq!(
+        bindings.inputs(Action::HeatBrush),
+        [Input::Key(KeyCode::KeyH)]
+    );
+    assert_eq!(bindings.check(), Ok(()));
 }

@@ -24,7 +24,7 @@ const PAGE_WIDTH: f32 = 560.0;
 const BINDING_WIDTH: f32 = 190.0;
 
 /// The controls, in groups, as the page lists them.
-const CONTROL_GROUPS: [(&str, &[Action]); 3] = [
+const CONTROL_GROUPS: [(&str, &[Action]); 4] = [
     (
         "Movement",
         &[
@@ -38,17 +38,14 @@ const CONTROL_GROUPS: [(&str, &[Action]); 3] = [
             Action::Descend,
         ],
     ),
+    ("Hotbar", &Action::HOTBAR),
     (
-        "God tools",
+        "Tools",
         &[
-            Action::ChooseDig,
-            Action::ChoosePlace,
-            Action::ChooseHeatBrush,
-            Action::ChooseSpawnFluid,
+            Action::Inventory,
             Action::Dig,
             Action::Place,
             Action::HeatBrush,
-            Action::SpawnFluid,
         ],
     ),
     ("View", &[Action::CycleOverlay]),

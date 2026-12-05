@@ -26,7 +26,6 @@ use bevy::light::NotShadowCaster;
 use bevy::prelude::*;
 use bevy::tasks::futures::check_ready;
 use bevy::tasks::{AsyncComputeTaskPool, Task};
-use bevy_egui::input::egui_wants_any_keyboard_input;
 use bevy_egui::{EguiContexts, EguiPrimaryContextPass, egui};
 use sim::{ActiveRegion, ChunkPos, Phase};
 
@@ -72,7 +71,7 @@ impl Plugin for OverlayPlugin {
                 (
                     cycle_overlay
                         .run_if(open.clone())
-                        .run_if(not(egui_wants_any_keyboard_input)),
+                        .run_if(crate::input_policy::gameplay_input),
                     use_overlay_looks.run_if(open.clone()).run_if(
                         resource_changed::<ShownOverlay>
                             .or_else(resource_exists_and_changed::<Elements>),

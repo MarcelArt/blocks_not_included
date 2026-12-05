@@ -8,7 +8,6 @@
 
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
-use bevy_egui::input::egui_wants_any_keyboard_input;
 use bevy_egui::{EguiContexts, EguiPrimaryContextPass, egui};
 
 use crate::input_policy::InputPolicy;
@@ -50,7 +49,7 @@ impl Plugin for DebugPanelPlugin {
                         toggle_panel.run_if(in_state(Session::Open)),
                         use_clock_keys.run_if(in_state(Play::Running)),
                     )
-                        .run_if(not(egui_wants_any_keyboard_input)),
+                        .run_if(crate::input_policy::gameplay_input),
                     show_new_problems.run_if(resource_changed::<SimFileStatus>),
                 ),
             )

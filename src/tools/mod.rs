@@ -1,24 +1,4 @@
-//! The god tools. They change the world through Edits, which create and destroy matter by
-//! design.
-//!
-//! Controls, bound in Settings (`crate::settings`): the Choose actions, by default 1–4, choose
-//! Dig, Place, Heat brush or Spawn fluid, and the palette in the top-left corner sets what they
-//! put down and how the brush heats. While input is gameplay input (`crate::input_policy`), with
-//! the cursor captured, each tool's own action uses it:
-//!
-//! - Dig, by default left click, turns the Cell in view into Vacuum.
-//! - Place, by default right click, puts down the palette's Cell against the face in view.
-//! - Heat brush, by default the left button held, heats, or cools, the Cells around the one in
-//!   view.
-//! - Spawn fluid, by default right click, puts down the palette's gas or liquid against the face
-//!   in view.
-//!
-//! Holding Alt frees the cursor to use the palette. A click made while it is free never uses a
-//! tool, even once Alt is released with the button still down. While the World is paused, the
-//! tools do nothing. Nor do they change a Planet's floor, which the simulation refuses to edit
-//! (`docs/plans/27-wrapped-simulation.md`).
-//!
-//! Every Edit is logged, and the Cell it changed is logged as it changes over the next Ticks.
+//! Shared hotbar selection and Sandbox edits. Survival actions use carried Mass on the simulation thread.
 
 mod brush;
 mod palette;
@@ -28,15 +8,15 @@ use crate::saves::GameMode;
 
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
-use bevy_egui::EguiPrimaryContextPass;
-use bevy_egui::input::{EguiWantsInput, egui_wants_any_keyboard_input};
+use bevy_egui::input::EguiWantsInput;
+use bevy_egui::{EguiPrimaryContextPass, egui};
 use sim::{Cell, CellPos, Edit, ElementId, Phase};
 
 use crate::input_policy::{InputPolicy, gameplay_input};
 use crate::player::raycast::{Hit, REACH, raycast};
 use crate::player::{AwaitingSpawn, Player, PlayerSystems};
 use crate::session::{Play, Session, SessionSystems};
-use crate::settings::{Action, ActionInput, Settings, SettingsPage};
+use crate::settings::{Action, ActionInput, Settings};
 use crate::sim_bridge::{Elements, SimBridge, SimCommand, SimReport};
 use crate::world::WorldView;
 use brush::{BrushStroke, brush_cells};
@@ -66,7 +46,6 @@ impl Plugin for GodToolsPlugin {
         app.init_resource::<Aim>()
             .init_resource::<WatchedCell>()
             .init_resource::<Settings>()
-            .init_resource::<SettingsPage>()
             .add_systems(
                 OnEnter(Session::Open),
                 set_up_tools.in_set(SessionSystems::Build),
@@ -76,15 +55,12 @@ impl Plugin for GodToolsPlugin {
             .add_systems(
                 Update,
                 (
-                    choose_tool
-                        .run_if(resource_exists_and_equals(GameMode::Sandbox))
-                        .run_if(gameplay_input)
-                        .run_if(not(egui_wants_any_keyboard_input)),
+                    choose_slot.run_if(gameplay_input),
                     use_tool.run_if(resource_exists_and_equals(GameMode::Sandbox)),
                 )
                     .chain()
                     .before(PlayerSystems)
-                    .run_if(in_state(Play::Running)),
+                    .run_if(in_state(Session::Open)),
             )
             .add_systems(
                 Update,
@@ -105,8 +81,42 @@ impl Plugin for GodToolsPlugin {
     }
 }
 
+/// Show a passive hotbar during play and a closable editor while inventory owns input.
+fn hotbar_window(
+    ctx: &egui::Context,
+    title: &str,
+    policy: &mut InputPolicy,
+    draw: impl FnOnce(&mut egui::Ui, bool),
+) {
+    let editing = policy.panel == Some(crate::input_policy::InputPanel::Inventory);
+    let mut open = true;
+    let window = if editing {
+        egui::Window::new(title).open(&mut open)
+    } else {
+        egui::Window::new("Hotbar")
+            .anchor(egui::Align2::CENTER_BOTTOM, [0.0, -8.0])
+            .interactable(false)
+    };
+    window
+        .collapsible(false)
+        .resizable(false)
+        .show(ctx, |ui| draw(ui, editing));
+    if !open {
+        policy.panel = None;
+    }
+}
+
+fn hotbar_selector(ui: &mut egui::Ui, selected: &mut usize, bindings: &crate::settings::Bindings) {
+    ui.horizontal_wrapped(|ui| {
+        for (index, action) in Action::HOTBAR.into_iter().enumerate() {
+            ui.selectable_value(selected, index, (index + 1).to_string())
+                .on_hover_text(bindings.label(action));
+        }
+    });
+}
+
 /// The Cell in view: the first Cell within reach of the player's eyes, along their line of sight,
-/// that is neither Vacuum nor gas. Dig and the heat brush act on it, and Place and Spawn fluid put
+/// that is neither Vacuum nor gas. Dig and the heat brush act on it, and Place puts
 /// down against it. `None` while nothing is in reach, or the player is waiting to spawn.
 ///
 /// It is found once the player has moved for the frame, so during `Update` before
@@ -218,7 +228,7 @@ impl Editor<'_> {
     }
 }
 
-/// Starts a World's tools afresh: Dig in hand, the palette set for its Elements, nothing in view
+/// Starts a World's tools afresh: the palette set for its Elements, nothing in view
 /// and nothing followed in the log.
 fn set_up_tools(
     mut commands: Commands,
@@ -231,13 +241,29 @@ fn set_up_tools(
     *watched = WatchedCell::default();
 }
 
-/// The Choose actions, by default 1–4, choose a tool.
-fn choose_tool(actions: ActionInput, mut palette: ResMut<Palette>) {
-    if let Some(tool) = Tool::ALL
-        .into_iter()
-        .find(|tool| actions.just_pressed(Action::choose(*tool)))
-    {
-        palette.tool = tool;
+fn choose_slot(
+    actions: ActionInput,
+    mut palette: ResMut<Palette>,
+    mode: Res<GameMode>,
+    bridge: Res<SimBridge>,
+    report: Res<SimReport>,
+) {
+    let Some(index) = Action::HOTBAR
+        .iter()
+        .position(|action| actions.just_pressed(*action))
+    else {
+        return;
+    };
+    match *mode {
+        GameMode::Sandbox => palette.selected = index,
+        GameMode::Survival => {
+            if let Some(state) = report.survival {
+                bridge.send(SimCommand::SelectHotbar {
+                    life: state.life,
+                    selected: index as u8,
+                });
+            }
+        }
     }
 }
 
@@ -260,7 +286,7 @@ fn aim(
     aim.set_if_neq(Aim(hit));
 }
 
-/// Uses the tool in hand, as its action says. A heat brush stroke ends as soon as its input is
+/// Applies the Sandbox actions pressed this frame. A heat brush stroke ends as soon as its input is
 /// up, or the tools can't use it, before it heats any more.
 fn use_tool(
     buttons: ToolButtons,
@@ -271,93 +297,81 @@ fn use_tool(
     mut editor: Editor,
     mut stroke: Local<BrushStroke>,
 ) {
-    if palette.tool != Tool::HeatBrush || !buttons.pressed(Action::HeatBrush) {
-        stroke.end();
+    if buttons.just_pressed(Action::Dig)
+        && let Some(hit) = **aim
+        && let Some(old) = cells.get(hit.cell)
+        && !cells.is_floor(cell_pos(hit.cell))
+    {
+        let pos = cell_pos(hit.cell);
+        info!("dug out {} at {}", cells.describe(old), show(pos));
+        editor.send(Edit::Dig { pos });
+        editor.watch(pos, Some(old));
     }
-    match palette.tool {
-        Tool::Dig => {
-            if buttons.just_pressed(Action::Dig)
-                && let Some(hit) = **aim
-                && let Some(old) = cells.get(hit.cell)
+    if buttons.just_pressed(Action::Place)
+        && let Some(target) = aim.and_then(|hit| cells.placement_target(hit))
+        && !cells.is_floor(cell_pos(target))
+    {
+        let cell = palette.slots[palette.selected];
+        let pos = cell_pos(target);
+        info!("placed {} at {}", cells.describe(cell), show(pos));
+        editor.send(Edit::Place { pos, cell });
+        editor.watch(pos, cells.get(target));
+    }
+    if !buttons.pressed(Action::HeatBrush) {
+        stroke.end();
+        return;
+    }
+    if buttons.just_pressed(Action::HeatBrush) {
+        stroke.start();
+    }
+    if let Some(seconds) = stroke.hold(time.delta_secs())
+        && let Some(hit) = **aim
+    {
+        let kelvin = palette.brush_strength * seconds;
+        let mut shifted = 0;
+        for cell in brush_cells(hit.cell, palette.brush_radius) {
+            if cells
+                .get(cell)
+                .is_some_and(|c| c.element != ElementId::VACUUM)
+                && !cells.is_floor(cell_pos(cell))
             {
-                let pos = cell_pos(hit.cell);
-                if cells.is_floor(pos) {
-                    info!("the floor at {} can't be dug", show(pos));
-                    return;
-                }
-                info!("dug out {} at {}", cells.describe(old), show(pos));
-                editor.send(Edit::Dig { pos });
-                editor.watch(pos, Some(old));
+                editor.send(Edit::ShiftTemperature {
+                    pos: cell_pos(cell),
+                    kelvin,
+                });
+                shifted += 1;
             }
         }
-        Tool::Place | Tool::SpawnFluid => {
-            if buttons.just_pressed(Action::use_tool(palette.tool))
-                && let Some(target) = aim.and_then(|hit| cells.placement_target(hit))
-            {
-                let (verb, cell) = match palette.tool {
-                    Tool::Place => ("placed", palette.place),
-                    _ => ("spawned", palette.spawn),
-                };
-                let pos = cell_pos(target);
-                if cells.is_floor(pos) {
-                    return;
-                }
-                info!("{verb} {} at {}", cells.describe(cell), show(pos));
-                editor.send(Edit::Place { pos, cell });
-                editor.watch(pos, cells.get(target));
-            }
-        }
-        Tool::HeatBrush => {
-            if buttons.just_pressed(Action::HeatBrush) {
-                stroke.start();
-            }
-            if let Some(seconds) = stroke.hold(time.delta_secs())
-                && let Some(hit) = **aim
-            {
-                let kelvin = palette.brush_strength * seconds;
-                let mut shifted = 0;
-                for cell in brush_cells(hit.cell, palette.brush_radius) {
-                    if cells
-                        .get(cell)
-                        .is_some_and(|c| c.element != ElementId::VACUUM)
-                        && !cells.is_floor(cell_pos(cell))
-                    {
-                        editor.send(Edit::ShiftTemperature {
-                            pos: cell_pos(cell),
-                            kelvin,
-                        });
-                        shifted += 1;
-                    }
-                }
-                let centre = cell_pos(hit.cell);
-                debug!(
-                    "the heat brush shifted {shifted} Cells around {} by {kelvin:+.2} K",
-                    show(centre)
-                );
-                editor.watch(centre, cells.get(hit.cell));
-            }
-        }
+        let centre = cell_pos(hit.cell);
+        debug!(
+            "the heat brush shifted {shifted} Cells around {} by {kelvin:+.2} K",
+            show(centre)
+        );
+        editor.watch(centre, cells.get(hit.cell));
     }
 }
 
-/// Outlines the Cell the tool in hand would change. For the heat brush, it also shows how far the
+/// Outlines the targeted Cell. While the Heat Brush is held, it also shows how far the
 /// brush reaches.
-fn outline_target(aim: Res<Aim>, palette: Res<Palette>, cells: Cells, mut gizmos: Gizmos) {
+fn outline_target(
+    aim: Res<Aim>,
+    palette: Res<Palette>,
+    buttons: ToolButtons,
+    mode: Res<GameMode>,
+    mut gizmos: Gizmos,
+) {
     let Some(hit) = **aim else {
         return;
     };
-    let target = match palette.tool {
-        Tool::Dig | Tool::HeatBrush => Some(hit.cell),
-        Tool::Place | Tool::SpawnFluid => cells.placement_target(hit),
-    };
-    let Some(target) = target else {
-        return;
-    };
+    let target = hit.cell;
     let centre = target.as_vec3() + Vec3::splat(0.5);
     // A little larger than the Cell, so its faces don't hide the outline.
     let outline = Transform::from_translation(centre).with_scale(Vec3::splat(1.02));
     gizmos.cube(outline, OUTLINE_COLOR);
-    if palette.tool == Tool::HeatBrush && palette.brush_radius > 0.0 {
+    if *mode == GameMode::Sandbox
+        && buttons.pressed(Action::HeatBrush)
+        && palette.brush_radius > 0.0
+    {
         gizmos.sphere(
             Isometry3d::from_translation(centre),
             palette.brush_radius,

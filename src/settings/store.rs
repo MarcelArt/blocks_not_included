@@ -29,7 +29,7 @@ use crate::atomic_write::{stage, sync_dir};
 use crate::saves::random_u64;
 
 /// The revision of the settings file's layout.
-pub const SETTINGS_VERSION: u32 = 1;
+pub const SETTINGS_VERSION: u32 = 2;
 
 /// The settings file's name in its folder.
 pub const SETTINGS_FILE: &str = "settings.ron";
@@ -115,7 +115,7 @@ impl SettingsStore {
         };
         let options = ron::Options::default().with_default_extension(Extensions::IMPLICIT_SOME);
         match options.from_str::<StoredSettings>(&text) {
-            Ok(stored) if stored.version == SETTINGS_VERSION => stored.read(),
+            Ok(stored) if (1..=SETTINGS_VERSION).contains(&stored.version) => stored.read(),
             Ok(stored) => unreadable(format!(
                 "it is version {} of the file, and this build reads version {SETTINGS_VERSION}",
                 stored.version
@@ -239,7 +239,7 @@ impl StoredSettings {
         if let Some(raw) = self.controls {
             match raw.into_rust::<BTreeMap<String, Box<RawValue>>>() {
                 Ok(controls) => {
-                    settings.bindings = read_controls(controls, &mut invalid);
+                    settings.bindings = read_controls(controls, self.version == 1, &mut invalid);
                 }
                 Err(error) => invalid("controls", error.to_string()),
             }
@@ -253,21 +253,53 @@ impl StoredSettings {
 /// takes its default binding.
 fn read_controls(
     controls: BTreeMap<String, Box<RawValue>>,
+    legacy: bool,
     invalid: &mut impl FnMut(&str, String),
 ) -> Bindings {
     let mut bindings = Bindings::default();
     for (name, raw) in controls {
         let setting = format!("controls: {name}");
-        let Some(action) = Action::from_name(&name) else {
+        let action = match (legacy, name.as_str()) {
+            (true, "choose_dig") => Some(Action::Hotbar1),
+            (true, "choose_place") => Some(Action::Hotbar2),
+            (true, "choose_heat_brush") => Some(Action::Hotbar3),
+            (true, "choose_spawn_fluid") => Some(Action::Hotbar4),
+            (true, "spawn_fluid") => continue,
+            _ => Action::from_name(&name),
+        };
+        let Some(action) = action else {
             invalid(&setting, "no action has that name".to_owned());
             continue;
         };
         match raw.into_rust::<Vec<Input>>() {
+            Ok(inputs)
+                if legacy
+                    && action == Action::HeatBrush
+                    && inputs == Action::Dig.default_inputs() => {}
             Ok(inputs) => match inputs.iter().find_map(|input| Refusal::of(*input)) {
                 Some(refusal) => invalid(&setting, refusal.to_string()),
                 None => bindings.set(action, inputs),
             },
             Err(error) => invalid(&setting, error.to_string()),
+        }
+    }
+    if legacy {
+        // A pre-existing customization takes precedence over a newly introduced default.
+        for &action in Action::HOTBAR[4..]
+            .iter()
+            .chain([&Action::Inventory, &Action::HeatBrush])
+            .chain(&Action::HOTBAR[..4])
+            .chain([&Action::Place])
+        {
+            for input in bindings.inputs(action).to_vec() {
+                if !bindings.conflicts(action, &[input]).is_empty() {
+                    bindings.remove(action, input);
+                    invalid(
+                        action.name(),
+                        format!("{input} is already in use; choose another input in Settings"),
+                    );
+                }
+            }
         }
     }
     if let Err(error) = bindings.check() {

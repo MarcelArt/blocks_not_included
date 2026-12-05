@@ -63,7 +63,8 @@ pub(super) fn inventory_window(
     bridge: Res<SimBridge>,
     report: Res<SimReport>,
     elements: Res<Elements>,
-    policy: Res<InputPolicy>,
+    mut policy: ResMut<InputPolicy>,
+    settings: Res<Settings>,
 ) -> Result {
     let Some(state) = report.survival else {
         return Ok(());
@@ -71,24 +72,46 @@ pub(super) fn inventory_window(
     let inv = state.inventory;
     let mut selected = inv.selected;
     let mut grams = inv.grams;
-    egui::Window::new("Inventory")
-        .interactable(!policy.gameplay)
-        .show(contexts.ctx_mut()?, |ui| {
-            ui.horizontal(|ui| {
-                for i in 0..9 {
-                    ui.selectable_value(&mut selected, i, (i + 1).to_string());
-                }
-            });
+    hotbar_window(
+        contexts.ctx_mut()?,
+        "Inventory",
+        &mut policy,
+        |ui, inventory_open| {
+            let mut index = usize::from(selected);
+            hotbar_selector(ui, &mut index, &settings.bindings);
+            selected = index as u8;
             let mut slot = inv.hotbar[usize::from(selected)];
-            ui.add(egui::Slider::new(&mut slot, 0..=35).text("Inventory slot"));
+            if inventory_open {
+                egui::Grid::new("inventory slots").show(ui, |ui| {
+                    for (i, stack) in inv.slots.iter().enumerate() {
+                        let label = stack.map_or_else(
+                            || "Empty".to_owned(),
+                            |cell| elements.get(cell.element).name.clone(),
+                        );
+                        ui.selectable_value(&mut slot, i as u8, format!("{} · {label}", i + 1));
+                        if i % 6 == 5 {
+                            ui.end_row();
+                        }
+                    }
+                });
+            } else {
+                ui.weak(format!(
+                    "{} opens inventory",
+                    settings.bindings.label(Action::Inventory)
+                ));
+            }
             if let Some(stack) = inv.slots[usize::from(slot)] {
                 let rule = elements.get(stack.element);
                 ui.label(format!("{} · {} g", rule.name, stack.mass_grams));
-                ui.add(
-                    egui::DragValue::new(&mut grams)
-                        .range(1..=stack.mass_grams.min(rule.full_cell_grams()))
-                        .suffix(" g"),
-                );
+                if inventory_open {
+                    ui.add(
+                        egui::DragValue::new(&mut grams)
+                            .range(1..=stack.mass_grams.min(rule.full_cell_grams()))
+                            .suffix(" g"),
+                    );
+                } else {
+                    ui.label(format!("Place {grams} g"));
+                }
             } else {
                 ui.label("Empty");
             }
@@ -103,6 +126,7 @@ pub(super) fn inventory_window(
                     grams,
                 });
             }
-        });
+        },
+    );
     Ok(())
 }

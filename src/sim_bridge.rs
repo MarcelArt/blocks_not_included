@@ -95,6 +95,10 @@ pub enum SimCommand {
         sequence: u64,
         aim: SurvivalAim,
     },
+    SelectHotbar {
+        life: u32,
+        selected: u8,
+    },
     SelectCarried {
         life: u32,
         selected: u8,
@@ -768,6 +772,17 @@ fn receive_updates(
             Ok(SimUpdate::ChunkLeftView(pos)) => view.remove(pos),
             Ok(SimUpdate::ActiveRegion(region)) => view.set_active_region(region),
             Ok(SimUpdate::Report(latest)) => *report = *latest,
+            Ok(SimUpdate::CarriedSelection {
+                selected,
+                slot,
+                grams,
+            }) => {
+                if let Some(state) = &mut report.survival {
+                    state.inventory.selected = selected;
+                    state.inventory.hotbar[usize::from(selected)] = slot;
+                    state.inventory.grams = grams;
+                }
+            }
             Ok(SimUpdate::ElementsReplaced(answer)) => {
                 let answer = match answer {
                     Ok(table) => {
@@ -908,6 +923,11 @@ enum SimUpdate {
     /// The Active Region has moved here.
     ActiveRegion(ActiveRegion),
     Report(Box<SimReport>),
+    CarriedSelection {
+        selected: u8,
+        slot: u8,
+        grams: u32,
+    },
     /// The answer to a [`SimCommand::ReplaceElements`]: the table now in use, or why it was
     /// rejected.
     ElementsReplaced(Result<ElementTable, ElementError>),
@@ -1093,22 +1113,44 @@ impl SimThread {
                     }
                 }
             }
+            SimCommand::SelectHotbar { life, selected } => {
+                if !self.frozen
+                    && life == self.life
+                    && selected < 9
+                    && let Some(state) = &mut self.survival
+                {
+                    state.inventory.selected = selected;
+                    let index = state.inventory.hotbar[usize::from(selected)];
+                    if let Some(stack) = state.inventory.slots[usize::from(index)] {
+                        state.inventory.grams = state
+                            .inventory
+                            .grams
+                            .min(stack.mass_grams)
+                            .min(self.sim.elements().get(stack.element).full_cell_grams());
+                    }
+                    let grams = state.inventory.grams;
+                    self.send(SimUpdate::CarriedSelection {
+                        selected,
+                        slot: index,
+                        grams,
+                    });
+                }
+            }
             SimCommand::SelectCarried {
                 life,
                 selected,
                 slot,
                 grams,
-            } if !self.frozen
-                && !self.paused
-                && life == self.life
-                && selected < 9
-                && slot < 36
-                && grams > 0 =>
-            {
+            } if !self.frozen && life == self.life && selected < 9 && slot < 36 && grams > 0 => {
                 if let Some(state) = &mut self.survival {
                     state.inventory.hotbar[usize::from(selected)] = slot;
                     state.inventory.selected = selected;
                     state.inventory.grams = grams;
+                    self.send(SimUpdate::CarriedSelection {
+                        selected,
+                        slot,
+                        grams,
+                    });
                 }
             }
             SimCommand::DigHeld { .. }

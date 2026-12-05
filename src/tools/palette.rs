@@ -1,5 +1,4 @@
-//! The palette: which god tool is in hand, what Place and Spawn fluid put down, and how the heat
-//! brush heats. It is drawn with egui in the top-left corner.
+//! Sandbox hotbar assignment, placement properties and Heat Brush settings.
 
 use std::ops::RangeInclusive;
 
@@ -8,8 +7,8 @@ use bevy_egui::{EguiContexts, egui};
 use sim::{Cell, Element, ElementId, ElementTable, Phase};
 
 use crate::input_policy::InputPolicy;
-use crate::session::Play;
-use crate::settings::{Action, Bindings, Settings, SettingsPage};
+
+use crate::settings::{Action, Bindings, Settings};
 use crate::sim_bridge::Elements;
 
 /// The temperature the palette starts at, in kelvin: 20 °C.
@@ -39,51 +38,19 @@ const BRUSH_RADIUS_RANGE: RangeInclusive<f32> = 0.0..=5.0;
 /// The heat brush's strength range, in kelvin per second. Below 0 it cools.
 const BRUSH_STRENGTH_RANGE: RangeInclusive<f32> = -1_000.0..=1_000.0;
 
-/// A god tool. The Choose actions, by default number keys 1–4, choose one.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+/// Sandbox actions with contextual control hints.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tool {
-    /// Left click turns the Cell in view into Vacuum.
-    #[default]
     Dig,
-    /// Right click puts down a Cell of any Element against the face in view.
     Place,
-    /// Holding the left button shifts the temperature of every Cell near the Cell in view.
     HeatBrush,
-    /// Right click puts down a Cell of gas or liquid against the face in view.
-    SpawnFluid,
-}
-
-impl Tool {
-    pub const ALL: [Tool; 4] = [Tool::Dig, Tool::Place, Tool::HeatBrush, Tool::SpawnFluid];
-
-    pub fn name(self) -> &'static str {
-        match self {
-            Tool::Dig => "Dig",
-            Tool::Place => "Place",
-            Tool::HeatBrush => "Heat brush",
-            Tool::SpawnFluid => "Spawn fluid",
-        }
-    }
-
-    /// Whether this tool can put down a Cell of an Element in `phase`. Dig and the heat brush put
-    /// nothing down.
-    pub fn puts_down(self, phase: Phase) -> bool {
-        match self {
-            Tool::Place => phase != Phase::Vacuum,
-            Tool::SpawnFluid => matches!(phase, Phase::Gas | Phase::Liquid),
-            Tool::Dig | Tool::HeatBrush => false,
-        }
-    }
 }
 
 /// The god tools' settings, as the palette shows them.
 #[derive(Resource, Clone, Debug, PartialEq)]
 pub struct Palette {
-    pub tool: Tool,
-    /// The Cell Place puts down: any Element but Vacuum.
-    pub place: Cell,
-    /// The Cell Spawn fluid puts down: a gas or a liquid.
-    pub spawn: Cell,
+    pub selected: usize,
+    pub slots: [Cell; 9],
     /// How far the heat brush reaches from the centre of the Cell in view, in metres.
     pub brush_radius: f32,
     /// How fast the heat brush warms the Cells it reaches, in kelvin per second. Below 0 it cools
@@ -92,24 +59,29 @@ pub struct Palette {
 }
 
 impl Palette {
-    /// Digging, with Place set to the first solid in `elements` and Spawn fluid to the first
-    /// liquid, or gas if there is none, each as [`cell_of`] makes them at 20 °C. Without such an
-    /// Element, a tool puts down Vacuum.
+    /// The first slot starts with a solid. Remaining slots offer the other Elements in table order.
     pub fn new(elements: &ElementTable) -> Self {
-        let first = |phase: Phase| {
+        let offered = || {
             elements
                 .iter()
-                .find(|(_, element)| element.phase == phase)
-                .map(|(id, _)| id)
+                .filter(|(_, element)| element.phase != Phase::Vacuum)
         };
-        let place = first(Phase::Solid).unwrap_or(ElementId::VACUUM);
-        let spawn = first(Phase::Liquid)
-            .or_else(|| first(Phase::Gas))
-            .unwrap_or(ElementId::VACUUM);
+        let first = offered()
+            .find(|(_, element)| element.phase == Phase::Solid)
+            .or_else(|| offered().next())
+            .map_or(ElementId::VACUUM, |(id, _)| id);
+        let mut others = offered().map(|(id, _)| id).filter(|id| *id != first);
+        let slots = std::array::from_fn(|index| {
+            let id = if index == 0 {
+                first
+            } else {
+                others.next().unwrap_or(first)
+            };
+            cell_of(id, ROOM_TEMPERATURE_K, elements)
+        });
         Self {
-            tool: Tool::Dig,
-            place: cell_of(place, ROOM_TEMPERATURE_K, elements),
-            spawn: cell_of(spawn, ROOM_TEMPERATURE_K, elements),
+            selected: 0,
+            slots,
             brush_radius: 1.5,
             brush_strength: 100.0,
         }
@@ -177,70 +149,43 @@ pub(super) fn draw_palette(
     mut contexts: EguiContexts,
     mut palette: ResMut<Palette>,
     elements: Res<Elements>,
-    (settings, page): (Res<Settings>, Res<SettingsPage>),
-    policy: Res<InputPolicy>,
-    play: Res<State<Play>>,
+    settings: Res<Settings>,
+    mut policy: ResMut<InputPolicy>,
 ) -> Result {
     let bindings = &settings.bindings;
-    let captured = policy.gameplay;
-    // Only mark the palette changed when a widget changes it.
     let mut edited = palette.clone();
-    egui::Window::new("God tools")
-        .anchor(egui::Align2::LEFT_TOP, [8.0, 8.0])
-        .resizable(false)
-        .collapsible(false)
-        .interactable(!captured)
-        .show(contexts.ctx_mut()?, |ui| {
-            ui.horizontal(|ui| {
-                for tool in Tool::ALL {
-                    ui.selectable_value(&mut edited.tool, tool, tool_button(tool, bindings));
-                }
-            });
-            ui.separator();
-            match edited.tool {
-                Tool::Dig => {}
-                Tool::Place => {
-                    cell_picker(ui, &mut edited.place, Tool::Place, &elements);
-                }
-                Tool::HeatBrush => {
-                    ui.add(
-                        egui::Slider::new(&mut edited.brush_radius, BRUSH_RADIUS_RANGE)
-                            .step_by(0.5)
-                            .suffix(" m")
-                            .text("Radius"),
-                    );
-                    ui.add(
-                        egui::Slider::new(&mut edited.brush_strength, BRUSH_STRENGTH_RANGE)
-                            .suffix(" K/s")
-                            .text("Strength"),
-                    );
-                }
-                Tool::SpawnFluid => {
-                    cell_picker(ui, &mut edited.spawn, Tool::SpawnFluid, &elements);
-                }
-            }
-            ui.label(tool_hint(edited.tool, bindings));
-            ui.separator();
-            ui.weak(if captured {
-                "Hold Alt to use this panel."
-            } else if *play.get() == Play::Running {
-                "Release Alt to aim again."
-            } else if page.is_open() {
-                "Esc goes back to the pause menu."
+    super::hotbar_window(
+        contexts.ctx_mut()?,
+        "Sandbox palette",
+        &mut policy,
+        |ui, inventory_open| {
+            super::hotbar_selector(ui, &mut edited.selected, bindings);
+            let cell = &mut edited.slots[edited.selected];
+            if inventory_open {
+                cell_picker(ui, cell, &elements);
+                ui.label(tool_hint(Tool::HeatBrush, bindings));
+                ui.add(
+                    egui::Slider::new(&mut edited.brush_radius, BRUSH_RADIUS_RANGE)
+                        .step_by(0.5)
+                        .suffix(" m")
+                        .text("Radius"),
+                );
+                ui.add(
+                    egui::Slider::new(&mut edited.brush_strength, BRUSH_STRENGTH_RANGE)
+                        .suffix(" K/s")
+                        .text("Strength"),
+                );
             } else {
-                "Esc resumes the World."
-            });
-        });
+                ui.label(&elements.get(cell.element).name);
+                ui.weak(format!(
+                    "{} opens the palette",
+                    bindings.label(Action::Inventory)
+                ));
+            }
+        },
+    );
     palette.set_if_neq(edited);
     Ok(())
-}
-
-/// A tool's button in the palette: the tool, after what chooses it, such as "1 Dig".
-fn tool_button(tool: Tool, bindings: &Bindings) -> String {
-    match bindings.inputs(Action::choose(tool)) {
-        [] => tool.name().to_owned(),
-        _ => format!("{} {}", bindings.label(Action::choose(tool)), tool.name()),
-    }
 }
 
 /// How to use `tool`, as the palette says it under the tool's settings: "Left Mouse digs out the
@@ -257,18 +202,17 @@ pub fn tool_hint(tool: Tool, bindings: &Bindings) -> String {
         Tool::HeatBrush => format!(
             "Hold {input} to heat the Cells around the one in view. Below 0 K/s it cools them."
         ),
-        Tool::SpawnFluid => format!("{input} spawns it against the face in view."),
     }
 }
 
 /// The Element, Mass and temperature of the Cell `tool` puts down.
-fn cell_picker(ui: &mut egui::Ui, cell: &mut Cell, tool: Tool, elements: &ElementTable) {
+fn cell_picker(ui: &mut egui::Ui, cell: &mut Cell, elements: &ElementTable) {
     egui::ComboBox::from_label("Element")
         .selected_text(elements.get(cell.element).name.as_str())
         .show_ui(ui, |ui| {
             let offered = elements
                 .iter()
-                .filter(|(_, element)| tool.puts_down(element.phase));
+                .filter(|(_, element)| element.phase != Phase::Vacuum);
             for (id, element) in offered {
                 let chosen = id == cell.element;
                 if ui.selectable_label(chosen, element.name.as_str()).clicked() && !chosen {
@@ -391,12 +335,12 @@ mod tests {
     }
 
     #[test]
-    fn a_new_palette_places_the_first_solid_and_spawns_the_first_liquid() {
+    fn a_new_palette_selects_a_solid_and_offers_gases_and_liquids() {
         let elements = elements();
         let palette = Palette::new(&elements);
-        assert_eq!(palette.tool, Tool::Dig);
-        assert_eq!(palette.place.element, id(&elements, "Ice"));
-        assert_eq!(palette.spawn.element, id(&elements, "Water"));
+        assert_eq!(palette.selected, 0);
+        assert_eq!(palette.slots[0].element, id(&elements, "Ice"));
+        assert_eq!(palette.slots[2].element, id(&elements, "Water"));
     }
 
     #[test]

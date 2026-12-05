@@ -5,11 +5,8 @@
 //!
 //! # Conflicts
 //!
-//! Each action applies in a [`Context`]: in which movement modes, and with which god tool in hand.
-//! Two actions conflict when they share an input and their contexts overlap, so that one press
-//! would do both. Actions that never apply at once may share an input. By default, Dig and the
-//! heat brush share the left mouse button, as only one tool is ever in hand, and Fly down, used
-//! only in flight, shares Shift with Sneak, used only on foot.
+//! Actions may share an input when their movement modes never overlap. For example, Fly down
+//! and Sneak share Shift. Dig, Place and the Sandbox Heat Brush can all act in the same mode.
 //!
 //! Some keys can't be bound at all. Esc pauses and Alt frees the cursor ([`RESERVED_KEYS`]). The
 //! debug panel's keys keep their keys too ([`FIXED_SHORTCUTS`]): they work in every context, so
@@ -174,23 +171,27 @@ pub enum Action {
     /// Flies downward.
     Descend,
     CycleOverlay,
-    ChooseDig,
-    ChoosePlace,
-    ChooseHeatBrush,
-    ChooseSpawnFluid,
-    /// Uses Dig, while it is in hand.
+    Hotbar1,
+    Hotbar2,
+    Hotbar3,
+    Hotbar4,
+    Hotbar5,
+    Hotbar6,
+    Hotbar7,
+    Hotbar8,
+    Hotbar9,
+    Inventory,
+    /// Digs the targeted Cell.
     Dig,
-    /// Uses Place, while it is in hand.
+    /// Places the selected hotbar material.
     Place,
-    /// Uses the heat brush, while it is in hand, for as long as the input is held.
+    /// Uses the Heat Brush in Sandbox for as long as the input is held.
     HeatBrush,
-    /// Uses Spawn fluid, while it is in hand.
-    SpawnFluid,
 }
 
 impl Action {
     /// Every action, in the order Settings lists them.
-    pub const ALL: [Action; 17] = [
+    pub const ALL: [Action; 22] = [
         Action::MoveForward,
         Action::MoveBack,
         Action::MoveLeft,
@@ -199,34 +200,40 @@ impl Action {
         Action::Run,
         Action::Sneak,
         Action::Descend,
-        Action::ChooseDig,
-        Action::ChoosePlace,
-        Action::ChooseHeatBrush,
-        Action::ChooseSpawnFluid,
+        Action::Hotbar1,
+        Action::Hotbar2,
+        Action::Hotbar3,
+        Action::Hotbar4,
+        Action::Hotbar5,
+        Action::Hotbar6,
+        Action::Hotbar7,
+        Action::Hotbar8,
+        Action::Hotbar9,
+        Action::Inventory,
         Action::Dig,
         Action::Place,
         Action::HeatBrush,
-        Action::SpawnFluid,
         Action::CycleOverlay,
     ];
 
-    /// The action that chooses `tool`.
-    pub fn choose(tool: Tool) -> Action {
-        match tool {
-            Tool::Dig => Action::ChooseDig,
-            Tool::Place => Action::ChoosePlace,
-            Tool::HeatBrush => Action::ChooseHeatBrush,
-            Tool::SpawnFluid => Action::ChooseSpawnFluid,
-        }
-    }
+    pub const HOTBAR: [Action; 9] = [
+        Action::Hotbar1,
+        Action::Hotbar2,
+        Action::Hotbar3,
+        Action::Hotbar4,
+        Action::Hotbar5,
+        Action::Hotbar6,
+        Action::Hotbar7,
+        Action::Hotbar8,
+        Action::Hotbar9,
+    ];
 
-    /// The action that uses `tool` while it is in hand.
+    /// The action bound to this Sandbox tool.
     pub fn use_tool(tool: Tool) -> Action {
         match tool {
             Tool::Dig => Action::Dig,
             Tool::Place => Action::Place,
             Tool::HeatBrush => Action::HeatBrush,
-            Tool::SpawnFluid => Action::SpawnFluid,
         }
     }
 
@@ -242,14 +249,19 @@ impl Action {
             Action::Sneak => "sneak",
             Action::Descend => "descend",
             Action::CycleOverlay => "cycle_overlay",
-            Action::ChooseDig => "choose_dig",
-            Action::ChoosePlace => "choose_place",
-            Action::ChooseHeatBrush => "choose_heat_brush",
-            Action::ChooseSpawnFluid => "choose_spawn_fluid",
+            Action::Hotbar1 => "hotbar_1",
+            Action::Hotbar2 => "hotbar_2",
+            Action::Hotbar3 => "hotbar_3",
+            Action::Hotbar4 => "hotbar_4",
+            Action::Hotbar5 => "hotbar_5",
+            Action::Hotbar6 => "hotbar_6",
+            Action::Hotbar7 => "hotbar_7",
+            Action::Hotbar8 => "hotbar_8",
+            Action::Hotbar9 => "hotbar_9",
+            Action::Inventory => "inventory",
             Action::Dig => "dig",
             Action::Place => "place",
             Action::HeatBrush => "heat_brush",
-            Action::SpawnFluid => "spawn_fluid",
         }
     }
 
@@ -270,14 +282,19 @@ impl Action {
             Action::Sneak => "Sneak",
             Action::Descend => "Fly down",
             Action::CycleOverlay => "Cycle the Overlays",
-            Action::ChooseDig => "Choose Dig",
-            Action::ChoosePlace => "Choose Place",
-            Action::ChooseHeatBrush => "Choose Heat brush",
-            Action::ChooseSpawnFluid => "Choose Spawn fluid",
+            Action::Hotbar1 => "Hotbar 1",
+            Action::Hotbar2 => "Hotbar 2",
+            Action::Hotbar3 => "Hotbar 3",
+            Action::Hotbar4 => "Hotbar 4",
+            Action::Hotbar5 => "Hotbar 5",
+            Action::Hotbar6 => "Hotbar 6",
+            Action::Hotbar7 => "Hotbar 7",
+            Action::Hotbar8 => "Hotbar 8",
+            Action::Hotbar9 => "Hotbar 9",
+            Action::Inventory => "Inventory or palette",
             Action::Dig => "Dig",
             Action::Place => "Place",
             Action::HeatBrush => "Heat brush",
-            Action::SpawnFluid => "Spawn fluid",
         }
     }
 
@@ -286,20 +303,7 @@ impl Action {
         match self {
             Action::Descend => Context::flying(),
             Action::Run | Action::Sneak => Context::walking(),
-            Action::Dig => Context::holding(Tool::Dig),
-            Action::Place => Context::holding(Tool::Place),
-            Action::HeatBrush => Context::holding(Tool::HeatBrush),
-            Action::SpawnFluid => Context::holding(Tool::SpawnFluid),
-            Action::MoveForward
-            | Action::MoveBack
-            | Action::MoveLeft
-            | Action::MoveRight
-            | Action::Jump
-            | Action::CycleOverlay
-            | Action::ChooseDig
-            | Action::ChoosePlace
-            | Action::ChooseHeatBrush
-            | Action::ChooseSpawnFluid => Context::ALWAYS,
+            _ => Context::ALWAYS,
         }
     }
 
@@ -315,12 +319,19 @@ impl Action {
             Action::Run => Input::Key(KeyCode::ControlLeft).with_twin(),
             Action::Sneak | Action::Descend => Input::Key(KeyCode::ShiftLeft).with_twin(),
             Action::CycleOverlay => key(KeyCode::KeyO),
-            Action::ChooseDig => key(KeyCode::Digit1),
-            Action::ChoosePlace => key(KeyCode::Digit2),
-            Action::ChooseHeatBrush => key(KeyCode::Digit3),
-            Action::ChooseSpawnFluid => key(KeyCode::Digit4),
-            Action::Dig | Action::HeatBrush => vec![Input::Mouse(MouseButton::Left)],
-            Action::Place | Action::SpawnFluid => vec![Input::Mouse(MouseButton::Right)],
+            Action::Hotbar1 => key(KeyCode::Digit1),
+            Action::Hotbar2 => key(KeyCode::Digit2),
+            Action::Hotbar3 => key(KeyCode::Digit3),
+            Action::Hotbar4 => key(KeyCode::Digit4),
+            Action::Hotbar5 => key(KeyCode::Digit5),
+            Action::Hotbar6 => key(KeyCode::Digit6),
+            Action::Hotbar7 => key(KeyCode::Digit7),
+            Action::Hotbar8 => key(KeyCode::Digit8),
+            Action::Hotbar9 => key(KeyCode::Digit9),
+            Action::Inventory => key(KeyCode::KeyE),
+            Action::HeatBrush => key(KeyCode::KeyH),
+            Action::Dig => vec![Input::Mouse(MouseButton::Left)],
+            Action::Place => vec![Input::Mouse(MouseButton::Right)],
         }
     }
 
@@ -332,21 +343,16 @@ impl Action {
     }
 }
 
-/// When an action applies: in which movement modes, and with which god tools in hand.
+/// The movement modes in which an action applies.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Context {
     /// One bit for each [`MoveMode`].
     modes: u8,
-    /// One bit for each [`Tool`].
-    tools: u8,
 }
 
 impl Context {
-    /// In every movement mode, with any tool in hand.
-    pub const ALWAYS: Context = Context {
-        modes: u8::MAX,
-        tools: u8::MAX,
-    };
+    /// In every movement mode.
+    pub const ALWAYS: Context = Context { modes: u8::MAX };
 
     /// Only while walking: on foot or swimming, rather than flying.
     pub fn walking() -> Context {
@@ -361,26 +367,12 @@ impl Context {
     fn in_mode(mode: MoveMode) -> Context {
         Context {
             modes: 1 << mode as u8,
-            ..Context::ALWAYS
         }
     }
 
-    /// Only with `tool` in hand.
-    pub fn holding(tool: Tool) -> Context {
-        let bit = Tool::ALL
-            .iter()
-            .position(|t| *t == tool)
-            .expect("every tool is in ALL");
-        Context {
-            tools: 1 << bit,
-            ..Context::ALWAYS
-        }
-    }
-
-    /// Whether some moment falls in both: a movement mode both apply in, with a tool in hand that
-    /// both apply with.
+    /// Whether the actions can apply in the same movement mode.
     pub fn overlaps(self, other: Context) -> bool {
-        self.modes & other.modes != 0 && self.tools & other.tools != 0
+        self.modes & other.modes != 0
     }
 }
 
@@ -394,7 +386,10 @@ pub const RESERVED_KEYS: [(KeyCode, &str); 3] = [
 /// Shortcuts whose keys can't be rebound or bound to anything else: the debug panel's.
 pub const FIXED_SHORTCUTS: [(KeyCode, &str); 3] = [
     (debug_panel::PANEL_KEY, "showing the debug panel"),
-    (debug_panel::CLOCK_KEY, "stopping and starting the debug clock"),
+    (
+        debug_panel::CLOCK_KEY,
+        "stopping and starting the debug clock",
+    ),
     (debug_panel::STEP_KEY, "running one Tick of the debug clock"),
 ];
 
@@ -571,7 +566,10 @@ pub fn inputs_label(inputs: &[Input]) -> Option<String> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BindingsError {
     /// `action` is bound to an input nothing may be bound to.
-    Refused { action: Action, refusal: Refusal },
+    Refused {
+        action: Action,
+        refusal: Refusal,
+    },
     Conflict(Conflict),
 }
 
@@ -605,9 +603,14 @@ impl ActionInput<'_> {
 
     /// Whether an input bound to `action` was pressed this frame.
     pub fn just_pressed(&self, action: Action) -> bool {
+        self.shortcut_pressed(action, false)
+    }
+
+    /// A focused UI consumes pointer presses, including mouse-bound shortcuts.
+    pub fn shortcut_pressed(&self, action: Action, pointer_captured: bool) -> bool {
         self.inputs(action).any(|input| match input {
             Input::Key(key) => self.keys.just_pressed(key),
-            Input::Mouse(button) => self.mouse.just_pressed(button),
+            Input::Mouse(button) => !pointer_captured && self.mouse.just_pressed(button),
         })
     }
 

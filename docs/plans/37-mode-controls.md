@@ -21,4 +21,4 @@ Use the same inventory key and mouse buttons naturally in either mode.
 
 ## Done when
 
-- [ ] Both modes support remapping and all nine selections through normal game input.
+- [x] Both modes support remapping and all nine selections through normal game input.
