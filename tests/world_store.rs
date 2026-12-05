@@ -142,8 +142,9 @@ fn fresh_save(seed: u64) -> WorldSave {
         chunks,
     };
     WorldSave {
-        daylight: Default::default(),
         capture: SimCapture {
+            sandbox_body: Default::default(),
+            daylight: Default::default(),
             survival: None,
             checkpoint,
             elements: elements.clone(),
@@ -511,8 +512,9 @@ fn a_saved_simulation_restores_from_its_loaded_save() {
     let checkpoint = sim.checkpoint();
     assert_eq!(checkpoint.chunks[&dug].contents, ChunkContents::Vacuum);
     let save = WorldSave {
-        daylight: Default::default(),
         capture: SimCapture {
+            sandbox_body: Default::default(),
+            daylight: Default::default(),
             survival: None,
             checkpoint: checkpoint.clone(),
             elements,
@@ -528,6 +530,8 @@ fn a_saved_simulation_restores_from_its_loaded_save() {
     let loaded = release_store(dir.path()).load(&id).expect("loaded").save;
     assert_same(&loaded, &save);
     let SimCapture {
+        sandbox_body: _,
+        daylight: _,
         survival: _,
         checkpoint: loaded_checkpoint,
         elements,
@@ -706,14 +710,14 @@ fn unsupported_format_and_rule_revisions_are_refused_without_a_write() {
             old,
             Incompatibility::Format {
                 saved: 1,
-                supported: 6,
+                supported: 7,
             },
         ),
         (
             future_format,
             Incompatibility::Format {
                 saved: 99,
-                supported: 6,
+                supported: 7,
             },
         ),
         (
@@ -1223,10 +1227,10 @@ fn daylight_resumes_at_dusk() {
     let store = dev_store(folder.path());
     let mut save = changed_save(SEED);
     let tick = save.capture.checkpoint.tick_count;
-    save.daylight.set_local_tick(tick, 4500); // 18:00 of a 6000-Tick day.
+    save.capture.daylight.set_local_tick(tick, 4500); // 18:00 of a 6000-Tick day.
     let world = store.create("Dusk", &save, at(0)).unwrap();
     let loaded = store.load(&world.id).unwrap().save;
-    assert_eq!(loaded.daylight.local_tick(tick), 4500);
+    assert_eq!(loaded.capture.daylight.local_tick(tick), 4500);
     assert_same(&loaded, &save);
 }
 

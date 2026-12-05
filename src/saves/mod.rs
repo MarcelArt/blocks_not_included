@@ -127,7 +127,6 @@ impl PlayerState {
 /// Everything a World's save holds besides what the catalog lists.
 #[derive(Clone, Debug, PartialEq)]
 pub struct WorldSave {
-    pub daylight: crate::daylight::DaylightClock,
     /// The simulation, its rules, and what its terrain comes from. Its `generation` must be set:
     /// a World's terrain comes from its World Seed.
     pub capture: SimCapture,
@@ -423,7 +422,7 @@ impl WorldStore {
             name.to_owned(),
             generation.seed,
             GameMode::from_survival(save.capture.survival),
-            save.daylight,
+            save.capture.daylight,
             millis(now),
             &body,
         );
@@ -509,7 +508,7 @@ impl WorldStore {
             committed.name,
             generation.seed,
             committed.mode,
-            save.daylight,
+            save.capture.daylight,
             millis(now),
             &body,
         );

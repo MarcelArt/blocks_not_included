@@ -6,11 +6,14 @@
 //! buttons do the same while Alt holds the cursor free. While the World is paused, the clock
 //! can't be changed: it stays as it was, to carry on as before once the World resumes.
 
+pub mod console;
+
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use bevy_egui::{EguiContexts, EguiPrimaryContextPass, egui};
 
 use crate::input_policy::InputPolicy;
+use crate::player::Gravity;
 use crate::readout::group_thousands;
 use crate::session::{Play, Session, SessionSystems};
 use crate::sim_bridge::{SimBridge, SimCommand, SimReport, TickRate};
@@ -39,8 +42,11 @@ impl Plugin for DebugPanelPlugin {
             // Each World's clock starts running.
             .add_systems(
                 OnEnter(Session::Open),
-                (|mut clock: ResMut<SimClock>| *clock = SimClock::default())
-                    .in_set(SessionSystems::Build),
+                (|mut clock: ResMut<SimClock>, mut commands: Commands| {
+                    *clock = SimClock::default();
+                    commands.insert_resource(Console::default());
+                })
+                .in_set(SessionSystems::Build),
             )
             .add_systems(
                 Update,
@@ -55,7 +61,7 @@ impl Plugin for DebugPanelPlugin {
             )
             .add_systems(
                 EguiPrimaryContextPass,
-                draw_panel.run_if(in_state(Session::Open)),
+                (draw_panel, draw_console).run_if(in_state(Session::Open)),
             );
     }
 }
@@ -161,7 +167,11 @@ fn draw_panel(
     mut contexts: EguiContexts,
     panel: Res<DebugPanel>,
     report: Res<SimReport>,
-    (rate, mut daylight): (Res<TickRate>, ResMut<crate::daylight::DaylightClock>),
+    (rate, daylight, gravity): (
+        Res<TickRate>,
+        Res<crate::daylight::DaylightClock>,
+        Res<Gravity>,
+    ),
     files: Res<SimFileStatus>,
     mut clock: Clock,
     policy: Res<InputPolicy>,
@@ -187,12 +197,12 @@ fn draw_panel(
                     format!("{:02}:{:02}", value as u64 / 60, value as u64 % 60)
                 });
             if ui.add_enabled(world_runs, slider).changed() {
-                daylight.set_local_tick(
-                    report.tick,
-                    (minutes * crate::daylight::TICKS_PER_DAY).div_ceil(1440),
-                );
+                clock.bridge.send(SimCommand::Console(
+                    console::WorkerControl::Time(Some(minutes as u32)),
+                    None,
+                ));
             }
-            stats_grid(ui, &report, rate.0, clock.paused());
+            stats_grid(ui, &report, rate.0, clock.paused(), gravity.0);
             ui.horizontal(|ui| {
                 let running = !clock.paused();
                 for (label, enabled, chosen) in [
@@ -231,7 +241,13 @@ fn draw_panel(
 }
 
 /// Rows for the clock, the Ticks, Mass and the Chunks.
-fn stats_grid(ui: &mut egui::Ui, report: &SimReport, ticks_per_second: f64, paused: bool) {
+fn stats_grid(
+    ui: &mut egui::Ui,
+    report: &SimReport,
+    ticks_per_second: f64,
+    paused: bool,
+    gravity: f32,
+) {
     let stats = &report.stats;
     let rows = [
         (
@@ -239,6 +255,28 @@ fn stats_grid(ui: &mut egui::Ui, report: &SimReport, ticks_per_second: f64, paus
             if paused { "Stopped" } else { "Running" }.to_owned(),
         ),
         ("Tick", group_thousands(&report.tick.to_string())),
+        ("Gravity", format!("{gravity} m/s²")),
+        (
+            "Health",
+            format!(
+                "{} HP",
+                report
+                    .survival
+                    .map_or(report.sandbox_body.health, |s| s.vitals.health)
+            ),
+        ),
+        (
+            "Body temperature",
+            format!(
+                "{:.2} K",
+                report
+                    .survival
+                    .map_or(report.sandbox_body.temperature_k, |s| s
+                        .vitals
+                        .temperature_k)
+            ),
+        ),
+        ("Target Ticks per second", report.target_rate.to_string()),
         ("Ticks per second", format!("{ticks_per_second:.1}")),
         (
             "Last Tick took",
@@ -270,6 +308,90 @@ fn format_kilograms(grams: u64) -> String {
     format!("{whole}.{:03} kg", grams % 1_000)
 }
 
+#[derive(Resource, Default)]
+struct Console {
+    line: String,
+    output: String,
+    reply: Option<crossbeam_channel::Receiver<String>>,
+    opened: bool,
+}
+
+fn draw_console(
+    mut contexts: EguiContexts,
+    mut console: ResMut<Console>,
+    mut gravity: ResMut<Gravity>,
+    mut clock: Clock,
+    policy: Res<InputPolicy>,
+) -> Result {
+    use console::{Command, WorkerControl};
+    if policy.panel != Some(crate::input_policy::InputPanel::Console) {
+        console.opened = false;
+        return Ok(());
+    }
+    if let Some(reply) = &console.reply
+        && let Ok(value) = reply.try_recv()
+    {
+        console.output = value;
+        console.reply = None;
+    }
+    let mut submit = false;
+    egui::Window::new("Debug Console")
+        .collapsible(false)
+        .show(contexts.ctx_mut()?, |ui| {
+            ui.label(console::HELP);
+            let field = ui.text_edit_singleline(&mut console.line);
+            if !console.opened {
+                field.request_focus();
+                console.opened = true;
+            }
+            submit = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            if submit {
+                field.request_focus();
+            }
+            ui.label(&console.output);
+            ui.weak("Esc closes the console");
+        });
+    if submit {
+        console.reply = None;
+        let line = std::mem::take(&mut console.line);
+        let control = match console::parse(&line) {
+            Err(error) => {
+                console.output = format!("Invalid command. {error}");
+                return Ok(());
+            }
+            Ok(Command::Help) => {
+                console.output = console::HELP.into();
+                return Ok(());
+            }
+            Ok(Command::Gravity(value)) => {
+                if let Some(g) = value {
+                    gravity.0 = g;
+                }
+                console.output = format!("{} m/s²", gravity.0);
+                return Ok(());
+            }
+            Ok(Command::Worker(control)) => control,
+            Ok(command) => {
+                let action = match command {
+                    Command::Pause => ClockAction::Pause,
+                    Command::Resume => ClockAction::Resume,
+                    Command::Step if clock.paused() => ClockAction::Step,
+                    _ => {
+                        console.output = "Pause the clock before stepping".into();
+                        return Ok(());
+                    }
+                };
+                clock.apply(action);
+                WorkerControl::Status
+            }
+        };
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        clock.bridge.send(SimCommand::Console(control, Some(tx)));
+        console.reply = Some(rx);
+        console.output.clear();
+    }
+    Ok(())
+}
 #[cfg(test)]
 mod tests {
     use super::*;

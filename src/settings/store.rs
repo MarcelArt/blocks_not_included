@@ -257,6 +257,7 @@ fn read_controls(
     invalid: &mut impl FnMut(&str, String),
 ) -> Bindings {
     let mut bindings = Bindings::default();
+    let console_missing = !controls.contains_key(Action::Console.name());
     for (name, raw) in controls {
         let setting = format!("controls: {name}");
         let action = match (legacy, name.as_str()) {
@@ -281,6 +282,14 @@ fn read_controls(
                 None => bindings.set(action, inputs),
             },
             Err(error) => invalid(&setting, error.to_string()),
+        }
+    }
+    if console_missing {
+        // Older settings may already use the new console shortcut.
+        for input in Action::Console.default_inputs() {
+            if !bindings.conflicts(Action::Console, &[input]).is_empty() {
+                bindings.remove(Action::Console, input);
+            }
         }
     }
     if legacy {

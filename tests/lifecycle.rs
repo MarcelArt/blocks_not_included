@@ -1299,9 +1299,12 @@ fn reopening_a_world_resumes_its_local_time_at_dusk() {
     let world = new_game(&mut app, "Dusk", Some(42));
     pause(&mut app);
     let saved_tick = tick(&app);
-    app.world_mut()
-        .resource_mut::<DaylightClock>()
-        .set_local_tick(saved_tick, 4500);
+    app.world()
+        .resource::<blocks_not_included::sim_bridge::SimBridge>()
+        .send(blocks_not_included::sim_bridge::SimCommand::Console(
+            blocks_not_included::debug_panel::console::WorkerControl::Time(Some(1080)),
+            None,
+        ));
     return_to_menu(&mut app);
     let saved = store(&app).load(&world.id).unwrap().save;
     assert_eq!(saved.capture.checkpoint.tick_count, saved_tick);
@@ -1314,4 +1317,66 @@ fn reopening_a_world_resumes_its_local_time_at_dusk() {
             .local_tick(tick(&app)),
         (4500 + elapsed) % 6000
     );
+}
+
+#[test]
+fn console_values_round_trip_in_each_mode_and_pacing_and_gravity_reset() {
+    use blocks_not_included::debug_panel::console::WorkerControl::*;
+    use blocks_not_included::player::Gravity;
+    use blocks_not_included::sim_bridge::{SimBridge, SimCommand};
+    use std::time::Duration;
+    let ask = |app: &App, control| {
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        app.world()
+            .resource::<SimBridge>()
+            .send(SimCommand::Console(control, Some(tx)));
+        rx.recv_timeout(Duration::from_secs(10))
+            .expect("worker answered")
+    };
+    for mode in [GameMode::Sandbox, GameMode::Survival] {
+        let dir = TempDir::new("console");
+        let mut app = lifecycle_app(&dir.0, &Writes::default(), &Wall::default());
+        let world = new_game_mode(&mut app, "Console", Some(7), mode);
+        pause(&mut app);
+        let at = tick(&app);
+        app.world_mut().resource_mut::<Gravity>().0 = 8.;
+        for (set, get, expected) in [
+            (Health(Some(72)), Health(None), "72 HP"),
+            (Temperature(Some(312.)), Temperature(None), "312 K"),
+            (Rate(Some(40.)), Rate(None), "40 Ticks/s"),
+            (Time(Some(1080)), Time(None), "18:00"),
+        ] {
+            assert_eq!(ask(&app, set), expected);
+            assert_eq!(ask(&app, get), expected);
+        }
+        app.update();
+        assert_eq!(tick(&app), at);
+        assert_eq!(
+            app.world()
+                .resource::<blocks_not_included::daylight::DaylightClock>()
+                .local_tick(at),
+            4500
+        );
+        return_to_menu(&mut app);
+        let saved = store(&app).load(&world.id).unwrap().save;
+        let (hp, temp) = match saved.capture.survival {
+            Some(state) => (state.vitals.health, state.vitals.temperature_k),
+            None => (
+                saved.capture.sandbox_body.health,
+                saved.capture.sandbox_body.temperature_k,
+            ),
+        };
+        assert_eq!((hp, temp), (72, 312.));
+        menu_idle(&mut app);
+        act(&mut app, MenuAction::LoadGame(world.id));
+        update_until(&mut app, "the worker starts", |app| {
+            app.world().contains_resource::<SimBridge>()
+        });
+        app.world().resource::<SimBridge>().send(SimCommand::Pause);
+        assert_eq!(ask(&app, Health(None)), "72 HP");
+        assert_eq!(ask(&app, Temperature(None)), "312 K");
+        assert_eq!(ask(&app, Time(None)), "18:00");
+        assert_eq!(ask(&app, Rate(None)), "5 Ticks/s");
+        assert_eq!(app.world().resource::<Gravity>().0, 25.);
+    }
 }

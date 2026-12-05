@@ -84,7 +84,6 @@ pub enum SessionSystems {
 
 /// What a World opens from: its simulation, and the player as saved, if it was.
 pub struct WorldStart {
-    pub daylight: crate::daylight::DaylightClock,
     pub sim: SimStart,
     /// The player as saved, held where they were until the Chunks around them load. `None` for a
     /// new World, whose player spawns on the ground below the simulation's starting focus.
@@ -126,20 +125,11 @@ impl WorldStart {
         }
         let player = PlayerState::new(Body::standing_at(feet_in(feet)), spawn_facing());
         let (sim, capture) = sim.capture_before_start();
-        let daylight = Default::default();
         let start = Self {
-            daylight,
             sim,
             player: Some(player),
         };
-        Ok((
-            start,
-            WorldSave {
-                capture,
-                player,
-                daylight,
-            },
-        ))
+        Ok((start, WorldSave { capture, player }))
     }
 
     /// The World `save` holds, with its terrain generated from its World Seed and the
@@ -148,11 +138,7 @@ impl WorldStart {
     /// This checks and restores the capture, regenerating the Active Region's untouched Chunks at
     /// about 8 ms each (step 16), so a caller may prefer to build it on another thread.
     pub fn load_game(save: WorldSave) -> Result<Self, LoadError> {
-        let WorldSave {
-            capture,
-            player,
-            daylight,
-        } = save;
+        let WorldSave { capture, player } = save;
         let generator = capture
             .generation
             .as_ref()
@@ -162,7 +148,6 @@ impl WorldStart {
         let sim =
             SimStart::restored(capture, Box::new(generator)).map_err(LoadError::Checkpoint)?;
         Ok(Self {
-            daylight,
             sim,
             player: Some(player),
         })
@@ -205,11 +190,7 @@ impl Command for OpenWorld {
     type Out = ();
 
     fn apply(self, world: &mut World) {
-        let WorldStart {
-            sim,
-            player,
-            daylight,
-        } = self.0;
+        let WorldStart { sim, player } = self.0;
         if world
             .get_resource::<State<Session>>()
             .is_some_and(|session| *session.get() == Session::Open)
@@ -218,7 +199,6 @@ impl Command for OpenWorld {
         }
         world.insert_resource(PendingSim(Mutex::new(sim)));
         world.insert_resource(PlayerStart(player));
-        world.insert_resource(daylight);
         world
             .resource_mut::<NextState<Session>>()
             .set(Session::Open);
@@ -252,7 +232,6 @@ impl Plugin for SessionPlugin {
             )
             .add_systems(OnExit(Session::Open), |mut commands: Commands| {
                 commands.remove_resource::<PlayerStart>();
-                commands.remove_resource::<crate::daylight::DaylightClock>();
             })
             .add_systems(
                 OnExit(Play::Running),

@@ -119,7 +119,6 @@ fn app_starting(start: SimStart) -> App {
     let mut app = App::new();
     app.add_plugins((MinimalPlugins, StatesPlugin, SessionPlugin, SimBridgePlugin));
     app.world_mut().commands().queue(OpenWorld(WorldStart {
-        daylight: Default::default(),
         sim: start,
         player: None,
     }));
@@ -534,11 +533,16 @@ fn a_restored_simulation_carries_on_through_the_bridge_as_the_captured_one_does(
     let restored = SimStart::restored(captured, Box::new(VacuumSource)).expect("restored");
     let mut resumed = paused_app(app_starting(restored));
     // Identical gas and terrain fixtures, one at noon and one at midnight.
-    for (app, local) in [(&mut played, 3000), (&mut resumed, 0)] {
-        let completed = tick(app);
-        app.world_mut()
-            .resource_mut::<blocks_not_included::daylight::DaylightClock>()
-            .set_local_tick(completed, local);
+    for (app, local, rate) in [(&mut played, 720, 0.5), (&mut resumed, 0, 60.)] {
+        use blocks_not_included::debug_panel::console::WorkerControl;
+        send(
+            app,
+            SimCommand::Console(WorkerControl::Time(Some(local)), None),
+        );
+        send(
+            app,
+            SimCommand::Console(WorkerControl::Rate(Some(rate)), None),
+        );
         step(app);
     }
     assert_eq!(capture(&played).checkpoint, capture(&resumed).checkpoint);
@@ -785,6 +789,8 @@ fn survival_completion_and_queued_placements_are_atomic_in_captures() {
     }
     let head = CellPos::new(0, 0, 0);
     let saved = SimCapture {
+        sandbox_body: Default::default(),
+        daylight: Default::default(),
         survival: Some(SurvivalState::new(head)),
         checkpoint: sim.checkpoint(),
         elements,

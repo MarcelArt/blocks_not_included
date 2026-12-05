@@ -42,7 +42,7 @@ use crate::settings::{Action, ActionInput, Bindings, Settings};
 use crate::sim_bridge::{Elements, RENDER_DISTANCE, SendFocus, SimFocus};
 use crate::world::{WorldView, capacity_grams, liquid_fill};
 use flight::{FlightToggle, JumpFrame};
-use movement::{Body, Gait, Matter, MoveInput, MoveMode, gait, move_body, swimming};
+use movement::{Body, Gait, Matter, MoveInput, MoveMode, gait, move_with_gravity, swimming};
 use survival::{Life, return_after_death, send_body_contacts};
 use view::{FIELD_OF_VIEW, RunView};
 
@@ -61,6 +61,10 @@ const MAX_FRAME_STEP: f32 = 0.1;
 /// The player: a first-person camera at the eyes of a body that moves through the world, and the
 /// Active Region's focus. Needs the session, the input policy and the sim bridge.
 pub struct PlayerPlugin;
+
+/// Downward acceleration for this World, in metres per second squared.
+#[derive(Resource)]
+pub struct Gravity(pub f32);
 
 impl Plugin for PlayerPlugin {
     fn build(&self, app: &mut App) {
@@ -132,6 +136,7 @@ fn spawn_player(
     start: Res<PlayerStart>,
     focus: Res<SimFocus>,
 ) {
+    commands.insert_resource(Gravity(movement::GRAVITY));
     let (mut body, rotation, awaiting) = match start.0 {
         Some(saved) => (saved.body, saved.rotation(), AwaitingSpawn::AsSaved),
         None => {
@@ -281,7 +286,7 @@ type MovingPlayer = (
 /// Without gameplay input, the body moves as if no control were held. The view widens while the
 /// body runs, and narrows again after.
 fn move_player(
-    mode: Res<GameMode>,
+    (mode, gravity): (Res<GameMode>, Res<Gravity>),
     (time, real_time): (Res<Time>, Res<Time<Real>>),
     actions: ActionInput,
     policy: Res<InputPolicy>,
@@ -312,7 +317,9 @@ fn move_player(
     };
 
     let dt = time.delta_secs().min(MAX_FRAME_STEP);
-    let (body, gait) = step(**player, &controls, &transform, &mut run, dt, matter_at);
+    let (body, gait) = step(
+        **player, &controls, &transform, &mut run, dt, gravity.0, matter_at,
+    );
     **player = body;
     run_view.update(gait == Gait::Run, dt);
     show_field_of_view(&mut projection, run_view.field_of_view());
@@ -329,11 +336,12 @@ fn step(
     facing: &Transform,
     run: &mut TapRun,
     dt: f32,
+    gravity: f32,
     matter_at: impl Fn(IVec3) -> Matter,
 ) -> (Body, Gait) {
     let on_foot = body.mode == MoveMode::Walk && !swimming(&body, &matter_at);
     let input = controls.move_input(facing, run.read(controls, on_foot));
-    let moved = move_body(body, input, dt, &matter_at);
+    let moved = move_with_gravity(body, input, dt, gravity, &matter_at);
     if moved.hit_wall {
         run.stop();
     }
@@ -588,6 +596,7 @@ mod tests {
                 &self.facing,
                 &mut self.run,
                 FRAME,
+                movement::GRAVITY,
                 world,
             );
             self.body = body;

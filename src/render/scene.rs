@@ -464,6 +464,40 @@ fn daylight_from(seen: f32) -> f32 {
 mod tests {
     use super::*;
 
+    #[test]
+    fn sunlight_changes_from_noon_to_midnight_at_a_stopped_tick() {
+        let mut app = App::new();
+        app.init_resource::<SimReport>()
+            .init_resource::<DaylightClock>()
+            .init_resource::<Assets<Mesh>>()
+            .init_resource::<Assets<StandardMaterial>>()
+            .add_systems(Startup, make_celestial_assets)
+            .add_systems(Update, update_sky);
+        app.world_mut().spawn((
+            Player(crate::player::movement::Body::standing_at(Vec3::ZERO)),
+            Camera::default(),
+            Transform::default(),
+        ));
+        let sun = app
+            .world_mut()
+            .spawn((Sun, DirectionalLight::default(), Transform::default()))
+            .id();
+        for (local, lux) in [(3000, 2500.), (0, 0.)] {
+            app.world_mut()
+                .resource_mut::<DaylightClock>()
+                .set_local_tick(0, local);
+            app.update();
+            assert_eq!(
+                app.world()
+                    .get::<DirectionalLight>(sun)
+                    .unwrap()
+                    .illuminance,
+                lux
+            );
+            assert_eq!(app.world().resource::<SimReport>().tick, 0);
+        }
+    }
+
     /// The eyes in the middle of the Cell at the origin.
     const EYE: Vec3 = Vec3::new(0.5, 0.5, 0.5);
 

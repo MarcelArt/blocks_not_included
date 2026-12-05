@@ -137,7 +137,6 @@ fn new_world(dropped: Option<Arc<AtomicBool>>) -> WorldStart {
         ..GroundSource::new(rock, gas)
     };
     WorldStart {
-        daylight: Default::default(),
         sim: SimStart::fresh(elements, SimSettings::default(), Box::new(source)),
         player: None,
     }
@@ -153,6 +152,8 @@ fn saved_world(player: PlayerState, ticks: u64) -> WorldStart {
         sim.tick();
     }
     let capture = SimCapture {
+        sandbox_body: Default::default(),
+        daylight: Default::default(),
         survival: None,
         checkpoint: sim.checkpoint(),
         elements,
@@ -162,7 +163,6 @@ fn saved_world(player: PlayerState, ticks: u64) -> WorldStart {
     let sim = SimStart::restored(capture, Box::new(GroundSource::new(rock, gas)))
         .expect("the capture restores");
     WorldStart {
-        daylight: Default::default(),
         sim,
         player: Some(player),
     }
@@ -529,8 +529,9 @@ fn a_saved_flying_player_far_from_the_origin_carries_on_where_they_were() {
         cell: cell_of(granite, 293.15, &elements),
     });
     let save = WorldSave {
-        daylight: Default::default(),
         capture: SimCapture {
+            sandbox_body: Default::default(),
+            daylight: Default::default(),
             survival: None,
             checkpoint: sim.checkpoint(),
             elements,
@@ -1425,7 +1426,6 @@ fn breathable_start(capture: SimCapture, player: PlayerState) -> WorldStart {
     let sim = SimStart::restored(capture, Box::new(GroundSource::new(rock, oxygen)))
         .expect("the capture restores");
     WorldStart {
-        daylight: Default::default(),
         sim,
         player: Some(player),
     }
@@ -1450,6 +1450,8 @@ fn ground_world(
     );
     sim.focus_on(cell_of_feet(player.body.feet));
     let capture = SimCapture {
+        sandbox_body: Default::default(),
+        daylight: Default::default(),
         survival,
         checkpoint: sim.checkpoint(),
         elements,
@@ -1459,7 +1461,6 @@ fn ground_world(
     WorldStart {
         sim: SimStart::restored(capture, Box::new(GroundSource::new(rock, atmosphere))).unwrap(),
         player: Some(player),
-        daylight: Default::default(),
     }
 }
 
@@ -1684,7 +1685,6 @@ fn sandbox_places_gas_and_liquid_from_reassigned_slots_and_releases_the_brush() 
     open(
         &mut app,
         WorldStart {
-            daylight: Default::default(),
             sim,
             player: Some(PlayerState {
                 pitch: -0.7,
@@ -1734,7 +1734,9 @@ fn sandbox_places_gas_and_liquid_from_reassigned_slots_and_releases_the_brush() 
         app.update();
     }
     // The console owns both keyboard and pointer until it closes.
-    app.world_mut().resource_mut::<InputPolicy>().panel = Some(InputPanel::Console);
+    tap(&mut app, KeyCode::Backquote);
+    tap(&mut app, KeyCode::Digit6);
+    assert_eq!(app.world().resource::<Palette>().selected, 0);
     key(&mut app, KeyCode::KeyE, ButtonState::Pressed);
     mouse(&mut app, MouseButton::Left, ButtonState::Pressed);
     app.update();

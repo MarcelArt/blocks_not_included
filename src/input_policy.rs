@@ -69,7 +69,7 @@ impl Plugin for InputPolicyPlugin {
             .init_resource::<Settings>()
             .add_systems(
                 PreUpdate,
-                (toggle_inventory, apply_input_policy)
+                (toggle_panels, apply_input_policy)
                     .chain()
                     .in_set(InputPolicySystems)
                     .after(InputSystems),
@@ -77,7 +77,7 @@ impl Plugin for InputPolicyPlugin {
     }
 }
 
-fn toggle_inventory(
+fn toggle_panels(
     actions: ActionInput,
     keys: Res<ButtonInput<KeyCode>>,
     pause: PauseControl,
@@ -87,6 +87,16 @@ fn toggle_inventory(
 ) {
     if pause.state() != Some(Play::Running) {
         policy.panel = None;
+    } else if policy.panel.is_none()
+        && window.as_ref().is_none_or(|window| window.focused)
+        && !keys.just_pressed(PAUSE_KEY)
+        && !ui.as_ref().is_some_and(|ui| ui.wants_any_keyboard_input())
+        && actions.shortcut_pressed(
+            Action::Console,
+            ui.as_ref().is_some_and(|ui| ui.wants_any_pointer_input()),
+        )
+    {
+        policy.panel = Some(InputPanel::Console);
     } else if window.is_none_or(|window| window.focused)
         && !keys.just_pressed(PAUSE_KEY)
         && (policy.panel == Some(InputPanel::Inventory)
@@ -118,7 +128,7 @@ fn apply_input_policy(
 ) {
     // Esc in a text field is egui's, to leave it.
     let typing = ui.is_some_and(|ui| ui.wants_any_keyboard_input());
-    if keys.just_pressed(PAUSE_KEY) && !typing {
+    if keys.just_pressed(PAUSE_KEY) && (!typing || policy.panel == Some(InputPanel::Console)) {
         if policy.panel.is_some() {
             policy.panel = None;
         } else {

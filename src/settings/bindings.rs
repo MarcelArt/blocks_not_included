@@ -181,6 +181,7 @@ pub enum Action {
     Hotbar8,
     Hotbar9,
     Inventory,
+    Console,
     /// Digs the targeted Cell.
     Dig,
     /// Places the selected hotbar material.
@@ -191,7 +192,7 @@ pub enum Action {
 
 impl Action {
     /// Every action, in the order Settings lists them.
-    pub const ALL: [Action; 22] = [
+    pub const ALL: [Action; 23] = [
         Action::MoveForward,
         Action::MoveBack,
         Action::MoveLeft,
@@ -210,6 +211,7 @@ impl Action {
         Action::Hotbar8,
         Action::Hotbar9,
         Action::Inventory,
+        Action::Console,
         Action::Dig,
         Action::Place,
         Action::HeatBrush,
@@ -259,6 +261,7 @@ impl Action {
             Action::Hotbar8 => "hotbar_8",
             Action::Hotbar9 => "hotbar_9",
             Action::Inventory => "inventory",
+            Action::Console => "console",
             Action::Dig => "dig",
             Action::Place => "place",
             Action::HeatBrush => "heat_brush",
@@ -292,6 +295,7 @@ impl Action {
             Action::Hotbar8 => "Hotbar 8",
             Action::Hotbar9 => "Hotbar 9",
             Action::Inventory => "Inventory or palette",
+            Action::Console => "Debug Console",
             Action::Dig => "Dig",
             Action::Place => "Place",
             Action::HeatBrush => "Heat brush",
@@ -329,6 +333,7 @@ impl Action {
             Action::Hotbar8 => key(KeyCode::Digit8),
             Action::Hotbar9 => key(KeyCode::Digit9),
             Action::Inventory => key(KeyCode::KeyE),
+            Action::Console => key(KeyCode::Backquote),
             Action::HeatBrush => key(KeyCode::KeyH),
             Action::Dig => vec![Input::Mouse(MouseButton::Left)],
             Action::Place => vec![Input::Mouse(MouseButton::Right)],

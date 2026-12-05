@@ -27,6 +27,8 @@
 //! 5. from revision 6, Survival adds 36 inventory Cells (Vacuum for an empty slot), nine
 //!    slot indices and the selected hotbar index (u8), then the selected Mass in grams (u32).
 //!
+//! 6. from revision 7, Sandbox ends with health (u32) and body temperature (f32).
+//!
 //! Text is a u32 byte length followed by UTF-8. Every float is stored by its bits, so it comes
 //! back exactly, NaN payloads and −0 included.
 
@@ -51,7 +53,7 @@ const MAGIC: [u8; 8] = *b"BNIWORLD";
 /// The revision of this layout. Bump it with any change to the layout, including the header's
 /// fields and the body's encoding. Revisions 2 and 3 use the default morning offset, and
 /// Survival saves before revision 5 a fresh body.
-pub(super) const FORMAT: u32 = 6;
+pub(super) const FORMAT: u32 = 7;
 
 /// The first revision whose Survival saves hold the player's vitals.
 const VITALS_FORMAT: u32 = 5;
@@ -211,6 +213,9 @@ pub(super) fn encode_body(save: &WorldSave, generation: &Generation) -> Vec<u8> 
         raw.0.extend_from_slice(&inventory.hotbar);
         raw.u8(inventory.selected);
         raw.u32(inventory.grams);
+    } else {
+        raw.u32(capture.sandbox_body.health);
+        raw.f32(capture.sandbox_body.temperature_k);
     }
 
     let mut encoder = ZlibEncoder::new(Vec::new(), Compression::fast());
@@ -310,6 +315,14 @@ pub(super) fn decode_body(
             Some(state)
         }
     };
+    let mut sandbox_body = crate::sim_bridge::SandboxBody::default();
+    if header.mode == GameMode::Sandbox && header.format >= 7 {
+        sandbox_body.health = reader.u32()?;
+        sandbox_body.temperature_k = reader.f32()?;
+        if sandbox_body.health > 100 || !(0.0..=10000.0).contains(&sandbox_body.temperature_k) {
+            return Err(corrupt("invalid Sandbox body"));
+        }
+    }
     if !reader.0.is_empty() {
         return Err(corrupt("its contents run on past the checkpoint"));
     }
@@ -319,8 +332,9 @@ pub(super) fn decode_body(
         settings,
     } = rules;
     Ok(WorldSave {
-        daylight: header.daylight,
         capture: SimCapture {
+            sandbox_body,
+            daylight: header.daylight,
             survival,
             checkpoint,
             elements,

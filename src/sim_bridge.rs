@@ -79,6 +79,26 @@ const LOG_INTERVAL: Duration = Duration::from_secs(5);
 /// How much real time each measurement of [`TickRate`] covers.
 const TICK_RATE_INTERVAL: Duration = Duration::from_secs(1);
 
+use crate::daylight::{DaylightClock, TICKS_PER_DAY};
+use crate::debug_panel::console::WorkerControl;
+
+/// Console-editable Sandbox body. It has no Survival physiology turn.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SandboxBody {
+    pub health: u32,
+    pub temperature_k: f32,
+}
+
+impl Default for SandboxBody {
+    fn default() -> Self {
+        let rules = Physiology::default();
+        Self {
+            health: rules.max_health,
+            temperature_k: rules.start_temperature_k,
+        }
+    }
+}
+
 /// What the game asks of the simulation thread. The thread handles commands in the order they
 /// were sent, and every pending one before each Tick.
 #[derive(Clone, Debug)]
@@ -86,6 +106,7 @@ pub enum SimCommand {
     /// Applies an Edit. One to a Planet's floor is refused, as [`Simulation::apply`] refuses
     /// it.
     Edit(Edit),
+    Console(WorkerControl, Option<Sender<String>>),
     DigHeld {
         life: u32,
         aim: Option<SurvivalAim>,
@@ -160,6 +181,8 @@ pub struct RenderDistance {
 /// starts, it holds only the Tick count it starts from.
 #[derive(Resource, Clone, Copy, Debug, Default, PartialEq)]
 pub struct SimReport {
+    pub sandbox_body: SandboxBody,
+    pub target_rate: f64,
     /// How many Ticks have run: the same as `stats.tick_count`.
     pub tick: u64,
     /// How long the latest Tick took to compute.
@@ -266,6 +289,8 @@ impl SurvivalState {
 /// written anywhere, at any pace. [`WorldStore`](crate::saves::WorldStore) saves it to disk.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SimCapture {
+    pub sandbox_body: SandboxBody,
+    pub daylight: DaylightClock,
     pub survival: Option<SurvivalState>,
     pub checkpoint: Checkpoint,
     /// The Element table the simulation ran with: the last one it accepted, or the one it
@@ -285,6 +310,8 @@ pub struct SimCapture {
 /// restoring a capture both take a while. A capture that fails its checks is rejected here,
 /// before anything starts.
 pub struct SimStart {
+    daylight: DaylightClock,
+    sandbox_body: SandboxBody,
     pub(crate) survival: Option<SurvivalState>,
     /// The Element table the simulation starts with, for [`Elements`].
     elements: ElementTable,
@@ -363,6 +390,8 @@ impl SimStart {
         check(&settings, bounds);
         Self {
             survival: None,
+            daylight: Default::default(),
+            sandbox_body: Default::default(),
             focus: just_above_surface(&*source, &elements, bounds, 0, 0),
             tick_count: 0,
             generation,
@@ -387,6 +416,8 @@ impl SimStart {
         source: Box<dyn ChunkSource>,
     ) -> Result<Self, CheckpointError> {
         let SimCapture {
+            daylight,
+            sandbox_body,
             checkpoint,
             elements,
             settings,
@@ -411,6 +442,8 @@ impl SimStart {
             elements,
             generation,
             survival,
+            sandbox_body,
+            daylight,
             focus: sim.focus(),
             tick_count,
             start: Start::Built(Box::new(sim)),
@@ -459,6 +492,8 @@ impl SimStart {
             elements,
             generation,
             survival,
+            sandbox_body,
+            daylight,
             focus,
             tick_count,
             start,
@@ -476,11 +511,13 @@ impl SimStart {
             }
             Start::Built(sim) => *sim,
         };
-        let capture = capture_of(&sim, &generation, survival);
+        let capture = capture_of(&sim, &generation, survival, sandbox_body, daylight);
         let start = Self {
             elements,
             generation,
             survival,
+            sandbox_body,
+            daylight,
             focus,
             tick_count,
             start: Start::Built(Box::new(sim)),
@@ -520,8 +557,12 @@ fn capture_of(
     sim: &Simulation,
     generation: &Option<Generation>,
     survival: Option<SurvivalState>,
+    sandbox_body: SandboxBody,
+    daylight: DaylightClock,
 ) -> SimCapture {
     SimCapture {
+        sandbox_body,
+        daylight,
         survival,
         checkpoint: sim.checkpoint(),
         elements: sim.elements().clone(),
@@ -592,6 +633,8 @@ fn start_simulation(world: &mut World) {
         elements,
         generation,
         survival,
+        sandbox_body,
+        daylight,
         focus,
         tick_count,
         start,
@@ -600,13 +643,22 @@ fn start_simulation(world: &mut World) {
     world.insert_resource(Elements(elements));
     world.insert_resource(SimFocus(focus));
     world.insert_resource(SimReport {
+        sandbox_body,
+        target_rate: 1. / TICK_INTERVAL.as_secs_f64(),
         tick: tick_count,
         ..default()
     });
+    world.insert_resource(daylight);
     world.insert_resource(TickRate::default());
     world.insert_resource(WorldView::new(bounds));
     world.insert_resource(BridgeState::default());
-    world.insert_resource(SimBridge::spawn(start, generation, survival));
+    world.insert_resource(SimBridge::spawn(
+        start,
+        generation,
+        survival,
+        sandbox_body,
+        daylight,
+    ));
 }
 
 /// Shuts the simulation thread down as the World closes, and removes the World's resources.
@@ -617,6 +669,7 @@ fn stop_simulation(world: &mut World) {
     world.remove_resource::<Elements>();
     world.remove_resource::<SimFocus>();
     world.remove_resource::<SimReport>();
+    world.remove_resource::<DaylightClock>();
     world.remove_resource::<TickRate>();
     world.remove_resource::<WorldView>();
     world.remove_resource::<BridgeState>();
@@ -653,6 +706,8 @@ impl SimBridge {
         start: Start,
         generation: Option<Generation>,
         survival: Option<SurvivalState>,
+        sandbox_body: SandboxBody,
+        daylight: DaylightClock,
     ) -> Self {
         let (commands, command_receiver) = crossbeam_channel::unbounded();
         let (update_sender, updates) = crossbeam_channel::unbounded();
@@ -668,7 +723,16 @@ impl SimBridge {
                     } => build(elements, settings, source, bounds),
                     Start::Built(sim) => *sim,
                 };
-                SimThread::new(sim, generation, survival, command_receiver, update_sender).run();
+                SimThread::new(
+                    sim,
+                    generation,
+                    survival,
+                    sandbox_body,
+                    daylight,
+                    command_receiver,
+                    update_sender,
+                )
+                .run();
             })
             .expect("the simulation thread starts");
         Self {
@@ -761,6 +825,7 @@ fn receive_updates(
     mut report: ResMut<SimReport>,
     mut elements: ResMut<Elements>,
     mut outcomes: MessageWriter<ReplaceOutcome>,
+    mut daylight: ResMut<DaylightClock>,
 ) {
     if view.has_changes() {
         view.clear_changes();
@@ -771,6 +836,7 @@ fn receive_updates(
             Ok(SimUpdate::Chunk(ChunkUpdate { pos, cells })) => view.insert(pos, cells),
             Ok(SimUpdate::ChunkLeftView(pos)) => view.remove(pos),
             Ok(SimUpdate::ActiveRegion(region)) => view.set_active_region(region),
+            Ok(SimUpdate::Daylight(clock)) => *daylight = clock,
             Ok(SimUpdate::Report(latest)) => *report = *latest,
             Ok(SimUpdate::CarriedSelection {
                 selected,
@@ -917,6 +983,7 @@ fn just_above_surface(
 
 /// What the simulation thread sends the game.
 enum SimUpdate {
+    Daylight(DaylightClock),
     Chunk(ChunkUpdate),
     /// The Chunk at this position has left render distance.
     ChunkLeftView(ChunkPos),
@@ -948,6 +1015,11 @@ struct ChunkUpdate {
 
 /// The simulation thread: the simulation, its clock, and what the game has been sent.
 struct SimThread {
+    sandbox_body: SandboxBody,
+    daylight: DaylightClock,
+    rate: f64,
+    last_tick_duration: Duration,
+    interval: Duration,
     survival: Option<SurvivalState>,
     /// The Cells the Survival player's body touches in its current life, once the game says.
     body: Option<BodyContacts>,
@@ -998,6 +1070,8 @@ impl SimThread {
         sim: Simulation,
         generation: Option<Generation>,
         survival: Option<SurvivalState>,
+        sandbox_body: SandboxBody,
+        daylight: DaylightClock,
         commands: Receiver<SimCommand>,
         updates: Sender<SimUpdate>,
     ) -> Self {
@@ -1005,6 +1079,11 @@ impl SimThread {
             sim,
             generation,
             survival,
+            sandbox_body,
+            daylight,
+            rate: 1. / TICK_INTERVAL.as_secs_f64(),
+            last_tick_duration: Duration::ZERO,
+            interval: TICK_INTERVAL,
             body: None,
             dig_hold: Default::default(),
             digging: None,
@@ -1035,7 +1114,7 @@ impl SimThread {
             self.send_changed_chunks(None);
             if !self.paused && !self.frozen && Instant::now() >= self.next_tick {
                 self.tick();
-                self.next_tick = (self.next_tick + TICK_INTERVAL).max(Instant::now());
+                self.next_tick = (self.next_tick + self.interval).max(Instant::now());
             }
             // Even when every Tick overruns, at least one Chunk loads between them.
             self.show_next_chunk();
@@ -1163,6 +1242,12 @@ impl SimThread {
             }
             SimCommand::Focus(pos) => self.focus_on(pos),
             SimCommand::LoadAround { center, radius } => self.show_around(center, radius),
+            SimCommand::Console(control, reply) => {
+                let result = self.console(control);
+                if let Some(reply) = reply {
+                    let _ = reply.send(result);
+                }
+            }
             SimCommand::Pause => {
                 self.dig_hold = Default::default();
                 self.digging = None;
@@ -1170,7 +1255,7 @@ impl SimThread {
             }
             SimCommand::Resume if self.paused => {
                 self.paused = false;
-                self.next_tick = Instant::now() + TICK_INTERVAL;
+                self.next_tick = Instant::now() + self.interval;
             }
             SimCommand::Step if self.paused && !self.frozen => self.tick(),
             SimCommand::Resume | SimCommand::Step => {}
@@ -1188,7 +1273,7 @@ impl SimThread {
             }
             SimCommand::Unfreeze if self.frozen => {
                 self.frozen = false;
-                self.next_tick = Instant::now() + TICK_INTERVAL;
+                self.next_tick = Instant::now() + self.interval;
             }
             SimCommand::Unfreeze => {}
             SimCommand::ReplaceElements(elements) => {
@@ -1213,9 +1298,87 @@ impl SimThread {
         ControlFlow::Continue(())
     }
 
+    fn console(&mut self, control: WorkerControl) -> String {
+        match control {
+            WorkerControl::Health(value) => {
+                let health = self
+                    .survival
+                    .as_mut()
+                    .map_or(&mut self.sandbox_body.health, |s| &mut s.vitals.health);
+                if let Some(v) = value {
+                    if v > self.physiology.max_health {
+                        return "Health out of range".into();
+                    }
+                    *health = v;
+                }
+                let result = format!("{health} HP");
+                if value.is_some() {
+                    self.report(self.last_tick_duration);
+                }
+                result
+            }
+            WorkerControl::Temperature(value) => {
+                let temp = self
+                    .survival
+                    .as_mut()
+                    .map_or(&mut self.sandbox_body.temperature_k, |s| {
+                        &mut s.vitals.temperature_k
+                    });
+                if let Some(v) = value {
+                    if !(0.0..=10000.0).contains(&v) {
+                        return "Temperature out of range".into();
+                    }
+                    *temp = v;
+                }
+                let result = format!("{temp} K");
+                if value.is_some() {
+                    self.report(self.last_tick_duration);
+                }
+                result
+            }
+            WorkerControl::Time(value) => {
+                if let Some(m) = value {
+                    if m >= 1440 {
+                        return "Time out of range".into();
+                    }
+                    self.daylight.set_local_tick(
+                        self.tick_count,
+                        (u64::from(m) * TICKS_PER_DAY).div_ceil(1440),
+                    );
+                    self.send(SimUpdate::Daylight(self.daylight));
+                }
+                let minutes = self.daylight.local_tick(self.tick_count) * 1440 / TICKS_PER_DAY;
+                format!("{:02}:{:02}", minutes / 60, minutes % 60)
+            }
+            WorkerControl::Rate(value) => {
+                if let Some(v) = value {
+                    if !(0.1..=100.).contains(&v) {
+                        return "Rate out of range".into();
+                    }
+                    self.rate = v;
+                    self.interval = Duration::from_secs_f64(1. / v);
+                    self.next_tick = Instant::now() + self.interval;
+                    self.report(self.last_tick_duration);
+                }
+                format!("{} Ticks/s", self.rate)
+            }
+            WorkerControl::Status => format!(
+                "{} at Tick {}",
+                if self.paused { "Stopped" } else { "Running" },
+                self.tick_count
+            ),
+        }
+    }
+
     /// The simulation as it stands, with its rules and what its terrain comes from.
     fn capture(&self) -> SimCapture {
-        capture_of(&self.sim, &self.generation, self.survival)
+        capture_of(
+            &self.sim,
+            &self.generation,
+            self.survival,
+            self.sandbox_body,
+            self.daylight,
+        )
     }
 
     /// Moves the focus to `pos`, and logs where the Active Region goes if it moves.
@@ -1279,6 +1442,7 @@ impl SimThread {
         self.advance_dig();
         let tick_duration = started.elapsed();
         self.send_changed_chunks(None);
+        self.last_tick_duration = tick_duration;
         self.report(tick_duration);
     }
 
@@ -1318,6 +1482,8 @@ impl SimThread {
             spawn: state.spawn,
         });
         self.send(SimUpdate::Report(Box::new(SimReport {
+            sandbox_body: self.sandbox_body,
+            target_rate: self.rate,
             tick: stats.tick_count,
             tick_duration,
             stats,

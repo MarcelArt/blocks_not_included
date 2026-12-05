@@ -262,12 +262,22 @@ pub fn move_body(
     dt: f32,
     matter_at: impl Fn(IVec3) -> Matter,
 ) -> Moved {
+    move_with_gravity(body, input, dt, GRAVITY, matter_at)
+}
+
+pub fn move_with_gravity(
+    body: Body,
+    input: MoveInput,
+    dt: f32,
+    gravity: f32,
+    matter_at: impl Fn(IVec3) -> Matter,
+) -> Moved {
     match body.mode {
         MoveMode::Fly => Moved {
             body: fly(body, input, dt),
             hit_wall: false,
         },
-        MoveMode::Walk => walk(body, input, dt, matter_at),
+        MoveMode::Walk => walk(body, input, dt, gravity, matter_at),
     }
 }
 
@@ -290,13 +300,19 @@ fn fly(body: Body, input: MoveInput, dt: f32) -> Body {
 }
 
 /// Moves under gravity, or swims, stopped by solid Cells.
-fn walk(body: Body, input: MoveInput, dt: f32, matter_at: impl Fn(IVec3) -> Matter) -> Moved {
+fn walk(
+    body: Body,
+    input: MoveInput,
+    dt: f32,
+    gravity: f32,
+    matter_at: impl Fn(IVec3) -> Matter,
+) -> Moved {
     let solid = |cell: IVec3| matter_at(cell) == Matter::Solid;
     let gait = gait(&body, &input, &matter_at);
     let mut fall_speed = body.velocity.y;
     let mut jumping = false;
     if gait == Gait::Swim {
-        let sunk = fall_speed - GRAVITY * LIQUID_GRAVITY * dt;
+        let sunk = fall_speed - gravity * LIQUID_GRAVITY * dt;
         // Holding Jump swims up, unless the body already rises faster, as it climbs out.
         fall_speed = if input.up {
             sunk.max(SWIM_SPEED)
@@ -308,7 +324,7 @@ fn walk(body: Body, input: MoveInput, dt: f32, matter_at: impl Fn(IVec3) -> Matt
         if jumping {
             fall_speed = JUMP_SPEED;
         }
-        fall_speed = (fall_speed - GRAVITY * dt).max(-TERMINAL_SPEED);
+        fall_speed = (fall_speed - gravity * dt).max(-TERMINAL_SPEED);
     }
     let mut across = input.direction * gait.speed();
     if gait == Gait::Sneak && !jumping {
@@ -329,7 +345,13 @@ fn walk(body: Body, input: MoveInput, dt: f32, matter_at: impl Fn(IVec3) -> Matt
         ..body
     };
     if input.up
-        && let Some(lift) = climb_out(&moved_body, input.direction, moved.blocked, &matter_at)
+        && let Some(lift) = climb_out(
+            &moved_body,
+            input.direction,
+            moved.blocked,
+            gravity,
+            &matter_at,
+        )
     {
         moved_body.velocity.y = moved_body.velocity.y.max(lift);
     }
@@ -404,6 +426,7 @@ fn climb_out(
     body: &Body,
     direction: Vec3,
     blocked: BVec3,
+    gravity: f32,
     matter_at: impl Fn(IVec3) -> Matter,
 ) -> Option<f32> {
     if body.mode != MoveMode::Walk {
@@ -436,7 +459,7 @@ fn climb_out(
             under_it.min.y -= 1.0;
             if is_clear(way_up, solid) && is_clear(on_the_bank, solid) && !is_clear(under_it, solid)
             {
-                return Some((2.0 * GRAVITY * (rise + EXIT_CLEARANCE)).sqrt());
+                return Some((2.0 * gravity * (rise + EXIT_CLEARANCE)).sqrt());
             }
         }
     }
@@ -548,6 +571,19 @@ mod tests {
         // 1.9 + 0.5 would be 2.4 m/s; capped at 2, it sinks 0.2 m.
         assert_near(sunk.velocity, Vec3::new(0.0, -2.0, 0.0));
         assert_near(sunk.feet, Vec3::new(0.5, 1.8, 0.5));
+    }
+
+    #[test]
+    fn gravity_controls_acceleration_in_air_and_water() {
+        let body = Body {
+            mode: MoveMode::Walk,
+            ..Body::standing_at(Vec3::new(0.5, 1., 0.5))
+        };
+        for (matter, speed) in [(Matter::Open, -1.), (Matter::Liquid { fill: 1. }, -0.2)] {
+            // 10 m/s² for 0.1 s, with one fifth of gravity underwater.
+            let moved = move_with_gravity(body, MoveInput::default(), 0.1, 10., |_| matter);
+            assert!((moved.body.velocity.y - speed).abs() < 1e-5);
+        }
     }
 
     #[test]
