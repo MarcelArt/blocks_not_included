@@ -710,14 +710,14 @@ fn unsupported_format_and_rule_revisions_are_refused_without_a_write() {
             old,
             Incompatibility::Format {
                 saved: 1,
-                supported: 7,
+                supported: 8,
             },
         ),
         (
             future_format,
             Incompatibility::Format {
                 saved: 99,
-                supported: 7,
+                supported: 8,
             },
         ),
         (
@@ -1259,6 +1259,47 @@ fn a_revision_four_survival_world_loads_with_a_fresh_body_and_survives_a_rename(
 }
 
 #[test]
+fn a_revision_seven_survival_world_keeps_its_stacks_in_place() {
+    use blocks_not_included::sim_bridge::SurvivalState;
+    let dir = TempDir::new("survival-v7");
+    let store = dev_store(dir.path());
+    let id = WorldId::parse("0000000000000007").unwrap();
+    // Saved with keys 1 and 9 both bound to slot 36's Granite, key 9 selected.
+    fs::write(
+        store.path_of(&id),
+        include_bytes!("fixtures/wrapped-survival-v7.bin"),
+    )
+    .unwrap();
+    let mut expected = fresh_save(SEED);
+    let elements = &expected.capture.elements;
+    let mut state = SurvivalState::new(CellPos::new(4, 7, 2));
+    state.inventory.slots[0] = Some(Cell {
+        element: elements.id_of("Dirt").unwrap(),
+        mass_grams: 4_500,
+        temperature_k: 290.0,
+    });
+    state.inventory.slots[35] = Some(Cell {
+        element: elements.id_of("Granite").unwrap(),
+        mass_grams: 7_000,
+        temperature_k: 301.15,
+    });
+    state.inventory.selected = 8;
+    state.inventory.grams = 3_000;
+    expected.capture.survival = Some(state);
+
+    let loaded = store.load(&id).unwrap().save;
+    assert_same(&loaded, &expected);
+    // Key 9 selects slot 9, which is empty: it no longer reaches slot 36.
+    let inventory = loaded.capture.survival.unwrap().inventory;
+    assert_eq!(inventory.selected_stack(), None);
+
+    store.save(store.ticket(&id), &loaded, at(8)).unwrap();
+    assert_same(&store.load(&id).unwrap().save, &expected);
+    let file = fs::read(store.path_of(&id)).unwrap();
+    assert_eq!(u32::from_le_bytes(file[8..12].try_into().unwrap()), 8);
+}
+
+#[test]
 fn a_survival_save_keeps_vitals_breath_timing_and_a_held_breath() {
     use blocks_not_included::sim_bridge::SurvivalState;
     let dir = TempDir::new("vitals");
@@ -1278,7 +1319,6 @@ fn a_survival_save_keeps_vitals_breath_timing_and_a_held_breath() {
         temperature_k: 301.15,
     });
     state.inventory.selected = 8;
-    state.inventory.hotbar[8] = 35;
     state.inventory.grams = 3000;
     save.capture.survival = Some(state);
     let id = store.create("Breathless", &save, at(1)).unwrap().id;

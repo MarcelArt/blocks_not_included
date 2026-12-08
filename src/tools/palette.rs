@@ -186,6 +186,7 @@ pub(super) fn draw_palette(
                                         None,
                                         *held == Some(id),
                                         size,
+                                        false,
                                     )
                                     .clicked()
                                     {
@@ -212,6 +213,7 @@ pub(super) fn draw_palette(
                         Some((i, bindings.label(action))),
                         i == edited.selected,
                         size,
+                        false,
                     );
                     if open
                         && (response.clicked()

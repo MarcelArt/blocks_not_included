@@ -67,7 +67,7 @@ fn draw_crosshair(
         Some(note.to_owned())
     } else if let Some(state) = report.survival {
         let inv = state.inventory;
-        let stack = inv.slots[inv.hotbar[inv.selected as usize] as usize];
+        let stack = inv.selected_stack();
         if let Some(note) = state.action_note {
             Some(note.to_owned())
         } else if let Some((done, total)) = state.dig_progress {

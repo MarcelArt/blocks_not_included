@@ -13,7 +13,7 @@ mod gas;
 mod grid;
 mod heat;
 mod inventory;
-pub use inventory::{DigHold, Inventory};
+pub use inventory::{Arrangement, DigHold, HOTBAR_SLOTS, INVENTORY_SLOTS, Inventory};
 mod liquid;
 mod phase_transition;
 mod physiology;

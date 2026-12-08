@@ -1,6 +1,6 @@
 mod common;
 use common::*;
-use sim::{Cell, CellPos, Element, ElementTable, Inventory, Simulation};
+use sim::{Arrangement, Cell, CellPos, Element, ElementTable, Inventory, Simulation};
 
 #[test]
 fn dig_mix_and_place_preserve_mass_and_temperature() {
@@ -119,17 +119,232 @@ fn a_full_stack_can_be_placed_underwater_across_a_seam() {
     assert_eq!(sim.total_mass_grams(), 3500);
 }
 
+/// The total Mass in `inventory`'s slots. An arrangement only moves stacks, so it never changes
+/// this: a stack left in two slots would count twice.
+fn carried_grams(inventory: &Inventory) -> u64 {
+    inventory
+        .slots
+        .iter()
+        .flatten()
+        .map(|stack| u64::from(stack.mass_grams))
+        .sum()
+}
+
+/// Applies `arrangement`, expecting it to change the Inventory, and checks that it kept every
+/// gram.
+fn arrange(inventory: &mut Inventory, arrangement: Arrangement) {
+    let before = carried_grams(inventory);
+    assert!(
+        inventory.arrange(arrangement),
+        "{arrangement:?} was refused"
+    );
+    assert_eq!(carried_grams(inventory), before, "{arrangement:?}");
+}
+
 #[test]
-fn swapping_stacks_keeps_all_shortcuts_with_their_material() {
+fn dropping_a_stack_moves_merges_or_swaps() {
     let mut elements = ElementTable::new();
-    let a = cell(elements.add(Element::new("Granite")), 150, 300.0);
-    let b = cell(elements.add(Element::new("Ice")), 75, 250.0);
+    let granite = elements.add(Element::new("Granite"));
+    let ice = elements.add(Element::new("Ice"));
     let mut inv = Inventory::default();
-    inv.slots[0] = Some(a);
-    inv.slots[35] = Some(b);
-    inv.hotbar[2] = 35;
-    inv.hotbar[8] = 0;
-    inv.swap_slots(0, 35);
-    assert_eq!((inv.slots[0], inv.slots[35]), (Some(b), Some(a)));
-    assert_eq!(inv.hotbar, [35, 1, 0, 3, 4, 5, 6, 7, 35]);
+    inv.slots[0] = Some(cell(granite, 150, 300.0));
+
+    arrange(
+        &mut inv,
+        Arrangement::Drop {
+            source: 0,
+            destination: 20,
+        },
+    );
+    assert_eq!(inv.slots[0], None);
+    assert_eq!(inv.slots[20], Some(cell(granite, 150, 300.0)));
+
+    inv.slots[3] = Some(cell(granite, 50, 340.0));
+    arrange(
+        &mut inv,
+        Arrangement::Drop {
+            source: 3,
+            destination: 20,
+        },
+    );
+    assert_eq!(inv.slots[3], None);
+    let merged = inv.slots[20].unwrap();
+    assert_eq!((merged.element, merged.mass_grams), (granite, 200));
+    // (150 g × 300 K + 50 g × 340 K) / 200 g = 310 K; the tolerance allows for f32 rounding.
+    assert!((merged.temperature_k - 310.0).abs() < 0.01);
+
+    inv.slots[4] = Some(cell(ice, 75, 250.0));
+    arrange(
+        &mut inv,
+        Arrangement::Drop {
+            source: 4,
+            destination: 20,
+        },
+    );
+    assert_eq!(inv.slots[4], Some(merged));
+    assert_eq!(inv.slots[20], Some(cell(ice, 75, 250.0)));
+}
+
+#[test]
+fn a_stack_moved_out_of_the_hotbar_is_no_longer_on_a_key() {
+    let mut elements = ElementTable::new();
+    let dirt = elements.add(Element::new("Dirt").density(1500.0));
+    let mut sim = Simulation::new(elements);
+    let pos = CellPos::new(0, 0, 0);
+    let mut inv = Inventory::default();
+    inv.slots[0] = Some(cell(dirt, 4_500, 290.0));
+    inv.selected = 0;
+    inv.grams = 1_000;
+    assert_eq!(inv.selected_stack(), inv.slots[0]);
+
+    arrange(
+        &mut inv,
+        Arrangement::Drop {
+            source: 0,
+            destination: 1,
+        },
+    );
+    assert_eq!(inv.selected_stack(), None);
+    let before = inv;
+    assert!(!inv.place(&mut sim, pos));
+    assert_eq!(inv, before);
+    assert_eq!(sim.get(pos), Cell::VACUUM);
+    assert_eq!(carried_grams(&inv), 4_500);
+
+    inv.selected = 1;
+    assert!(inv.place(&mut sim, pos));
+    assert_eq!(sim.get(pos), cell(dirt, 1_000, 290.0));
+    assert_eq!(inv.slots[1], Some(cell(dirt, 3_500, 290.0)));
+    // 1,000 g placed + 3,500 g still carried = the 4,500 g picked up.
+    assert_eq!(carried_grams(&inv), 3_500);
+}
+
+#[test]
+fn shift_click_moves_between_hotbar_and_storage() {
+    let mut elements = ElementTable::new();
+    let granite = elements.add(Element::new("Granite"));
+    let ice = elements.add(Element::new("Ice"));
+    let dirt = elements.add(Element::new("Dirt"));
+    let mut inv = Inventory::default();
+    inv.slots[2] = Some(cell(granite, 100, 300.0));
+    inv.slots[5] = Some(cell(ice, 40, 250.0));
+
+    // From the Hotbar to the first empty storage slot.
+    arrange(&mut inv, Arrangement::QuickMove { slot: 2 });
+    assert_eq!(inv.slots[2], None);
+    assert_eq!(inv.slots[9], Some(cell(granite, 100, 300.0)));
+
+    // From storage into the Hotbar stack of its Element.
+    inv.slots[30] = Some(cell(ice, 60, 250.0));
+    arrange(&mut inv, Arrangement::QuickMove { slot: 30 });
+    assert_eq!(inv.slots[30], None);
+    assert_eq!(inv.slots[5], Some(cell(ice, 100, 250.0)));
+
+    // With no Hotbar stack of its Element, into the first empty Hotbar slot.
+    arrange(&mut inv, Arrangement::QuickMove { slot: 9 });
+    assert_eq!(inv.slots[9], None);
+    assert_eq!(inv.slots[0], Some(cell(granite, 100, 300.0)));
+
+    // A Hotbar full of other Elements takes nothing from storage.
+    for slot in 0..9 {
+        inv.slots[slot] = Some(cell(ice, 1, 250.0));
+    }
+    inv.slots[20] = Some(cell(dirt, 10, 280.0));
+    let before = inv;
+    assert!(!inv.arrange(Arrangement::QuickMove { slot: 20 }));
+    assert_eq!(inv, before);
+}
+
+#[test]
+fn a_hotbar_key_over_a_slot_swaps_it_with_that_hotbar_slot() {
+    let mut elements = ElementTable::new();
+    let granite = cell(elements.add(Element::new("Granite")), 150, 300.0);
+    let ice = cell(elements.add(Element::new("Ice")), 75, 250.0);
+    let mut inv = Inventory::default();
+    inv.slots[30] = Some(granite);
+    inv.slots[2] = Some(ice);
+
+    arrange(&mut inv, Arrangement::SwapWithHotbar { slot: 30, key: 2 });
+    assert_eq!((inv.slots[2], inv.slots[30]), (Some(granite), Some(ice)));
+
+    // An empty slot swaps too: the Hotbar stack leaves for it.
+    inv.slots[30] = None;
+    arrange(&mut inv, Arrangement::SwapWithHotbar { slot: 30, key: 2 });
+    assert_eq!((inv.slots[2], inv.slots[30]), (None, Some(granite)));
+}
+
+#[test]
+fn dug_matter_fills_the_hotbar_first() {
+    let mut elements = ElementTable::new();
+    let granite = elements.add(Element::new("Granite").density(2700.0));
+    let ice = elements.add(Element::new("Ice").density(917.0));
+    let dirt = elements.add(Element::new("Dirt").density(1500.0));
+    let mut sim = Simulation::new(elements);
+    let pos = CellPos::new(0, 0, 0);
+    let mut inv = Inventory::default();
+    let mut dig = |inv: &mut Inventory, dug: Cell| {
+        sim.set(pos, dug);
+        assert!(inv.dig(&mut sim, pos));
+    };
+
+    dig(&mut inv, cell(granite, 100, 300.0));
+    assert_eq!(inv.slots[0], Some(cell(granite, 100, 300.0)));
+    dig(&mut inv, cell(ice, 50, 250.0));
+    assert_eq!(inv.slots[1], Some(cell(ice, 50, 250.0)));
+    dig(&mut inv, cell(granite, 100, 300.0));
+    assert_eq!(inv.slots[0], Some(cell(granite, 200, 300.0)));
+
+    for slot in 0..9 {
+        inv.slots[slot] = Some(cell(if slot % 2 == 0 { granite } else { ice }, 1, 280.0));
+    }
+    dig(&mut inv, cell(dirt, 30, 290.0));
+    assert_eq!(inv.slots[9], Some(cell(dirt, 30, 290.0)));
+}
+
+#[test]
+fn invalid_arrangements_change_nothing() {
+    let mut elements = ElementTable::new();
+    let granite = elements.add(Element::new("Granite"));
+    let mut inv = Inventory::default();
+    inv.slots[0] = Some(cell(granite, u32::MAX, 300.0));
+    inv.slots[1] = Some(cell(granite, 1, 300.0));
+    inv.slots[35] = Some(cell(granite, 5, 300.0));
+    for arrangement in [
+        // From an empty slot.
+        Arrangement::Drop {
+            source: 4,
+            destination: 0,
+        },
+        // Onto its own slot.
+        Arrangement::Drop {
+            source: 1,
+            destination: 1,
+        },
+        // An index past the last slot.
+        Arrangement::Drop {
+            source: 36,
+            destination: 0,
+        },
+        Arrangement::Drop {
+            source: 35,
+            destination: 36,
+        },
+        Arrangement::QuickMove { slot: 36 },
+        Arrangement::SwapWithHotbar { slot: 36, key: 0 },
+        // A key past the Hotbar.
+        Arrangement::SwapWithHotbar { slot: 35, key: 9 },
+        // A merge whose Mass would overflow u32: u32::MAX g + 1 g.
+        Arrangement::Drop {
+            source: 1,
+            destination: 0,
+        },
+        Arrangement::Drop {
+            source: 0,
+            destination: 1,
+        },
+    ] {
+        let before = inv;
+        assert!(!inv.arrange(arrangement), "{arrangement:?} was applied");
+        assert_eq!(inv, before, "{arrangement:?}");
+    }
 }

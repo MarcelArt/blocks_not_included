@@ -116,19 +116,19 @@ pub enum SimCommand {
         sequence: u64,
         aim: SurvivalAim,
     },
+    /// Selects Hotbar slot `selected` (0–8), whose stack Place then puts down.
     SelectHotbar {
         life: u32,
         selected: u8,
     },
-    SwapCarried {
+    /// Moves, merges or swaps stacks in the Inventory, as the inventory screen asks.
+    ArrangeInventory {
         life: u32,
-        source: u8,
-        destination: u8,
+        arrangement: sim::Arrangement,
     },
-    SelectCarried {
+    /// Sets the grams Place puts down from the selected stack, clamped to what it can place.
+    PlacementMass {
         life: u32,
-        selected: u8,
-        slot: u8,
         grams: u32,
     },
     /// In Survival, the Cells the player's body touches during its `life`th life (see
@@ -850,14 +850,9 @@ fn receive_updates(
                     state.inventory = *inventory;
                 }
             }
-            Ok(SimUpdate::CarriedSelection {
-                selected,
-                slot,
-                grams,
-            }) => {
+            Ok(SimUpdate::Selection { selected, grams }) => {
                 if let Some(state) = &mut report.survival {
                     state.inventory.selected = selected;
-                    state.inventory.hotbar[usize::from(selected)] = slot;
                     state.inventory.grams = grams;
                 }
             }
@@ -993,6 +988,18 @@ fn just_above_surface(
     CellPos::new(x, 0, z)
 }
 
+/// Clamps the placement Mass to what Place can put down from the selected stack: at least 1 g,
+/// and at most what the stack holds or a full Cell of its Element.
+fn clamp_placement_mass(inventory: &mut sim::Inventory, elements: &ElementTable) {
+    let mut grams = inventory.grams.max(1);
+    if let Some(stack) = inventory.selected_stack() {
+        grams = grams
+            .min(stack.mass_grams)
+            .min(elements.get(stack.element).full_cell_grams());
+    }
+    inventory.grams = grams;
+}
+
 /// What the simulation thread sends the game.
 enum SimUpdate {
     Daylight(DaylightClock),
@@ -1003,9 +1010,9 @@ enum SimUpdate {
     ActiveRegion(ActiveRegion),
     Report(Box<SimReport>),
     Inventory(Box<sim::Inventory>),
-    CarriedSelection {
+    /// The selected Hotbar slot and placement Mass.
+    Selection {
         selected: u8,
-        slot: u8,
         grams: u32,
     },
     /// The answer to a [`SimCommand::ReplaceElements`]: the table now in use, or why it was
@@ -1217,8 +1224,7 @@ impl SimThread {
                         Some("Your body occupies this Cell")
                     } else if let Some(state) = &mut self.survival {
                         let inv = &mut state.inventory;
-                        let selected_stack = inv.slots[inv.hotbar[inv.selected as usize] as usize];
-                        match selected_stack {
+                        match inv.selected_stack() {
                             None => Some("The selected slot is empty"),
                             Some(stack) if inv.grams > stack.mass_grams => {
                                 Some("Placement Mass exceeds the stack")
@@ -1237,60 +1243,40 @@ impl SimThread {
             SimCommand::SelectHotbar { life, selected } => {
                 if !self.frozen
                     && life == self.life
-                    && selected < 9
+                    && selected < sim::HOTBAR_SLOTS
                     && let Some(state) = &mut self.survival
                 {
-                    state.inventory.selected = selected;
-                    let index = state.inventory.hotbar[usize::from(selected)];
-                    if let Some(stack) = state.inventory.slots[usize::from(index)] {
-                        state.inventory.grams = state
-                            .inventory
-                            .grams
-                            .min(stack.mass_grams)
-                            .min(self.sim.elements().get(stack.element).full_cell_grams());
-                    }
-                    let grams = state.inventory.grams;
-                    self.send(SimUpdate::CarriedSelection {
-                        selected,
-                        slot: index,
-                        grams,
-                    });
+                    let inventory = &mut state.inventory;
+                    inventory.selected = selected;
+                    clamp_placement_mass(inventory, self.sim.elements());
+                    let (selected, grams) = (inventory.selected, inventory.grams);
+                    self.send(SimUpdate::Selection { selected, grams });
                 }
             }
-            SimCommand::SwapCarried {
-                life,
-                source,
-                destination,
-            } => {
+            SimCommand::ArrangeInventory { life, arrangement } => {
                 if !self.frozen
                     && life == self.life
                     && let Some(state) = &mut self.survival
+                    && state.inventory.arrange(arrangement)
                 {
-                    state.inventory.swap_slots(source, destination);
+                    clamp_placement_mass(&mut state.inventory, self.sim.elements());
                     let inventory = state.inventory;
                     self.send(SimUpdate::Inventory(Box::new(inventory)));
                 }
             }
-            SimCommand::SelectCarried {
-                life,
-                selected,
-                slot,
-                grams,
-            } if !self.frozen && life == self.life && selected < 9 && slot < 36 && grams > 0 => {
-                if let Some(state) = &mut self.survival {
-                    state.inventory.hotbar[usize::from(selected)] = slot;
-                    state.inventory.selected = selected;
-                    state.inventory.grams = grams;
-                    self.send(SimUpdate::CarriedSelection {
-                        selected,
-                        slot,
-                        grams,
-                    });
+            SimCommand::PlacementMass { life, grams } => {
+                if !self.frozen
+                    && life == self.life
+                    && let Some(state) = &mut self.survival
+                {
+                    let inventory = &mut state.inventory;
+                    inventory.grams = grams;
+                    clamp_placement_mass(inventory, self.sim.elements());
+                    let (selected, grams) = (inventory.selected, inventory.grams);
+                    self.send(SimUpdate::Selection { selected, grams });
                 }
             }
-            SimCommand::DigHeld { .. }
-            | SimCommand::PlaceCarried { .. }
-            | SimCommand::SelectCarried { .. } => {}
+            SimCommand::DigHeld { .. } | SimCommand::PlaceCarried { .. } => {}
             SimCommand::Body { life, contacts } => {
                 if self.survival.is_some() && life == self.life {
                     self.body = Some(contacts);

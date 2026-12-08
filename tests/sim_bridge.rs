@@ -838,10 +838,8 @@ fn survival_completion_and_queued_placements_are_atomic_in_captures() {
     assert_eq!(dug.survival.unwrap().inventory.slots[0], Some(stack));
     send(
         &app,
-        SimCommand::SelectCarried {
+        SimCommand::PlacementMass {
             life: 0,
-            selected: 0,
-            slot: 0,
             grams: 300,
         },
     );

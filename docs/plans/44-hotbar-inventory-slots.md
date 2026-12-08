@@ -215,8 +215,8 @@ Manual checks (`cargo run`, new Survival World):
 
 ## Done when
 
-- [ ] Keys 1–9 select Inventory slots 1–9, and a stack is only ever in one slot; moving it out of the hotbar takes it off its key.
-- [ ] Clicks move, merge and swap stacks. Shift+click and hover+digit work, and a picked-up stack returns home when dropped nowhere.
-- [ ] The in-play hotbar shows each stack's Mass using `format_mass`.
-- [ ] Saves are revision 8. Revision 6–7 saves load with every stack in its slot.
-- [ ] The tests above pass; `cargo test --workspace` and `cargo clippy --workspace --all-targets` are clean.
+- [x] Keys 1–9 select Inventory slots 1–9, and a stack is only ever in one slot; moving it out of the hotbar takes it off its key.
+- [x] Clicks move, merge and swap stacks. Shift+click and hover+digit work, and a picked-up stack returns home when dropped nowhere. (The arrangements are tested at the `sim` seam; the clicks, Shift and hover in the window still need manual checks 2–4.)
+- [x] The in-play hotbar shows each stack's Mass using `format_mass`. (A label too wide for its square shrinks to as little as 7 points, and on these squares the key digit moves to the top-left. Not yet checked in the game: manual checks 1 and 6.)
+- [x] Saves are revision 8. Revision 6–7 saves load with every stack in its slot.
+- [x] The tests above pass; `cargo test --workspace` and `cargo clippy --workspace --all-targets` are clean.

@@ -41,8 +41,8 @@ use blocks_not_included::sim_files::{SettingsFile, SimFilesPlugin};
 use blocks_not_included::tools::{Aim, GodToolsPlugin, cell_of};
 use blocks_not_included::world::WorldView;
 use sim::{
-    CHUNK_SIZE, Cell, CellPos, ChunkPos, ChunkSource, Edit, Element, ElementId, ElementTable,
-    Phase, SimSettings, Simulation,
+    Arrangement, CHUNK_SIZE, Cell, CellPos, ChunkPos, ChunkSource, Edit, Element, ElementId,
+    ElementTable, Phase, SimSettings, Simulation,
 };
 
 /// Far longer than anything here should take, so a slow machine doesn't fail a test.
@@ -1627,30 +1627,37 @@ fn survival_hotbar_places_carried_mass_and_inventory_captures_clicks() {
     // Move the stack through the worker as the inventory does, and capture the new ordering.
     send(
         &app,
-        SimCommand::SwapCarried {
+        SimCommand::ArrangeInventory {
             life: 0,
-            source: 35,
-            destination: 34,
+            arrangement: Arrangement::Drop {
+                source: 35,
+                destination: 34,
+            },
         },
     );
     let moved = capture(&app).survival.unwrap().inventory;
     assert_eq!(moved.slots[34], Some(rock_cell(rock)));
     assert!(moved.slots[35].is_none());
+    // Into the last hotbar slot, as hotbar key 9 over it does in the open inventory, then set the
+    // placement Mass there.
     send(
         &app,
-        SimCommand::SwapCarried {
+        SimCommand::ArrangeInventory {
             life: 0,
-            source: 34,
-            destination: 35,
+            arrangement: Arrangement::SwapWithHotbar { slot: 34, key: 8 },
         },
     );
-    // Reassign the last hotbar slot exactly as the open inventory does.
     send(
         &app,
-        SimCommand::SelectCarried {
+        SimCommand::SelectHotbar {
             life: 0,
             selected: 8,
-            slot: 35,
+        },
+    );
+    send(
+        &app,
+        SimCommand::PlacementMass {
+            life: 0,
             grams: 250,
         },
     );
@@ -1664,7 +1671,8 @@ fn survival_hotbar_places_carried_mass_and_inventory_captures_clicks() {
     assert!(app.world().resource::<InputPolicy>().gameplay);
     let inv = capture(&app).survival.unwrap().inventory;
     assert_eq!(inv.selected, 8);
-    assert_eq!(inv.slots[35], Some(rock_cell(rock)));
+    assert_eq!(inv.grams, 250);
+    assert_eq!(inv.slots[8], Some(rock_cell(rock)));
     mouse(&mut app, MouseButton::Right, ButtonState::Released);
     app.update();
     let hit = app.world().resource::<Aim>().unwrap();
@@ -1673,7 +1681,7 @@ fn survival_hotbar_places_carried_mass_and_inventory_captures_clicks() {
     mouse(&mut app, MouseButton::Right, ButtonState::Pressed);
     app.update();
     let inv = capture(&app).survival.unwrap().inventory;
-    assert_eq!(inv.slots[35].unwrap().mass_grams, 750);
+    assert_eq!(inv.slots[8].unwrap().mass_grams, 750);
     update_until(
         &mut app,
         "250 g of carried rock reaches the target",

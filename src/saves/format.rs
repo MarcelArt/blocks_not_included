@@ -24,8 +24,10 @@
 //!    (u32), body temperature (f32), Ticks until the next breath, Ticks without a breath and the
 //!    grams of a held breath (u32 each). Revisions 3 and 4 end after the spawn, and load with a
 //!    body as it starts.
-//! 5. from revision 6, Survival adds 36 inventory Cells (Vacuum for an empty slot), nine
-//!    slot indices and the selected hotbar index (u8), then the selected Mass in grams (u32).
+//! 5. from revision 6, Survival adds 36 inventory Cells (Vacuum for an empty slot), slots 0–8
+//!    being the Hotbar, then the selected Hotbar slot (u8) and the placement Mass in grams
+//!    (u32). Revisions 6 and 7 hold nine slot indices, the old key bindings, between the Cells
+//!    and the selected slot; they are read and dropped, so every stack loads in its slot.
 //!
 //! 6. from revision 7, Sandbox ends with health (u32) and body temperature (f32).
 //!
@@ -53,10 +55,13 @@ const MAGIC: [u8; 8] = *b"BNIWORLD";
 /// The revision of this layout. Bump it with any change to the layout, including the header's
 /// fields and the body's encoding. Revisions 2 and 3 use the default morning offset, and
 /// Survival saves before revision 5 a fresh body.
-pub(super) const FORMAT: u32 = 7;
+pub(super) const FORMAT: u32 = 8;
 
 /// The first revision whose Survival saves hold the player's vitals.
 const VITALS_FORMAT: u32 = 5;
+
+/// The first revision whose Survival saves have no key bindings: the Hotbar is slots 0–8.
+const KEYLESS_HOTBAR_FORMAT: u32 = 8;
 
 /// The magic, the format revision and the header's length.
 const PREFIX_LEN: usize = 16;
@@ -210,7 +215,6 @@ pub(super) fn encode_body(save: &WorldSave, generation: &Generation) -> Vec<u8> 
         raw.vitals(&state.vitals);
         let inventory = state.inventory;
         raw.cells(&inventory.slots.map(|slot| slot.unwrap_or(Cell::VACUUM)));
-        raw.0.extend_from_slice(&inventory.hotbar);
         raw.u8(inventory.selected);
         raw.u32(inventory.grams);
     } else {
@@ -302,13 +306,13 @@ pub(super) fn decode_body(
                     }
                     *slot = Some(cell);
                 }
-                inventory.hotbar.copy_from_slice(reader.take(9)?);
+                if header.format < KEYLESS_HOTBAR_FORMAT {
+                    // The nine old key bindings, dropped: keys 1–9 now select slots 0–8.
+                    reader.take(9)?;
+                }
                 inventory.selected = reader.u8()?;
                 inventory.grams = reader.u32()?;
-                if inventory.hotbar.iter().any(|&slot| slot >= 36)
-                    || inventory.selected >= 9
-                    || inventory.grams == 0
-                {
+                if inventory.selected >= sim::HOTBAR_SLOTS || inventory.grams == 0 {
                     return Err(corrupt("invalid Inventory selection"));
                 }
             }
