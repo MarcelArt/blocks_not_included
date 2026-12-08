@@ -1788,3 +1788,20 @@ fn sandbox_places_gas_and_liquid_from_reassigned_slots_and_releases_the_brush() 
     update_for(&mut app, Duration::from_millis(250), |_| {});
     assert_eq!(view(&app).cell(target), ended);
 }
+
+#[test]
+fn the_console_key_opens_and_closes_the_console() {
+    let mut app = session_app();
+    open(&mut app, new_world(None));
+    let panel = |app: &App| app.world().resource::<InputPolicy>().panel;
+    tap(&mut app, KeyCode::Backquote);
+    assert_eq!(panel(&app), Some(InputPanel::Console));
+    tap(&mut app, KeyCode::Backquote);
+    assert_eq!(panel(&app), None);
+    tap(&mut app, KeyCode::Backquote);
+    assert_eq!(panel(&app), Some(InputPanel::Console));
+    // Esc closes the console, not the World.
+    tap(&mut app, KeyCode::Escape);
+    assert_eq!(panel(&app), None);
+    assert_eq!(play(&app), Some(Play::Running));
+}

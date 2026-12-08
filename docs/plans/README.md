@@ -89,7 +89,7 @@ Shared decisions:
 | Step | Observable result | Status |
 |---|---|---|
 | [40 Scale the interface with the window](40-interface-scale.md) | At 1920 × 1080 every screen draws at 150%. Settings → Display → Interface scale offers Auto or 75–200%, never so large that less than 640 × 360 points remain. | done |
-| [41 Make the Debug Console work like a Source engine console](41-source-console.md) | A movable, resizable monospace console with a scrollback log, history, Tab completion and suggestions, `cmdlist`/`find`/`clear`, and `gravity 12`-style commands. The console key also closes it. | |
+| [41 Make the Debug Console work like a Source engine console](41-source-console.md) | A movable, resizable monospace console with a scrollback log, history, Tab completion and suggestions, `cmdlist`/`find`/`clear`, and `gravity 12`-style commands. The console key also closes it. | done |
 | [42 Clear a Cell along neighbouring fluid](42-clearing.md) | Placing a solid into air, water or pooled gas succeeds whenever the fluid can merge within 8 Cells. A sealed pocket shows "Overpressurized" and nothing changes. | |
 | [43 Breathe only with the head in Oxygen](43-breathe-only-in-oxygen.md) | Outside Oxygen the body holds its breath ("Holding breath · N s") and suffocates after 10 s. A held breath goes out once, back in Oxygen. | |
 | [44 Make the Hotbar the first nine Inventory slots](44-hotbar-inventory-slots.md) | Keys 1–9 select slots 1–9, stacks move, merge or swap as in Minecraft, the hotbar shows each stack's Mass, and older saves keep every stack in place. | |

@@ -23,11 +23,30 @@ pub(super) fn style(mut contexts: Query<&mut EguiContext, Added<EguiContext>>) {
             .into(),
         );
         fonts.families.insert(family.clone(), vec![name.into()]);
+        // Every monospace text, the Debug Console's included, is Liberation Mono. egui's own
+        // monospace fonts stay behind it for any character it lacks.
+        let mono = "Liberation Mono";
+        fonts.font_data.insert(
+            mono.into(),
+            egui::FontData::from_static(include_bytes!(
+                "../../assets/fonts/LiberationMono-Regular.ttf"
+            ))
+            .into(),
+        );
+        fonts
+            .families
+            .entry(egui::FontFamily::Monospace)
+            .or_default()
+            .insert(0, mono.into());
         ctx.set_fonts(fonts);
         ctx.all_styles_mut(|style| {
             style.text_styles.insert(
                 egui::TextStyle::Heading,
                 egui::FontId::new(23., family.clone()),
+            );
+            style.text_styles.insert(
+                egui::TextStyle::Monospace,
+                egui::FontId::new(14., egui::FontFamily::Monospace),
             );
         });
         let mut visuals = egui::Visuals::light();

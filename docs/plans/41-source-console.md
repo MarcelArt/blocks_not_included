@@ -113,7 +113,27 @@ Manual checks (`cargo run`, open a World, press `` ` ``):
 
 ## Done when
 
-- [ ] The console is a movable, resizable Field Atlas window with a Liberation Mono scrollback log, echoed commands, red errors, Submit, history, Tab completion and suggestions.
-- [ ] `cmdlist`, `find`, `clear` and the Source forms (`gravity 12`, `gravity`) work, and `get`/`set` still do.
-- [ ] The log and history last for the app run, and the console key toggles the console in both directions.
-- [ ] The tests above pass; `cargo test --workspace` and `cargo clippy --workspace --all-targets` are clean.
+- [x] The console is a movable, resizable Field Atlas window with a Liberation Mono scrollback log, echoed commands, red errors, Submit, history, Tab completion and suggestions.
+- [x] `cmdlist`, `find`, `clear` and the Source forms (`gravity 12`, `gravity`) work, and `get`/`set` still do.
+- [x] The log and history last for the app run, and the console key toggles the console in both directions.
+- [x] The tests above pass; `cargo test --workspace` and `cargo clippy --workspace --all-targets` are clean.
+
+## Results
+
+Checked in the real game with a temporary harness, since removed. It used scratch XDG folders, opened a Sandbox World, typed through `KeyboardInput` messages, clicked and dragged through `WindowEvent`s, and took screenshots at 1280 × 720:
+
+1. The console opens at (64, 36) points, 768 × 360, in paper and ink with a Liberation Mono log. Dragging the title bar moved it, the right edge narrowed it by 250 points and the corner grew it; the line and Submit reflow. Closed and reopened, it came back where it was moved. In the next World the log was still there (the history is kept in the same resource, and its unit tests cover it).
+2. `set health 50` echoed `] set health 50` in weak ink, then `50 HP`. `health` with Submit clicked printed `50 HP`. `health 500` printed `health takes 0–100 (whole HP)` in red.
+3. `te` listed `temperature [0–10000]` with its description under the line; Tab made it `temperature `; Up twice brought back the earlier commands, newest first.
+4. `cmdlist` listed every command, `find time` listed `time` (and `get`, whose description names time), `help` listed every usage, and `clear` emptied the log.
+5. With `abc` typed, the console key closed the console; reopened, the line read `abc`, with no backquote.
+
+Differences from the plan:
+
+- egui moves focus on Tab when its pass begins, before any widget runs, so `consume_key` alone can't stop Tab from leaving the line. The line also uses `TextEdit::lock_focus(true)`; a single-line field doesn't insert a tab character.
+- A click on a suggestion takes focus from the line while the line is drawn, before the list is. The list therefore shows when the line had focus at the start of the frame or has it after, and choosing a suggestion gives the focus back.
+- The suggestion list and `cmdlist` share one format, `CommandInfo::described`. `help` prints every usage on one wrapped line, then a hint about `cmdlist` and `find`. `find` with several words searches for them together (`find local time`), and a search with no match says so.
+- Changing the line by Up, Down, Tab or a suggestion puts the text cursor at its end.
+- egui keeps the window's position and size for one World, not for the app run as the design above says: each World's camera spawns with `PrimaryEguiContext`, which brings a new egui context. The log and history are the game's own and do last for the app run.
+
+Every Debug Console command still goes through the existing worker messages; nothing in `crates/sim` changed. The console key closes the console even when it is rebound to a letter, so a Console binding on a letter key can't be typed in the console. Its default, Backquote, isn't affected.

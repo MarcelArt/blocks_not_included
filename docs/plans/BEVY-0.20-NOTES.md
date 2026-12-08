@@ -179,6 +179,15 @@ The workspace uses **Bevy 0.20.1**, released in October 2026. Most tutorials and
 - **egui zoom.** `ctx.set_zoom_factor(z)` takes effect at the start of egui's next pass; `ctx.zoom_factor()` reports the old value until then. egui multiplies bevy_egui's `native_pixels_per_point` (the window's scale factor) by it, so `viewport_rect()` is the window's logical size divided by the zoom. bevy_egui divides pointer positions by the context's zoom (`EguiZoomFactor`, read in `PreUpdate`), and egui rescales the screen rect itself on a change, so nothing else needs adjusting.
 - **Keyboard zoom.** egui's `Options::zoom_with_keyboard` defaults to `true` (Ctrl + `+`/`-`/`0`). Turn it off in `ctx.options_mut` when the game owns the zoom.
 
+## Found in step 41
+
+- **Focus keys in egui 0.36.** Tab and the arrow keys move focus when the pass begins, from the raw input, before any widget runs, so `consume_key` can't stop them. A `TextEdit` keeps the arrows by default (its `EventFilter`), but Tab still moves focus unless the field has `.lock_focus(true)`. A single-line field doesn't insert a tab even then. Consume Up, Down or Tab before drawing the field so it doesn't also move its text cursor.
+- **Clicks elsewhere.** A click anywhere but the focused widget surrenders its focus while that widget is drawn (`SurrenderFocusOn::Clicks`). A popup under a text field should decide to show from `ui.memory(|m| m.has_focus(id))` read before the field, or the click that chooses from it never lands.
+- **A focused widget that isn't drawn** loses focus at the end of that pass, so a closed panel's field takes no keys from before it reopens.
+- **Moving a field's text cursor.** `TextEdit::load_state(ctx, id)`, then `state.cursor.set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(chars))))` and `state.store(ctx, id)`.
+- **Layout inside a resizable `Window`.** `egui::Panel::bottom(id).frame(Frame::NONE).show(ui, …)` for a fixed bottom row, then `CentralPanel::no_frame().show(ui, …)` for a `ScrollArea` filling the rest. A window drawn without `.anchor` can be moved, and egui remembers its rectangle in the context's memory. Each World's camera spawns with `PrimaryEguiContext`, which requires a new `EguiContext`, so that memory lasts for one World.
+- **Agent checks.** `Window::new(title)` keys its area by `Id::new(title.text())`, which is an `Option<Cow<str>>`: read its rectangle with `memory.area_rect(Id::new(Some(Cow::Borrowed(title))))`. Move the pointer over a window's edge or corner a frame before pressing, as a real mouse does: a press written on the same frame as the move didn't start a resize.
+
 ## Threads and tasks
 
 - On this 8-thread laptop, Bevy's defaults are 4 compute threads, 2 async-compute threads and 2 IO threads. The sim runs on its own thread (ADR 0003) with its own sized pool (step 08), so leave Bevy's pools at their defaults unless you have a measurement that says otherwise.

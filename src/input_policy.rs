@@ -97,6 +97,15 @@ fn toggle_panels(
         )
     {
         policy.panel = Some(InputPanel::Console);
+    } else if policy.panel == Some(InputPanel::Console)
+        // The console's line holds keyboard focus, so egui always wants the keyboard here. The
+        // console isn't drawn once closed, so the key never reaches its line.
+        && actions.shortcut_pressed(
+            Action::Console,
+            ui.as_ref().is_some_and(|ui| ui.wants_any_pointer_input()),
+        )
+    {
+        policy.panel = None;
     } else if window.is_none_or(|window| window.focused)
         && !keys.just_pressed(PAUSE_KEY)
         && (policy.panel == Some(InputPanel::Inventory)

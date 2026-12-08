@@ -8,11 +8,13 @@
 
 pub mod console;
 
+use std::collections::VecDeque;
+
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use bevy_egui::{EguiContexts, EguiPrimaryContextPass, egui};
 
-use crate::input_policy::InputPolicy;
+use crate::input_policy::{InputPanel, InputPolicy};
 use crate::player::Gravity;
 use crate::readout::group_thousands;
 use crate::session::{Play, Session, SessionSystems};
@@ -39,14 +41,13 @@ impl Plugin for DebugPanelPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<DebugPanel>()
             .init_resource::<SimClock>()
+            // The console's log and history last for the app run, across Worlds.
+            .init_resource::<Console>()
             // Each World's clock starts running.
             .add_systems(
                 OnEnter(Session::Open),
-                (|mut clock: ResMut<SimClock>, mut commands: Commands| {
-                    *clock = SimClock::default();
-                    commands.insert_resource(Console::default());
-                })
-                .in_set(SessionSystems::Build),
+                (|mut clock: ResMut<SimClock>| *clock = SimClock::default())
+                    .in_set(SessionSystems::Build),
             )
             .add_systems(
                 Update,
@@ -321,14 +322,36 @@ fn format_kilograms(grams: u64) -> String {
     format!("{whole}.{:03} kg", grams % 1_000)
 }
 
+/// The Debug Console, which the console key opens and closes while the World runs. It keeps its
+/// log and history for the app run.
 #[derive(Resource, Default)]
 struct Console {
-    line: String,
-    output: String,
-    reply: Option<crossbeam_channel::Receiver<String>>,
+    state: console::ConsoleState,
+    /// The worker's answers still to come, in the order their commands were sent.
+    replies: VecDeque<crossbeam_channel::Receiver<String>>,
+    /// Whether the console was open last frame: its line takes focus as it opens.
     opened: bool,
 }
 
+impl Console {
+    /// Prints each answer that has come, in the order the commands were sent, so a second
+    /// command never hides the first one's answer.
+    fn print_replies(&mut self) {
+        while let Some(reply) = self.replies.front() {
+            match reply.try_recv() {
+                Ok(text) => self.state.print(console::LineKind::Reply, text),
+                Err(crossbeam_channel::TryRecvError::Empty) => break,
+                // The World closed before the worker answered.
+                Err(crossbeam_channel::TryRecvError::Disconnected) => {}
+            }
+            self.replies.pop_front();
+        }
+    }
+}
+
+/// Draws the console while it is open: a movable, resizable window with the log above the line.
+/// egui remembers where the player moved it and how large they made it while the World is open:
+/// each World's camera brings a new egui context.
 fn draw_console(
     mut contexts: EguiContexts,
     mut console: ResMut<Console>,
@@ -336,78 +359,209 @@ fn draw_console(
     mut clock: Clock,
     policy: Res<InputPolicy>,
 ) -> Result {
-    use console::{Command, WorkerControl};
-    if policy.panel != Some(crate::input_policy::InputPanel::Console) {
+    console.print_replies();
+    if policy.panel != Some(InputPanel::Console) {
         console.opened = false;
         return Ok(());
     }
-    if let Some(reply) = &console.reply
-        && let Ok(value) = reply.try_recv()
-    {
-        console.output = value;
-        console.reply = None;
-    }
-    let mut submit = false;
+    let console = &mut *console;
+    let ctx = contexts.ctx_mut()?;
+    let screen = ctx.viewport_rect();
     egui::Window::new("Debug Console")
-        .anchor(egui::Align2::CENTER_TOP, [0., 12.])
-        .max_height(contexts.ctx_mut()?.viewport_rect().height() - 36.)
-        .vscroll(true)
+        .default_rect(egui::Rect::from_min_size(
+            screen.min + screen.size() * 0.05,
+            screen.size() * egui::vec2(0.6, 0.5),
+        ))
+        .min_size([320., 180.])
+        .resizable(true)
         .collapsible(false)
-        .show(contexts.ctx_mut()?, |ui| {
-            ui.label(console::HELP);
-            let field = ui.text_edit_singleline(&mut console.line);
-            if !console.opened {
-                field.request_focus();
-                console.opened = true;
+        .show(ctx, |ui| {
+            let submitted = egui::Panel::bottom(egui::Id::new("debug console input"))
+                .frame(egui::Frame::NONE)
+                .show_separator_line(false)
+                .show(ui, |ui| console_input(ui, console))
+                .inner;
+            if let Some(command) = submitted {
+                run(command, console, &mut gravity, &mut clock);
             }
-            submit = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            if submit {
-                field.request_focus();
-            }
-            ui.label(&console.output);
-            ui.weak("Esc closes the console");
+            egui::CentralPanel::no_frame().show(ui, |ui| console_log(ui, &console.state));
         });
-    if submit {
-        console.reply = None;
-        let line = std::mem::take(&mut console.line);
-        let control = match console::parse(&line) {
-            Err(error) => {
-                console.output = format!("Invalid command. {error}");
-                return Ok(());
-            }
-            Ok(Command::Help) => {
-                console.output = console::HELP.into();
-                return Ok(());
-            }
-            Ok(Command::Gravity(value)) => {
-                if let Some(g) = value {
-                    gravity.0 = g;
-                }
-                console.output = format!("{} m/s²", gravity.0);
-                return Ok(());
-            }
-            Ok(Command::Worker(control)) => control,
-            Ok(command) => {
-                let action = match command {
-                    Command::Pause => ClockAction::Pause,
-                    Command::Resume => ClockAction::Resume,
-                    Command::Step if clock.paused() => ClockAction::Step,
-                    _ => {
-                        console.output = "Pause the clock before stepping".into();
-                        return Ok(());
-                    }
-                };
-                clock.apply(action);
-                WorkerControl::Status
-            }
-        };
-        let (tx, rx) = crossbeam_channel::bounded(1);
-        clock.bridge.send(SimCommand::Console(control, Some(tx)));
-        console.reply = Some(rx);
-        console.output.clear();
-    }
     Ok(())
 }
+
+/// The log, scrolled to its newest line unless the player scrolls up: echoed commands in weak
+/// ink, replies in ink, errors in red.
+fn console_log(ui: &mut egui::Ui, state: &console::ConsoleState) {
+    use console::LineKind;
+    egui::ScrollArea::vertical()
+        .stick_to_bottom(true)
+        .auto_shrink(false)
+        .show(ui, |ui| {
+            for (kind, text) in state.log() {
+                let color = match kind {
+                    LineKind::Echo => ui.visuals().weak_text_color(),
+                    LineKind::Reply => ui.visuals().text_color(),
+                    LineKind::Error => ui.visuals().error_fg_color,
+                };
+                ui.label(egui::RichText::new(text).monospace().color(color));
+            }
+        });
+}
+
+/// The line and its Submit button, and the suggestions under the line while it has focus. Up
+/// and Down walk the history, and Tab completes. Returns what Enter or Submit submitted.
+fn console_input(
+    ui: &mut egui::Ui,
+    console: &mut Console,
+) -> Option<Result<console::Command, String>> {
+    let id = egui::Id::new("debug console line");
+    let state = &mut console.state;
+    let focused = ui.memory(|memory| memory.has_focus(id));
+    if focused {
+        // Taken before the line is drawn, so egui doesn't also move its text cursor.
+        let pressed = |key| ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, key));
+        let before = state.line.clone();
+        if pressed(egui::Key::ArrowUp) {
+            state.recall_older();
+        }
+        if pressed(egui::Key::ArrowDown) {
+            state.recall_newer();
+        }
+        if pressed(egui::Key::Tab) {
+            state.complete();
+        }
+        if state.line != before {
+            cursor_to_end(ui.ctx(), id, &state.line);
+        }
+    }
+    ui.add_space(4.);
+    let (field, clicked) = ui
+        .horizontal(|ui| {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let clicked = ui.button("Submit").clicked();
+                let field = egui::TextEdit::singleline(&mut state.line)
+                    .id(id)
+                    .font(egui::TextStyle::Monospace)
+                    .hint_text("help lists the commands")
+                    .desired_width(f32::INFINITY)
+                    // Tab completes rather than moving focus to the button.
+                    .lock_focus(true);
+                (ui.add(field), clicked)
+            })
+            .inner
+        })
+        .inner;
+    if !console.opened {
+        field.request_focus();
+        console.opened = true;
+    }
+    let entered = field.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
+    let submitted = if entered || clicked {
+        field.request_focus();
+        state.submit()
+    } else {
+        None
+    };
+    // A click on a suggestion takes focus from the line before the list is drawn, so the list
+    // shows on that frame too.
+    let suggestions = state.suggestions();
+    if (focused || field.has_focus()) && !suggestions.is_empty() {
+        let mut chosen = None;
+        egui::Area::new(id.with("suggestions"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(field.rect.left_bottom() + egui::vec2(0., 2.))
+            .show(ui.ctx(), |ui| {
+                egui::Frame::popup(ui.style()).show(ui, |ui| {
+                    for command in suggestions {
+                        let text = egui::RichText::new(command.described()).monospace();
+                        let button = egui::Button::new(text)
+                            .frame(false)
+                            .wrap_mode(egui::TextWrapMode::Extend);
+                        if ui.add(button).clicked() {
+                            chosen = Some(command);
+                        }
+                    }
+                });
+            });
+        if let Some(command) = chosen {
+            state.choose(command);
+            cursor_to_end(ui.ctx(), id, &state.line);
+            field.request_focus();
+        }
+    }
+    submitted
+}
+
+/// Puts the text cursor of the line `id` after its last character, once the line has changed
+/// under it.
+fn cursor_to_end(ctx: &egui::Context, id: egui::Id, line: &str) {
+    if let Some(mut text) = egui::TextEdit::load_state(ctx, id) {
+        let end = egui::text::CCursor::new(line.chars().count());
+        text.cursor
+            .set_char_range(Some(egui::text::CCursorRange::one(end)));
+        text.store(ctx, id);
+    }
+}
+
+/// Runs a submitted command, printing what it says to the log. A command for the worker prints
+/// its answer once it comes.
+fn run(
+    command: Result<console::Command, String>,
+    console: &mut Console,
+    gravity: &mut Gravity,
+    clock: &mut Clock,
+) {
+    use console::{Command, LineKind, WorkerControl};
+    let state = &mut console.state;
+    let control = match command {
+        Err(error) => return state.print(LineKind::Error, error),
+        Ok(Command::Help) => {
+            let usages: Vec<_> = console::COMMANDS.iter().map(|c| c.usage).collect();
+            state.print(LineKind::Reply, usages.join(" · "));
+            state.print(
+                LineKind::Reply,
+                "cmdlist says what each one does, and find TEXT searches them",
+            );
+            return;
+        }
+        Ok(Command::List(filter)) => {
+            let mut found = false;
+            for command in console::matching(filter.as_deref()) {
+                found = true;
+                state.print(LineKind::Reply, command.described());
+            }
+            if !found {
+                state.print(
+                    LineKind::Reply,
+                    format!("No command matches \"{}\"", filter.unwrap_or_default()),
+                );
+            }
+            return;
+        }
+        Ok(Command::Clear) => return state.clear(),
+        Ok(Command::Gravity(value)) => {
+            if let Some(g) = value {
+                gravity.0 = g;
+            }
+            return state.print(LineKind::Reply, format!("{} m/s²", gravity.0));
+        }
+        Ok(Command::Worker(control)) => control,
+        Ok(clock_command @ (Command::Pause | Command::Resume | Command::Step)) => {
+            let action = match clock_command {
+                Command::Pause => ClockAction::Pause,
+                Command::Resume => ClockAction::Resume,
+                _ if clock.paused() => ClockAction::Step,
+                _ => return state.print(LineKind::Error, "Pause the clock before stepping"),
+            };
+            clock.apply(action);
+            WorkerControl::Status
+        }
+    };
+    let (tx, rx) = crossbeam_channel::bounded(1);
+    clock.bridge.send(SimCommand::Console(control, Some(tx)));
+    console.replies.push_back(rx);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
