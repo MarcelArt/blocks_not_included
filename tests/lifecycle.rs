@@ -882,6 +882,7 @@ fn settings_over_the_pause_menu_keep_the_world_paused_and_apply_at_once() {
         show_fps: false,
         mode: DisplayMode::Windowed,
         window_size: WindowSize::new(1600, 900),
+        ..Default::default()
     };
     settings_act(&mut app, SettingsAction::Apply);
     app.update();

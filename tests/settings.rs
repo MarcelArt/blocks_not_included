@@ -9,10 +9,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::{fs, io, process};
 
-use bevy::prelude::{KeyCode, MouseButton};
+use bevy::prelude::{KeyCode, MouseButton, Vec2};
 use blocks_not_included::settings::{
-    Action, AutosaveInterval, Bindings, Display, DisplayMode, Input, LoadedSettings, SETTINGS_FILE,
-    Settings, SettingsProblem, SettingsStore, WindowSize,
+    Action, AutosaveInterval, Bindings, Display, DisplayMode, Input, InterfaceScale,
+    LoadedSettings, SETTINGS_FILE, Settings, SettingsProblem, SettingsStore, WindowSize,
 };
 use blocks_not_included::user_dirs::{Build, UserDirs};
 
@@ -49,6 +49,7 @@ fn custom() -> Settings {
             show_fps: true,
             mode: DisplayMode::BorderlessFullscreen,
             window_size: WindowSize::new(2560, 1440),
+            interface_scale: InterfaceScale::Percent(175),
         },
         mouse_sensitivity: 1.75,
         autosave: AutosaveInterval::TenMinutes,
@@ -102,7 +103,9 @@ fn every_setting_round_trips_through_the_file() {
     assert_eq!(store.path(), dir.0.join(SETTINGS_FILE));
 
     // Every choice of each setting, and the edges of the sensitivity's range. 1/3 has no exact
-    // decimal form, so it shows that the float is written in full.
+    // decimal form, so it shows that the float is written in full. The 24 saves below cycle
+    // through the 7 interface scales more than three times.
+    let mut scales = InterfaceScale::CHOICES.into_iter().cycle();
     for (index, autosave) in AutosaveInterval::ALL.into_iter().enumerate() {
         for mode in DisplayMode::ALL {
             for sensitivity in [0.1, 1.0 / 3.0, 5.0] {
@@ -111,6 +114,7 @@ fn every_setting_round_trips_through_the_file() {
                         show_fps: index % 2 == 0,
                         mode,
                         window_size: WindowSize::CHOICES[index],
+                        interface_scale: scales.next().expect("an endless cycle"),
                     },
                     mouse_sensitivity: sensitivity,
                     autosave,
@@ -122,6 +126,43 @@ fn every_setting_round_trips_through_the_file() {
         }
     }
     assert_eq!(staged_files(&dir.0), Vec::<String>::new());
+}
+
+#[test]
+fn interface_scale_follows_window_height_and_never_overflows_the_minimum_layout() {
+    let zoom =
+        |scale: InterfaceScale, width: f32, height: f32| scale.zoom(Vec2::new(width, height));
+    // Auto draws 720 logical pixels of height at 100%.
+    assert_eq!(zoom(InterfaceScale::Auto, 1280.0, 720.0), 1.0);
+    assert_eq!(zoom(InterfaceScale::Auto, 1920.0, 1080.0), 1.5); // 1080 / 720
+    assert_eq!(zoom(InterfaceScale::Auto, 2560.0, 1440.0), 2.0); // 1440 / 720
+    // Never below 100%: 360 / 720 and 450 / 720 are both under 1.
+    assert_eq!(zoom(InterfaceScale::Auto, 640.0, 360.0), 1.0);
+    assert_eq!(zoom(InterfaceScale::Auto, 800.0, 450.0), 1.0);
+
+    // A fixed percentage applies while 640 × 360 points still fit.
+    assert_eq!(zoom(InterfaceScale::Percent(75), 640.0, 360.0), 0.75);
+    // min(1280 / 640, 720 / 360) = 2.
+    assert_eq!(zoom(InterfaceScale::Percent(200), 1280.0, 720.0), 2.0);
+    // min(1024 / 640, 600 / 360 ≈ 1.67) = 1.6.
+    assert_eq!(zoom(InterfaceScale::Percent(200), 1024.0, 600.0), 1.6);
+    // min(640 / 640, 360 / 360) = 1.
+    assert_eq!(zoom(InterfaceScale::Percent(150), 640.0, 360.0), 1.0);
+
+    let labels: Vec<String> = InterfaceScale::CHOICES.map(InterfaceScale::label).into();
+    assert_eq!(
+        labels,
+        ["Auto", "75%", "100%", "125%", "150%", "175%", "200%"]
+    );
+    for scale in InterfaceScale::CHOICES {
+        assert_eq!(scale.check(), Ok(()), "{scale:?}");
+    }
+    for unoffered in [0, 50, 120, 225, 1000] {
+        assert!(
+            InterfaceScale::Percent(unoffered).check().is_err(),
+            "{unoffered}"
+        );
+    }
 }
 
 #[test]
@@ -145,6 +186,23 @@ fn missing_settings_take_their_defaults_without_complaint() {
     expected
         .bindings
         .set(Action::Jump, vec![Input::Mouse(MouseButton::Middle)]);
+    assert_eq!(store.load(), loaded_cleanly(expected));
+
+    // A version 2 file from before the interface could be scaled: Auto.
+    write_file(
+        &store,
+        "(version: 2, display: (show_fps: true, mode: BorderlessFullscreen, \
+         window_size: (width: 1920, height: 1080)))",
+    );
+    let expected = Settings {
+        display: Display {
+            show_fps: true,
+            mode: DisplayMode::BorderlessFullscreen,
+            window_size: WindowSize::new(1920, 1080),
+            interface_scale: InterfaceScale::Auto,
+        },
+        ..Settings::default()
+    };
     assert_eq!(store.load(), loaded_cleanly(expected));
 }
 
@@ -234,6 +292,37 @@ fn each_invalid_setting_is_reported_and_takes_its_default_while_the_rest_are_kep
         problem_settings(&store.load().problems),
         ["mouse_sensitivity"]
     );
+
+    // An interface scale Settings doesn't offer takes Auto; the rest of the display is kept.
+    write_file(
+        &store,
+        "(version: 2, display: (show_fps: true, mode: BorderlessFullscreen, \
+         window_size: (width: 1600, height: 900), interface_scale: Percent(120)))",
+    );
+    let loaded = store.load();
+    let expected = Settings {
+        display: Display {
+            show_fps: true,
+            mode: DisplayMode::BorderlessFullscreen,
+            window_size: WindowSize::new(1600, 900),
+            interface_scale: InterfaceScale::Auto,
+        },
+        ..Settings::default()
+    };
+    assert_eq!(loaded.settings, expected);
+    assert_eq!(problem_settings(&loaded.problems), ["display"]);
+    let message = loaded.problems[0].to_string();
+    assert!(message.contains("120%"), "{message}");
+    // Nor is it ever written.
+    let unoffered = Settings {
+        display: Display {
+            interface_scale: InterfaceScale::Percent(120),
+            ..expected.display
+        },
+        ..expected
+    };
+    let error = store.save(&unoffered).expect_err("refused");
+    assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
 
     // Two actions that apply at once, bound to one key: neither binding can be trusted, so every
     // control takes its default. The other settings are kept.

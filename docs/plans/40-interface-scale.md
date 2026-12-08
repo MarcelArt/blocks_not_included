@@ -108,7 +108,11 @@ Manual checks (`cargo run`):
 
 ## Done when
 
-- [ ] Auto draws every egui screen at 150% at 1920 × 1080 and at 100% at 1280 × 720 and 640 × 360.
-- [ ] Settings → Display offers Auto and 75–200%. The choice is saved, survives a restart, and is never applied so large that the screen has less than 640 × 360 points.
-- [ ] Settings files from before this step load as Auto without a reported problem.
-- [ ] The tests above pass; `cargo test --workspace` and `cargo clippy --workspace --all-targets` are clean.
+- [x] Auto draws every egui screen at 150% at 1920 × 1080 and at 100% at 1280 × 720 and 640 × 360.
+- [x] Settings → Display offers Auto and 75–200%. The choice is saved, survives a restart, and is never applied so large that the screen has less than 640 × 360 points.
+- [x] Settings files from before this step load as Auto without a reported problem.
+- [x] The tests above pass; `cargo test --workspace` and `cargo clippy --workspace --all-targets` are clean.
+
+## Results
+
+A temporary harness drove the real window and captured each screen. At 1920 × 1080 borderless fullscreen, Auto resolves to 150% and leaves 1280 × 720 points, the same layout area step 39 checked. The main menu, Settings page, Survival HUD, hotbar and inventory, Sandbox palette, F3 panel and Debug Console all draw 1.5× larger, and none of them clip, so no layout needed changing. At 1280 × 720, Auto stays at 100%. In a 1024 × 600 window, 200% reads "reduced to 160%" (640 × 375 points) and the page fits. Applying 75% shrinks everything in the next frame. Ctrl + `+` is covered by `zoom_with_keyboard = false`, and `apply_interface_scale` would undo any other zoom on the next frame anyway. All 393 workspace tests pass, and workspace Clippy reports no warnings.

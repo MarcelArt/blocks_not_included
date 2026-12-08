@@ -3,7 +3,7 @@
 //! go back through [`SettingsAction`]s.
 
 use bevy::prelude::*;
-use bevy::window::{Monitor, PrimaryMonitor};
+use bevy::window::{Monitor, PrimaryMonitor, PrimaryWindow};
 use bevy_egui::{EguiContexts, egui};
 
 use super::{busy_text, button_row, error_text};
@@ -12,9 +12,9 @@ use crate::input_policy::PAUSE_KEY;
 use crate::player::flight_hint;
 use crate::session::Session;
 use crate::settings::{
-    Action, AutosaveInterval, DisplayMode, Input, Rebinding, SENSITIVITY_RANGE, Settings,
-    SettingsAction, SettingsEditor, SettingsPage, SettingsStatus, SettingsStorage, WindowSize,
-    inputs_label,
+    Action, AutosaveInterval, DisplayMode, Input, InterfaceScale, Rebinding, SENSITIVITY_RANGE,
+    Settings, SettingsAction, SettingsEditor, SettingsPage, SettingsStatus, SettingsStorage,
+    WindowSize, inputs_label,
 };
 
 /// How wide the page is, in points.
@@ -61,6 +61,7 @@ pub(super) fn draw_settings_page(
     storage: Res<SettingsStorage>,
     session: Res<State<Session>>,
     monitors: Query<&Monitor, With<PrimaryMonitor>>,
+    window: Option<Single<&Window, With<PrimaryWindow>>>,
     mut actions: MessageWriter<SettingsAction>,
 ) -> Result {
     let Some(editor) = page.editor_mut() else {
@@ -71,6 +72,7 @@ pub(super) fn draw_settings_page(
         .iter()
         .next()
         .map(|monitor| WindowSize::new(monitor.physical_width, monitor.physical_height));
+    let window = window.map(|window| window.resolution.size());
     // Over a World, the page dims it as the pause menu does. Over the main menu, there is
     // nothing to dim.
     let backdrop = match session.get() {
@@ -89,7 +91,7 @@ pub(super) fn draw_settings_page(
                 .max_height(max_height)
                 .auto_shrink([false, true])
                 .show(ui, |ui| {
-                    display_section(ui, editor, screen);
+                    display_section(ui, editor, screen, window);
                     mouse_and_saving_sections(ui, editor);
                     controls_section(ui, editor);
                 });
@@ -122,9 +124,15 @@ fn section(ui: &mut egui::Ui, title: &str) {
     ui.label(egui::RichText::new(title).size(17.0).strong());
 }
 
-/// The window's mode and size. The size applies while the game is a window, and is kept while it
-/// is fullscreen.
-fn display_section(ui: &mut egui::Ui, editor: &mut SettingsEditor, screen: Option<WindowSize>) {
+/// The window's mode and size, and the interface's scale. The size applies while the game is a
+/// window, and is kept while it is fullscreen. The scale is shown as it applies to `window`, the
+/// window's size in logical pixels.
+fn display_section(
+    ui: &mut egui::Ui,
+    editor: &mut SettingsEditor,
+    screen: Option<WindowSize>,
+    window: Option<Vec2>,
+) {
     section(ui, "Display");
     let display = &mut editor.draft.display;
     egui::Grid::new("display settings")
@@ -160,11 +168,46 @@ fn display_section(ui: &mut egui::Ui, editor: &mut SettingsEditor, screen: Optio
                     }
                 });
             ui.end_row();
+
+            ui.label("Interface scale");
+            let scale_label = |scale: InterfaceScale| match (scale, window) {
+                (InterfaceScale::Auto, Some(window)) => {
+                    format!("Auto ({})", percent(scale.zoom(window)))
+                }
+                _ => scale.label(),
+            };
+            egui::ComboBox::from_id_salt("interface scale")
+                .selected_text(scale_label(display.interface_scale))
+                .width(220.0)
+                .show_ui(ui, |ui| {
+                    for scale in InterfaceScale::CHOICES {
+                        ui.selectable_value(
+                            &mut display.interface_scale,
+                            scale,
+                            scale_label(scale),
+                        );
+                    }
+                });
+            ui.end_row();
         });
+    if let (InterfaceScale::Percent(chosen), Some(window)) = (display.interface_scale, window) {
+        let zoom = display.interface_scale.zoom(window);
+        if zoom < f32::from(chosen) / 100.0 {
+            ui.weak(format!(
+                "{chosen}% is reduced to {} to fit this window.",
+                percent(zoom)
+            ));
+        }
+    }
     ui.checkbox(&mut display.show_fps, "Show FPS");
     if display.mode == DisplayMode::BorderlessFullscreen {
         ui.weak("Fullscreen fills the screen. The window size applies once it is a window again.");
     }
+}
+
+/// A zoom factor as a whole percentage: 1.6 is "160%".
+fn percent(zoom: f32) -> String {
+    format!("{}%", (zoom * 100.0).round())
 }
 
 fn mouse_and_saving_sections(ui: &mut egui::Ui, editor: &mut SettingsEditor) {

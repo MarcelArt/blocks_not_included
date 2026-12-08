@@ -1,11 +1,17 @@
-//! The Field Atlas palette is shared by every panel associated with a camera.
+//! The Field Atlas palette is shared by every panel associated with a camera, and so is the
+//! interface scale.
 use bevy::prelude::*;
+use bevy::window::PrimaryWindow;
 use bevy_egui::{EguiContext, egui};
 use egui::Color32;
+
+use crate::settings::Settings;
 
 pub(super) fn style(mut contexts: Query<&mut EguiContext, Added<EguiContext>>) {
     for mut context in &mut contexts {
         let ctx = context.get_mut();
+        // The interface scale setting is the only thing that zooms the interface.
+        ctx.options_mut(|options| options.zoom_with_keyboard = false);
         let mut fonts = egui::FontDefinitions::default();
         let name = "Field Atlas heading";
         let family = egui::FontFamily::Name(name.into());
@@ -42,6 +48,28 @@ pub(super) fn style(mut contexts: Query<&mut EguiContext, Added<EguiContext>>) {
         visuals.selection.bg_fill = moss;
         visuals.selection.stroke = egui::Stroke::new(2., ink);
         ctx.set_visuals(visuals);
+    }
+}
+
+/// Draws every egui context at the applied interface scale for the primary window's size. A
+/// change takes effect in egui's next pass.
+pub(super) fn apply_interface_scale(
+    settings: Res<Settings>,
+    window: Option<Single<&Window, With<PrimaryWindow>>>,
+    mut contexts: Query<&mut EguiContext>,
+) {
+    let Some(window) = window else { return };
+    let logical = window.resolution.size();
+    // A minimised window has no size to fit the interface to: keep the scale it had.
+    if logical.min_element() < 1.0 {
+        return;
+    }
+    let zoom = settings.display.interface_scale.zoom(logical);
+    for mut context in &mut contexts {
+        let ctx = context.get_mut();
+        if ctx.zoom_factor() != zoom {
+            ctx.set_zoom_factor(zoom);
+        }
     }
 }
 

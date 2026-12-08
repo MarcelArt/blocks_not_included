@@ -174,6 +174,11 @@ The workspace uses **Bevy 0.20.1**, released in October 2026. Most tutorials and
 - **Fog and clear colour.** `DistanceFog` on a camera takes `FogFalloff::Linear { start, end }`; `directional_light_color: Color::NONE` turns off its glow towards the sun. `Camera::clear_color` takes `ClearColorConfig::Custom(color)` to override `ClearColor`. Neither `ClearColorConfig` nor `FogFalloff` implements `PartialEq`, so compare with `matches!`.
 - **Optional groups of parameters.** `Option<(Single<&A>, Res<B>)>` is a system parameter: `Some` only when every part of it is there.
 
+## Found in step 40
+
+- **egui zoom.** `ctx.set_zoom_factor(z)` takes effect at the start of egui's next pass; `ctx.zoom_factor()` reports the old value until then. egui multiplies bevy_egui's `native_pixels_per_point` (the window's scale factor) by it, so `viewport_rect()` is the window's logical size divided by the zoom. bevy_egui divides pointer positions by the context's zoom (`EguiZoomFactor`, read in `PreUpdate`), and egui rescales the screen rect itself on a change, so nothing else needs adjusting.
+- **Keyboard zoom.** egui's `Options::zoom_with_keyboard` defaults to `true` (Ctrl + `+`/`-`/`0`). Turn it off in `ctx.options_mut` when the game owns the zoom.
+
 ## Threads and tasks
 
 - On this 8-thread laptop, Bevy's defaults are 4 compute threads, 2 async-compute threads and 2 IO threads. The sim runs on its own thread (ADR 0003) with its own sized pool (step 08), so leave Bevy's pools at their defaults unless you have a measurement that says otherwise.

@@ -41,7 +41,10 @@ pub struct MenuPlugin;
 impl Plugin for MenuPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<MenuScreen>()
-            .add_systems(PreUpdate, atlas::style)
+            .add_systems(
+                PreUpdate,
+                (atlas::style, atlas::apply_interface_scale).chain(),
+            )
             .add_systems(OnEnter(Session::Closed), (spawn_menu_camera, show_home))
             .add_systems(
                 EguiPrimaryContextPass,

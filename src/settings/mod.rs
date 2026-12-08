@@ -75,6 +75,7 @@ impl Settings {
         self.display
             .window_size
             .check()
+            .and_then(|()| self.display.interface_scale.check())
             .map_err(|why| invalid("display", why))?;
         check_sensitivity(self.mouse_sensitivity)
             .map_err(|why| invalid("mouse_sensitivity", why))?;
@@ -108,6 +109,9 @@ pub struct Display {
     pub mode: DisplayMode,
     /// The window's size while it is a window, kept while it is fullscreen.
     pub window_size: WindowSize,
+    /// How large the interface is drawn. Files from before it existed load as Auto.
+    #[serde(default)]
+    pub interface_scale: InterfaceScale,
 }
 
 impl Display {
@@ -207,6 +211,69 @@ impl WindowSize {
 impl fmt::Display for WindowSize {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{} × {}", self.width, self.height)
+    }
+}
+
+/// How large the interface is drawn: chosen from the window's height, or a fixed percentage.
+/// Either way, it is never drawn so large that less than [`InterfaceScale::MIN_POINTS`] remain
+/// to lay it out in.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum InterfaceScale {
+    /// 100% at a window [`InterfaceScale::AUTO_BASE_HEIGHT`] tall, larger in proportion as the
+    /// window grows taller, and never below 100%.
+    #[default]
+    Auto,
+    /// This percentage of the interface's own size.
+    Percent(u16),
+}
+
+impl InterfaceScale {
+    /// The scales Settings offers.
+    pub const CHOICES: [InterfaceScale; 7] = [
+        Self::Auto,
+        Self::Percent(75),
+        Self::Percent(100),
+        Self::Percent(125),
+        Self::Percent(150),
+        Self::Percent(175),
+        Self::Percent(200),
+    ];
+
+    /// The height in logical pixels that Auto draws at 100%.
+    pub const AUTO_BASE_HEIGHT: f32 = 720.0;
+
+    /// The smallest area, in points, every screen was laid out for (step 39).
+    pub const MIN_POINTS: Vec2 = Vec2::new(640.0, 360.0);
+
+    /// egui's zoom factor for a window of `logical` size, in logical pixels. It is never so large
+    /// that the interface has less than [`Self::MIN_POINTS`] to lay out in.
+    pub fn zoom(self, logical: Vec2) -> f32 {
+        let fits = (logical / Self::MIN_POINTS).min_element().max(0.5);
+        match self {
+            Self::Auto => (logical.y / Self::AUTO_BASE_HEIGHT).clamp(1.0, fits.max(1.0)),
+            Self::Percent(percent) => (f32::from(percent) / 100.0).min(fits),
+        }
+    }
+
+    pub fn label(self) -> String {
+        match self {
+            Self::Auto => "Auto".to_owned(),
+            Self::Percent(percent) => format!("{percent}%"),
+        }
+    }
+
+    /// Why the interface can't be drawn at this scale, if it can't: Settings offers only
+    /// [`Self::CHOICES`].
+    pub fn check(self) -> Result<(), String> {
+        if Self::CHOICES.contains(&self) {
+            Ok(())
+        } else {
+            Err(format!(
+                "an interface scale of {} isn't one Settings offers: Auto, or 75% to 200% in \
+                 steps of 25%",
+                self.label()
+            ))
+        }
     }
 }
 

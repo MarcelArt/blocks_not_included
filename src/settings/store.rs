@@ -211,6 +211,10 @@ impl StoredSettings {
                         Ok(()) => settings.display.window_size = display.window_size,
                         Err(why) => invalid("display", why),
                     }
+                    match display.interface_scale.check() {
+                        Ok(()) => settings.display.interface_scale = display.interface_scale,
+                        Err(why) => invalid("display", why),
+                    }
                 }
                 Err(error) => invalid("display", error.to_string()),
             }
