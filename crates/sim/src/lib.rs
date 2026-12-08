@@ -41,6 +41,7 @@ pub use chunk::{CHUNK_SIZE, ChunkPos};
 pub use edit::Edit;
 pub use element::{Element, ElementError, ElementId, ElementTable, Phase, Side, Transition};
 pub use physiology::{BodyContact, BodyContacts, BodyTick, Hazards, Physiology, Vitals};
+pub use player_displacement::CLEARING_REACH;
 pub use region::{ActiveRegion, WORLD_BOTTOM_Y, WORLD_TOP_Y};
 pub use settings::{SettingsError, SimSettings};
 pub use simulation::{ChunkSource, SimStats, Simulation};

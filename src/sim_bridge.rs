@@ -1079,6 +1079,16 @@ fn position(p: IVec3) -> CellPos {
     CellPos::new(p.x, p.y, p.z)
 }
 
+/// Why a placement into a Cell of this Phase was refused. Gas or liquid there had nowhere to go:
+/// it is sealed in, so Clearing found no route out.
+fn placement_refusal(phase: Phase) -> &'static str {
+    match phase {
+        Phase::Gas | Phase::Liquid => "Overpressurized",
+        Phase::Solid => "A solid occupies this Cell",
+        Phase::Vacuum => "This Cell is outside the editable region",
+    }
+}
+
 impl SimThread {
     fn new(
         sim: Simulation,
@@ -1214,20 +1224,9 @@ impl SimThread {
                                 Some("Placement Mass exceeds the stack")
                             }
                             Some(_) if inv.place(&mut self.sim, pos) => None,
-                            Some(_) => {
-                                match self.sim.elements().get(self.sim.get(pos).element).phase {
-                                    sim::Phase::Gas => {
-                                        Some("No lighter neighbouring Cell for the displaced gas")
-                                    }
-                                    sim::Phase::Liquid => {
-                                        Some("No room nearby for the displaced liquid")
-                                    }
-                                    sim::Phase::Solid => Some("A solid occupies this Cell"),
-                                    sim::Phase::Vacuum => {
-                                        Some("This Cell is outside the editable region")
-                                    }
-                                }
-                            }
+                            Some(_) => Some(placement_refusal(
+                                self.sim.elements().get(self.sim.get(pos).element).phase,
+                            )),
                         }
                     } else {
                         None
@@ -1704,6 +1703,16 @@ pub(crate) fn distance_squared(a: ChunkPos, b: ChunkPos) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_sealed_pocket_of_gas_or_liquid_refuses_placement_as_overpressurized() {
+        assert_eq!(placement_refusal(Phase::Gas), "Overpressurized");
+        assert_eq!(placement_refusal(Phase::Liquid), "Overpressurized");
+        assert_eq!(
+            placement_refusal(Phase::Solid),
+            "A solid occupies this Cell"
+        );
+    }
 
     #[test]
     fn the_shipped_settings_are_the_defaults_with_heat_conduction_sped_up() {

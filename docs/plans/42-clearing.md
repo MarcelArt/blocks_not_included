@@ -96,7 +96,7 @@ New tests:
   - exactly one Cell next to *that* neighbour holds Oxygen at 2,000 g / 290 K;
   - Oxygen totals 124 × 1,000 g and Carbon Dioxide 50 g, as before.
 - **`surface_water_moves_up_into_the_cell_an_oxygen_merge_frees`**. In a sealed column, the target holds 600 kg of Water with walls below and on four sides, and above it are two Oxygen Cells of 1,000 g. Placing succeeds: the Cell above holds the 600 kg of Water, and the top Cell holds 2,000 g of Oxygen. Then run 2 Ticks with `Invariants::record(…).with_capacity(water, 1_000_000)`.
-- **`a_gas_bubble_takes_the_place_of_water_that_overflows_its_neighbour`**. The target holds 30 g of Carbon Dioxide. Its only open neighbour is Water at 1,000,000 g, which has another full Water Cell beyond it, and everything else is wall. Placing succeeds: the first Water Cell now holds the Carbon Dioxide, and the second Water Cell holds 2,000,000 g, an overflow liquid flow later sheds. Run 2 Ticks with the Capacity invariant.
+- **`a_gas_bubble_takes_the_place_of_water_that_overflows_its_neighbour`**. The target holds 30 g of Carbon Dioxide. Its only open neighbour is Water at 1,000,000 g, which has another full Water Cell beyond it, then one Vacuum Cell, and everything else is wall. The Vacuum gives the overflow somewhere to shed, since liquid flow doesn't model compression. Placing succeeds: the first Water Cell now holds the Carbon Dioxide, and the second Water Cell holds 2,000,000 g, an overflow liquid flow later sheds. Run 2 Ticks with the Capacity invariant.
 - **`a_route_of_eight_cells_clears_and_nine_is_overpressurized`**. A sealed straight corridor. The target holds Oxygen, followed by alternating Carbon Dioxide and Oxygen Cells of 1,000 g, so no two neighbours share an Element. With Vacuum at P8, placing succeeds: P8 holds the Carbon Dioxide that was at P7, and each Cell holds what its neighbour nearer the target held. With the Vacuum moved to P9 (P8 holding gas), placing fails and `sim.checkpoint()` is unchanged.
 - **`a_clearing_route_crosses_a_seam`**. Reuse `VacuumSource` with `Bounds::wrapped(8, 8)`. Wall in the target at x = 0 (`SealedBox::build(&mut sim, wall, target, target)`), then replace the wall at x = −1 with 50 g of Carbon Dioxide. Beyond it, `VacuumSource` leaves Vacuum. The target holds Oxygen at 1,000 g. Placing at the target's far-lap address (`x = 256`) succeeds. The Cell at canonical x = 255 now holds the 1,000 g of Oxygen, a Vacuum neighbour of it holds the 50 g of Carbon Dioxide, and `take_changed_chunks()` includes the Chunks on both sides of the Seam.
 
@@ -116,7 +116,7 @@ Manual check (`cargo run`, Survival World): dig into a hillside and place Dirt i
 
 ## Done when
 
-- [ ] Placing a solid into gas or liquid succeeds whenever a direct merge or a route of at most 8 fluid Cells exists, including into another Phase's Cell and across a Seam.
-- [ ] A sealed pocket refuses with "Overpressurized" and leaves every Cell unchanged. "No lighter neighbouring Cell for the displaced gas" and "No room nearby for the displaced liquid" no longer appear anywhere.
-- [ ] Every placement and exhale keeps total Mass (plus the placed solid) and mixes temperature by Mass. Later Ticks hold the per-Tick invariants.
-- [ ] `cargo test --workspace` and `cargo clippy --workspace --all-targets` are clean.
+- [x] Placing a solid into gas or liquid succeeds whenever a direct merge or a route of at most 8 fluid Cells exists, including into another Phase's Cell and across a Seam.
+- [x] A sealed pocket refuses with "Overpressurized" and leaves every Cell unchanged. "No lighter neighbouring Cell for the displaced gas" and "No room nearby for the displaced liquid" no longer appear anywhere.
+- [x] Every placement and exhale keeps total Mass (plus the placed solid) and mixes temperature by Mass. Later Ticks hold the per-Tick invariants.
+- [x] `cargo test --workspace` and `cargo clippy --workspace --all-targets` are clean.
