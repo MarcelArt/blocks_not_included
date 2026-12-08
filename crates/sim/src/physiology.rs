@@ -6,11 +6,18 @@
 //! [`Simulation::advance_body`] resolves them against the simulation's own Cells, in this order:
 //! heat exchange, metabolism, breathing, then health.
 //!
+//! # Breathing
+//!
+//! The body breathes in and out only while its head Cell holds at least one breath of Oxygen.
+//! Anywhere else (Water, Vacuum, any other gas) it holds its breath: nothing goes in or out, and
+//! the time since its last breath keeps counting towards suffocation.
+//!
 //! # Mass
 //!
 //! A breath takes Oxygen out of the head Cell and holds the same Mass as a pending exhale until
-//! that much Carbon Dioxide is released at head height (`player_displacement.rs`). The Mass of
-//! every Cell plus [`Vitals::pending_exhale_grams`] never changes.
+//! that much Carbon Dioxide is released at head height (`player_displacement.rs`). A held breath
+//! goes out the next time the head is in Oxygen, before the next breath in. The Mass of every
+//! Cell plus [`Vitals::pending_exhale_grams`] never changes.
 //!
 //! # Heat
 //!
@@ -91,7 +98,8 @@ pub struct Vitals {
     /// Ticks since the last successful breath.
     pub ticks_without_breath: u32,
     /// Carbon Dioxide breathed out but not yet released into the World, because every exit from
-    /// the head Cell was blocked. At most one breath.
+    /// the head Cell was blocked. It goes out the next time the head is in Oxygen and an exit is
+    /// open. At most one breath.
     pub pending_exhale_grams: u32,
 }
 
@@ -325,17 +333,23 @@ fn regulate(vitals: &mut Vitals, rules: &Physiology, rate: f64) {
     }
 }
 
-/// Breathes at `head` if a breath is due, first releasing a held one. Says whether Oxygen was
-/// breathed in.
+/// Breathes at `head` if a breath is due and the head is in Oxygen, first releasing a held one.
+/// Says whether Oxygen was breathed in.
 fn breathe(sim: &mut Simulation, vitals: &mut Vitals, head: CellPos, rules: &Physiology) -> bool {
+    vitals.ticks_until_breath = vitals.ticks_until_breath.saturating_sub(1);
+    if !in_oxygen(sim, head, rules.breath_grams) {
+        // Holding breath: nothing goes in or out.
+        vitals.ticks_without_breath = vitals.ticks_without_breath.saturating_add(1);
+        return false;
+    }
     let temperature_k = vitals.temperature_k;
-    // A held breath goes out as soon as it can, tried every Tick, without breathing in again.
+    // A held breath goes out first, without breathing in again. The head then holds Carbon
+    // Dioxide, so a breath due now stays due until Oxygen is back.
     if vitals.pending_exhale_grams > 0
         && sim.exhale(head, vitals.pending_exhale_grams, temperature_k)
     {
         vitals.pending_exhale_grams = 0;
     }
-    vitals.ticks_until_breath = vitals.ticks_until_breath.saturating_sub(1);
     let breathed = vitals.ticks_until_breath == 0
         && vitals.pending_exhale_grams == 0
         && inhale(sim, head, rules.breath_grams);
@@ -352,9 +366,9 @@ fn breathe(sim: &mut Simulation, vitals: &mut Vitals, head: CellPos, rules: &Phy
     breathed
 }
 
-/// Takes `grams` of Oxygen from the Cell at `head`, if it holds that much. Vacuum, liquid and any
-/// other gas hold none.
-fn inhale(sim: &mut Simulation, head: CellPos, grams: u32) -> bool {
+/// Whether the head Cell holds at least `grams` of Oxygen, and at least 1 g: the only place the
+/// body breathes. Vacuum, liquid and any other gas hold none.
+fn in_oxygen(sim: &Simulation, head: CellPos, grams: u32) -> bool {
     let Some(oxygen) = sim.elements().id_of("Oxygen") else {
         return false;
     };
@@ -362,12 +376,20 @@ fn inhale(sim: &mut Simulation, head: CellPos, grams: u32) -> bool {
         return false;
     };
     let cell = sim.get(pos);
-    if cell.element != oxygen
-        || sim.elements().get(oxygen).phase != Phase::Gas
-        || cell.mass_grams < grams
-    {
+    cell.element == oxygen
+        && sim.elements().get(oxygen).phase == Phase::Gas
+        && cell.mass_grams >= grams.max(1)
+}
+
+/// Takes `grams` of Oxygen from the Cell at `head`, if it holds that much.
+fn inhale(sim: &mut Simulation, head: CellPos, grams: u32) -> bool {
+    if !in_oxygen(sim, head, grams) {
         return false;
     }
+    let Some(pos) = changeable(sim, head) else {
+        return false;
+    };
+    let cell = sim.get(pos);
     let left = cell.mass_grams - grams;
     let breathed_from = if left == 0 {
         Cell::VACUUM

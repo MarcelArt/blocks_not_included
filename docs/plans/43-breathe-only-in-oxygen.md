@@ -91,7 +91,13 @@ Manual check (`cargo run`, Survival World): stand in open air and watch the Brea
 
 ## Done when
 
-- [ ] The body breathes in or out only while the head Cell holds at least 2 g of Oxygen. Elsewhere it holds its breath and suffocates after 10 s at 1 health per Tick.
-- [ ] A held breath is released exactly once, the next time the head is in Oxygen, and Cells plus held breath keep their Mass on every Tick.
-- [ ] The HUD shows "Holding breath · N.N s" while a due breath is missed.
-- [ ] `cargo test --workspace` and `cargo clippy --workspace --all-targets` are clean.
+- [x] The body breathes in or out only while the head Cell holds at least 2 g of Oxygen. Elsewhere it holds its breath and suffocates after 10 s at 1 health per Tick.
+- [x] A held breath is released exactly once, the next time the head is in Oxygen, and Cells plus held breath keep their Mass on every Tick.
+- [x] The HUD shows "Holding breath · N.N s" while a due breath is missed.
+- [x] `cargo test --workspace` and `cargo clippy --workspace --all-targets` are clean.
+
+## Results
+
+Both new tests failed before the change: the held breath went out into Nitrogen on the first Tick, and merged into the Carbon Dioxide room (27,002 g). One more test pins the 2 g threshold, `less_than_a_breath_of_oxygen_at_the_head_is_holding_breath_too`: with 1 g of Oxygen at the head the breath stays held, and with 2 g it goes out. It too failed before the change. The existing physiology tests passed unchanged. All 411 workspace tests pass, and workspace Clippy reports no warnings.
+
+The manual check in the game was not run. The harm row reads "No Oxygen" (`harm_text`), not "Suffocating" as the manual check above says; this step left it unchanged.

@@ -199,7 +199,7 @@ fn body_rows(ui: &mut egui::Ui, vitals: &Vitals, rules: &Physiology) {
         ui.label(format_temperature(vitals.temperature_k));
         ui.end_row();
         ui.label("Breath");
-        ui.label(breath_text(vitals));
+        ui.label(breath_text(vitals, rules));
         ui.end_row();
         ui.label("Harm");
         let harm = harm_text(vitals, rules);
@@ -215,16 +215,17 @@ fn body_rows(ui: &mut egui::Ui, vitals: &Vitals, rules: &Physiology) {
     });
 }
 
-/// How the body's breathing goes: a breath held because the exhale is blocked, or how long since
-/// the last breath. A Tick is 0.2 s.
-fn breath_text(vitals: &Vitals) -> String {
+/// How the body's breathing goes: a breath held because the exhale is blocked, the breath held
+/// once a due breath was missed (the head is out of Oxygen), or how long since the last breath. A
+/// Tick is 0.2 s.
+fn breath_text(vitals: &Vitals, rules: &Physiology) -> String {
+    let seconds = vitals.ticks_without_breath as f32 * 0.2;
     if vitals.pending_exhale_grams > 0 {
         format!("Exhale blocked ({} g held)", vitals.pending_exhale_grams)
+    } else if vitals.ticks_without_breath >= rules.breath_interval_ticks {
+        format!("Holding breath · {seconds:.1} s")
     } else {
-        format!(
-            "{:.1} s since last",
-            vitals.ticks_without_breath as f32 * 0.2
-        )
+        format!("{seconds:.1} s since last")
     }
 }
 
@@ -426,13 +427,18 @@ mod tests {
         let rules = Physiology::default();
         let mut vitals = Vitals::new(&rules);
         assert_eq!(harm_text(&vitals, &rules), "None");
-        assert_eq!(breath_text(&vitals), "0.0 s since last");
+        assert_eq!(breath_text(&vitals, &rules), "0.0 s since last");
+        vitals.ticks_without_breath = 3;
+        assert_eq!(breath_text(&vitals, &rules), "0.6 s since last"); // 3 × 0.2 s.
+        // A breath falls due every 10 Ticks, so by 21 one was missed.
+        vitals.ticks_without_breath = 21;
+        assert_eq!(breath_text(&vitals, &rules), "Holding breath · 4.2 s"); // 21 × 0.2 s.
         vitals.ticks_without_breath = 51;
         vitals.temperature_k = 307.9;
         assert_eq!(harm_text(&vitals, &rules), "No Oxygen, Too cold");
-        assert_eq!(breath_text(&vitals), "10.2 s since last");
+        assert_eq!(breath_text(&vitals, &rules), "Holding breath · 10.2 s");
         vitals.pending_exhale_grams = 2;
-        assert_eq!(breath_text(&vitals), "Exhale blocked (2 g held)");
+        assert_eq!(breath_text(&vitals, &rules), "Exhale blocked (2 g held)");
     }
 
     #[test]

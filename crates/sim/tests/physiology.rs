@@ -205,6 +205,113 @@ fn a_blocked_exhale_is_held_and_released_once_an_exit_opens() {
     );
 }
 
+/// The sealed room of `a_breath_every_ten_ticks_…`, every inside Cell filled with `element` at
+/// 1,000 g and body heat.
+fn room_of(sim: &mut Simulation, e: &Elements, element: ElementId) -> SealedBox {
+    let room = SealedBox::build(sim, e.wall, CellPos::new(-1, 0, -1), CellPos::new(1, 2, 1));
+    fill(sim, &room, element);
+    room
+}
+
+fn fill(sim: &mut Simulation, room: &SealedBox, element: ElementId) {
+    for &pos in &room.inside() {
+        sim.set(pos, cell(element, 1_000, 310.0));
+    }
+}
+
+#[test]
+fn a_held_breath_waits_outside_oxygen_and_goes_out_once_the_head_is_in_oxygen_again() {
+    let e = elements();
+    let mut sim = sim_with(&e);
+    // Clearing could move this Nitrogen aside for the exhale, but the body holds its breath.
+    let room = room_of(&mut sim, &e, e.nitrogen);
+    let cells = room.all();
+    let rules = Physiology::default();
+    let mut vitals = Vitals {
+        pending_exhale_grams: 2,
+        ..Vitals::new(&rules)
+    };
+    let contacts = standing();
+
+    for tick in 1..=10 {
+        assert!(!live(&mut sim, &mut vitals, &contacts).breathed);
+        assert_eq!(vitals.pending_exhale_grams, 2, "Tick {tick}: still held");
+    }
+    assert_eq!(grams_of(&sim, &cells, e.co2), 0);
+    assert_eq!(grams_of(&sim, &cells, e.nitrogen), 27_000); // 27 Cells × 1,000 g.
+    assert_eq!(vitals.ticks_without_breath, 10);
+
+    // Refill the room with Oxygen: an Edit, so the World's Mass is counted again afterwards.
+    fill(&mut sim, &room, e.oxygen);
+    assert!(
+        !live(&mut sim, &mut vitals, &contacts).breathed,
+        "the head now holds the released breath"
+    );
+    assert_eq!(vitals.pending_exhale_grams, 0);
+    assert_eq!(grams_of(&sim, &cells, e.co2), 2);
+    assert_eq!(grams_of(&sim, &cells, e.oxygen), 27_000);
+
+    // The due breath is taken once Oxygen is back at the head.
+    let breathed = (0..20).any(|_| live(&mut sim, &mut vitals, &contacts).breathed);
+    assert!(breathed, "{vitals:?}");
+    assert_eq!(grams_of(&sim, &cells, e.oxygen), 26_998); // 27 × 1,000 g − 2 g.
+    assert_eq!(
+        grams_of(&sim, &cells, e.co2),
+        4,
+        "the held breath and this one"
+    );
+    assert_eq!(vitals.ticks_without_breath, 0);
+}
+
+#[test]
+fn exhaling_never_happens_outside_oxygen() {
+    let e = elements();
+    let mut sim = sim_with(&e);
+    // Merging the held breath into this Carbon Dioxide would be trivial, but nothing goes out.
+    let room = room_of(&mut sim, &e, e.co2);
+    let cells = room.all();
+    let rules = Physiology::default();
+    let mut vitals = Vitals {
+        pending_exhale_grams: 2,
+        ..Vitals::new(&rules)
+    };
+    for _ in 0..60 {
+        assert!(!live(&mut sim, &mut vitals, &standing()).breathed);
+    }
+    assert_eq!(grams_of(&sim, &cells, e.co2), 27_000); // 27 Cells × 1,000 g.
+    assert_eq!(vitals.pending_exhale_grams, 2);
+    assert_eq!(vitals.ticks_without_breath, 60);
+    assert_eq!(vitals.health, 90, "Ticks 51 to 60 each cost 1");
+}
+
+#[test]
+fn less_than_a_breath_of_oxygen_at_the_head_is_holding_breath_too() {
+    let e = elements();
+    let mut sim = sim_with(&e);
+    let room = room_of(&mut sim, &e, e.oxygen);
+    // 1 g at the head: less than one 2 g breath, though Oxygen all around could take the exhale.
+    sim.set(HEAD, cell(e.oxygen, 1, 310.0));
+    let rules = Physiology::default();
+    let mut vitals = Vitals {
+        ticks_until_breath: 1,
+        pending_exhale_grams: 2,
+        ..Vitals::new(&rules)
+    };
+    // The body's turn alone, so no gas moves into the head first.
+    assert!(!sim.advance_body(&mut vitals, &standing(), &rules).breathed);
+    assert_eq!(vitals.pending_exhale_grams, 2, "nothing went out");
+    assert_eq!(sim.get(HEAD), cell(e.oxygen, 1, 310.0), "nothing came in");
+    assert_eq!(vitals.ticks_without_breath, 1);
+
+    // 2 g is one breath's worth: the held breath goes out.
+    sim.set(HEAD, cell(e.oxygen, 2, 310.0));
+    let before = accounted_grams(&sim, &vitals);
+    assert!(!sim.advance_body(&mut vitals, &standing(), &rules).breathed);
+    assert_eq!(vitals.pending_exhale_grams, 0);
+    assert_eq!(accounted_grams(&sim, &vitals), before);
+    assert_eq!(grams_of(&sim, &room.all(), e.co2), 2);
+}
+
 #[test]
 fn water_vacuum_and_other_gases_give_no_oxygen_so_health_falls_after_fifty_ticks() {
     let e = elements();
@@ -560,7 +667,10 @@ fn hot_ground_with_air_to_breathe_kills_by_heat_alone_and_the_body_respawns() {
     for tick in 1.. {
         let outcome = live(&mut sim, &mut vitals, &standing());
         let hazards = vitals.hazards(&rules);
-        assert!(!hazards.suffocating && !hazards.too_cold, "Tick {tick}: {vitals:?}");
+        assert!(
+            !hazards.suffocating && !hazards.too_cold,
+            "Tick {tick}: {vitals:?}"
+        );
         hot_ticks += u32::from(hazards.too_hot);
         if outcome.died {
             break;
