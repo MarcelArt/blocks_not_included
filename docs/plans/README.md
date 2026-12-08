@@ -74,3 +74,22 @@ These independent follow-ups use the existing [Element and Phase terminology](..
 | [37 Connect the hotbar, palette and tool controls](37-mode-controls.md) | done |
 | [38 Control play through the Debug Console](38-debug-console.md) | done |
 | [39 Redesign the complete game interface](39-phase-four-interface.md) | done |
+
+## Phase 4 follow-ups
+
+Requested after step 39 and agreed in conversation. Steps 40 and 41 are game-only. Steps 42–44 change `crates/sim` and are tested at its seam first. Step 43 needs step 42; the others are independent and can land in any order.
+
+Shared decisions:
+
+- **Clearing**, **Hotbar** and **Inventory** are defined in [CONTEXT.md](../../CONTEXT.md). Clearing is the player-action counterpart of **Displacement**, which is unchanged.
+- Placing never deletes matter ([ADR 0004](../adr/0004-integer-gram-mass.md)): a sealed pocket refuses with "Overpressurized". Sandbox Edits are unchanged.
+- Step 44 bumps the World save format to revision 8 ([ADR 0005](../adr/0005-world-saves-store-chunk-overrides.md)). Older Survival saves keep every stack in its slot.
+- Deferred: splitting stacks, a Mass cap per stack, gameplay console commands such as `give`, game log messages in the console, console history saved to disk, a dark console theme, pausing the World while the console is open.
+
+| Step | Observable result | Status |
+|---|---|---|
+| [40 Scale the interface with the window](40-interface-scale.md) | At 1920 × 1080 every screen draws at 150%. Settings → Display → Interface scale offers Auto or 75–200%, never so large that less than 640 × 360 points remain. | |
+| [41 Make the Debug Console work like a Source engine console](41-source-console.md) | A movable, resizable monospace console with a scrollback log, history, Tab completion and suggestions, `cmdlist`/`find`/`clear`, and `gravity 12`-style commands. The console key also closes it. | |
+| [42 Clear a Cell along neighbouring fluid](42-clearing.md) | Placing a solid into air, water or pooled gas succeeds whenever the fluid can merge within 8 Cells. A sealed pocket shows "Overpressurized" and nothing changes. | |
+| [43 Breathe only with the head in Oxygen](43-breathe-only-in-oxygen.md) | Outside Oxygen the body holds its breath ("Holding breath · N s") and suffocates after 10 s. A held breath goes out once, back in Oxygen. | |
+| [44 Make the Hotbar the first nine Inventory slots](44-hotbar-inventory-slots.md) | Keys 1–9 select slots 1–9, stacks move, merge or swap as in Minecraft, the hotbar shows each stack's Mass, and older saves keep every stack in place. | |

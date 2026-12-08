@@ -42,6 +42,10 @@ _Avoid_: state change, phase change
 A gas or liquid moving part of its Mass into a neighbouring Cell of a different gas, once that gas has left entirely for one of its own neighbours holding the same gas, or for Vacuum. It happens only from a Cell holding more Mass, and never when the displaced gas has nowhere to go.
 _Avoid_: pushing aside, shoving
 
+**Clearing**:
+Emptying one Cell of its gas or liquid for a player action, such as placing a solid or exhaling. The fluid merges into a neighbour holding the same Element or Vacuum, or else each Cell along a short line of neighbouring fluid Cells takes the place of the next until the last one merges. It keeps every gram, and fails only when the fluid is sealed in with nowhere to merge.
+_Avoid_: compaction, making room, overpressure (the refusal message, not the operation)
+
 ### World
 
 **World**:
@@ -51,10 +55,10 @@ A named playthrough that holds the player's progress and the places they can exp
 The rules chosen when creating a World. In Sandbox the player shapes Cells with god tools. In Survival the player must breathe, maintain body temperature and gather the Mass they place.
 
 **Inventory**:
-The 36 slots in which a Survival player carries matter. Each occupied slot holds one Element with a Mass and temperature.
+The 36 slots in which a Survival player carries matter: the nine of the Hotbar and 27 for storage. Each occupied slot holds one Element with a Mass and temperature.
 
 **Hotbar**:
-The nine selections the player can reach with keys 1–9. In Survival they give access to Inventory slots. In Sandbox the player fills them from the Element palette.
+The nine selections the player can reach with keys 1–9. In Survival they are the first nine Inventory slots, so a stack moved out of them is no longer on a key. In Sandbox the player fills them from the Element palette.
 
 **World Seed**:
 The value that determines a World's initial generation under a given set of rules. The same World Seed can be used to create multiple Worlds.
