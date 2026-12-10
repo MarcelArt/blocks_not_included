@@ -227,6 +227,7 @@ fn is_open(cell: Cell, elements: &ElementTable) -> bool {
     matches!(elements.get(cell.element).phase, Phase::Gas | Phase::Vacuum)
 }
 
+#[inline]
 pub(crate) fn is_gas(cell: Cell, elements: &ElementTable) -> bool {
     elements.get(cell.element).phase == Phase::Gas
 }

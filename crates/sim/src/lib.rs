@@ -40,6 +40,7 @@ pub use checkpoint::{Checkpoint, CheckpointError, ChunkCheckpoint, ChunkContents
 pub use chunk::{CHUNK_SIZE, ChunkPos};
 pub use edit::Edit;
 pub use element::{Element, ElementError, ElementId, ElementTable, Phase, Side, Transition};
+pub use liquid::is_falling;
 pub use physiology::{BodyContact, BodyContacts, BodyTick, Hazards, Physiology, Vitals};
 pub use player_displacement::CLEARING_REACH;
 pub use region::{ActiveRegion, WORLD_BOTTOM_Y, WORLD_TOP_Y};

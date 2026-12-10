@@ -201,6 +201,7 @@ fn over_capacity_neighbours(
 /// gas, because liquids always sit below gases (rule 2), and through a different, less dense
 /// liquid (rule 3). The decision uses each Element's Density only, never how much Mass the Cells
 /// hold.
+#[inline]
 fn sinks_through(above: Cell, below: Cell, elements: &ElementTable) -> bool {
     if !is_liquid(above, elements) {
         return false;
@@ -338,10 +339,20 @@ fn spreading_offers(
     offers
 }
 
+/// Whether a liquid Cell `cell` is Falling: its Mass can move into, or sink through, `below`,
+/// the Cell directly beneath it. Not for a Cell that isn't liquid.
+///
+/// The simulation moves Mass down by this rule, and the game draws Falling Cells by it, so the
+/// two can't drift apart.
+#[inline]
+pub fn is_falling(cell: Cell, below: Cell, elements: &ElementTable) -> bool {
+    is_liquid(cell, elements)
+        && (room_for(cell, below, elements) > 0 || sinks_through(cell, below, elements))
+}
+
 /// Whether the liquid Cell at `pos` can fall: into the Cell below it, or through it.
 fn can_fall(cells: &impl Cells, elements: &ElementTable, pos: CellPos) -> bool {
-    let (cell, below) = (cells.cell(pos), cells.cell(pos.offset(DOWN)));
-    room_for(cell, below, elements) > 0 || sinks_through(cell, below, elements)
+    is_falling(cells.cell(pos), cells.cell(pos.offset(DOWN)), elements)
 }
 
 /// The larger count of non-solid sideways neighbours of two sideways neighbours.
@@ -365,6 +376,7 @@ fn sideways_faces(cells: &impl Cells, elements: &ElementTable, a: CellPos, b: Ce
 
 /// How many grams of `liquid` the Cell `target` can take: a full Cell's worth if it is Vacuum, the
 /// rest of its capacity if it holds the same liquid, and nothing otherwise.
+#[inline]
 fn room_for(liquid: Cell, target: Cell, elements: &ElementTable) -> u32 {
     let capacity = capacity(liquid.element, elements);
     if target.element == ElementId::VACUUM {
@@ -377,11 +389,13 @@ fn room_for(liquid: Cell, target: Cell, elements: &ElementTable) -> u32 {
 }
 
 /// The most grams one Cell of `liquid` holds: its Density × 1 m³ (rule 1).
+#[inline]
 pub(crate) fn capacity(liquid: ElementId, elements: &ElementTable) -> u32 {
     // kg/m³ × 1 m³ × 1000 g/kg.
     (f64::from(elements.get(liquid).density) * 1_000.0).round() as u32
 }
 
+#[inline]
 fn is_liquid(cell: Cell, elements: &ElementTable) -> bool {
     elements.get(cell.element).phase == Phase::Liquid
 }

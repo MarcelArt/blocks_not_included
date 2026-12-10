@@ -1,7 +1,7 @@
 mod common;
 
 use common::*;
-use sim::{CellPos, Element, ElementId, ElementTable, Simulation};
+use sim::{Cell, CellPos, Element, ElementId, ElementTable, Simulation, is_falling};
 
 /// A full Cell of a Density-1000 liquid holds 1000 kg/m³ × 1 m³ = 1,000,000 g.
 const FULL: u32 = 1_000_000;
@@ -625,4 +625,78 @@ fn a_viscous_pool_covers_less_floor_than_water_and_comes_to_rest() {
     // depends on rounding: it measured 22 Cells of about 91,000 g each, at rest after 1,367
     // Ticks (Water: after 200).
     assert!(thick < 25, "the viscous pool covers {thick} floor Cells");
+}
+
+// Falling (step 47): the rule the renderer draws rain by.
+
+#[test]
+fn a_liquid_is_falling_into_vacuum_gas_lighter_liquid_or_a_part_full_cell_of_its_own() {
+    let mut elements = ElementTable::new();
+    let water = elements.add(test_liquid("Water", 1_000.0));
+    let oil = elements.add(test_liquid("Oil", 800.0));
+    let granite = elements.add(test_wall());
+    let oxygen = elements.add(test_gas("Oxygen", 1.43));
+    let above = cell(water, 400_000, 300.0);
+
+    // Room below, or a Cell it sinks through.
+    for below in [
+        Cell::VACUUM,
+        cell(oxygen, 1_430, 300.0),
+        cell(oil, 800_000, 300.0),
+        // 1,000,000 − 500,000 = 500,000 g of room.
+        cell(water, 500_000, 300.0),
+    ] {
+        assert!(is_falling(above, below, &elements), "over {below:?}");
+    }
+    // No room, and nothing to sink through: a full Cell of its own, a solid, and, for Oil, the
+    // denser Water.
+    for (liquid, below) in [
+        (above, cell(water, FULL, 300.0)),
+        (above, cell(granite, 2_000_000, 300.0)),
+        (cell(oil, 400_000, 300.0), cell(water, FULL, 300.0)),
+    ] {
+        assert!(!is_falling(liquid, below, &elements), "{liquid:?} over {below:?}");
+    }
+    // Falling is about liquid only: a gas over Vacuum isn't.
+    assert!(!is_falling(cell(oxygen, 1_430, 300.0), Cell::VACUUM, &elements));
+}
+
+#[test]
+fn a_falling_cell_moves_mass_down_in_the_next_tick() {
+    // What lies at y = 2 under 400,000 g of Water at y = 3, and whether the Water moves down into
+    // it.
+    for (below, falls) in [
+        (None, true),
+        (Some(500_000), true),
+        (Some(FULL), false),
+    ] {
+        let mut elements = ElementTable::new();
+        let wall = elements.add(test_wall());
+        let water = elements.add(test_liquid("TestWater", 1_000.0));
+        let mut sim = Simulation::new(elements);
+        let column = column(5);
+        let sealed = SealedBox::build(&mut sim, wall, column[0], column[4]);
+        // Fill the Cells under y = 2, so the Water there rests on Water.
+        for &pos in &column[..2] {
+            sim.set(pos, cell(water, FULL, 300.0));
+        }
+        if let Some(grams) = below {
+            sim.set(column[2], cell(water, grams, 300.0));
+        }
+        sim.set(column[3], cell(water, 400_000, 300.0));
+        let invariants = Invariants::record(&sim, sealed.all()).with_capacity(water, FULL);
+        let before = sim.get(column[2]).mass_grams;
+
+        assert_eq!(
+            is_falling(sim.get(column[3]), sim.get(column[2]), sim.elements()),
+            falls,
+            "over {below:?}"
+        );
+        run_ticks(&mut sim, 1, &invariants);
+        assert_eq!(
+            sim.get(column[2]).mass_grams > before,
+            falls,
+            "over {below:?}"
+        );
+    }
 }

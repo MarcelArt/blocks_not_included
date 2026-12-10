@@ -18,6 +18,7 @@ use binary_greedy_meshing::{Face, Mesher, Quad, Vertex};
 use sim::{CHUNK_SIZE, Cell, ChunkPos, ElementId, ElementTable, Phase};
 
 use super::liquid_material::ATTRIBUTE_PREVIOUS_Y;
+use super::rain::ATTRIBUTE_RAIN;
 
 /// Cells along each side of the padded cube: the Chunk plus one layer on either side.
 const PADDED: usize = CHUNK_SIZE + 2;
@@ -156,8 +157,9 @@ impl ChunkNeighbourhood {
         self.neighbours[neighbour_slot(offset)].as_ref()
     }
 
-    /// The Cell at `[x, y, z]` relative to the Chunk's origin, which may lie one Cell outside the
-    /// Chunk along any of the axes, in a neighbour. `None` if that neighbour isn't loaded.
+    /// The Cell at `[x, y, z]` relative to the Chunk's origin, which may lie outside the Chunk
+    /// along any of the axes, in a neighbour, but not past it. `None` if that neighbour isn't
+    /// loaded.
     pub fn cell(&self, [x, y, z]: [i32; 3]) -> Option<Cell> {
         let size = CHUNK_SIZE as i32;
         let inside = |c: i32| (0..size).contains(&c);
@@ -167,8 +169,8 @@ impl ChunkNeighbourhood {
         }
         let step = |c: i32| {
             debug_assert!(
-                (-1..=size).contains(&c),
-                "{c} is more than one Cell outside"
+                (-size..2 * size).contains(&c),
+                "{c} is past the neighbouring Chunk"
             );
             if c < 0 {
                 -1
@@ -197,6 +199,8 @@ pub struct ChunkGeometry {
     /// For liquids, the y each vertex had one Tick ago, which the liquid material glides from.
     /// Empty for everything else.
     pub previous_y: Vec<f32>,
+    /// For rain, each vertex's [`ATTRIBUTE_RAIN`]. Empty for everything else.
+    pub rain: Vec<[f32; 4]>,
 }
 
 /// Meshes the solid Cells of a Chunk. Faces between two solid Cells are left out, and so are
@@ -288,6 +292,9 @@ impl ChunkGeometry {
         if !self.previous_y.is_empty() {
             mesh.insert_attribute(ATTRIBUTE_PREVIOUS_Y, self.previous_y);
         }
+        if !self.rain.is_empty() {
+            mesh.insert_attribute(ATTRIBUTE_RAIN, self.rain);
+        }
         mesh
     }
 
@@ -307,6 +314,7 @@ impl ChunkGeometry {
             indices: Vec::with_capacity(count * 6),
             uvs: Vec::new(),
             previous_y: Vec::new(),
+            rain: Vec::new(),
         };
         let mut scratch = Scratch::default();
         for (face, quads) in (0..6).map(Face::from).zip(quads) {

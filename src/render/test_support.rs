@@ -171,10 +171,10 @@ pub fn shaded_quads(geometry: &ChunkGeometry) -> Vec<ShadedQuad> {
         );
         let [pa, pb, pc] = [a, b, c].map(|i| vec(geometry.positions[i]));
         let facing = (pb - pa).cross(pc - pa).normalize();
-        assert_eq!(
-            facing,
-            vec(geometry.normals[a]),
-            "triangle {triangle:?} winds wrong"
+        // Heights such as 0.3 aren't exact in `f32`, so neither is the direction.
+        assert!(
+            facing.abs_diff_eq(vec(geometry.normals[a]), 1e-6),
+            "triangle {triangle:?} winds wrong: it faces {facing}"
         );
     }
 
@@ -309,4 +309,68 @@ pub fn expected_quads(color: [f32; 4], expected: &[([f32; 3], [f32; 3], [f32; 3]
         .collect();
     quads.sort_by(|a, b| a.partial_cmp(b).unwrap());
     quads
+}
+
+/// One rain streak of a [`ChunkGeometry`], read back from its four vertices.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Streak {
+    /// Where its vertical axis stands, as `[x, z]`.
+    pub axis: [f32; 2],
+    /// The heights it spans, from its bottom to its top.
+    pub span: [f32; 2],
+    pub width_m: f32,
+    pub scroll_phase_m: f32,
+    pub band: f32,
+    pub color: [f32; 4],
+}
+
+/// The rain streaks of `geometry`, in the order they were added. Checks that each quad is a
+/// vertical line segment with a vertex on either side at its bottom and at its top, and that the
+/// four share everything but their side.
+pub fn streaks(geometry: &ChunkGeometry) -> Vec<Streak> {
+    let vertices = geometry.positions.len();
+    assert_eq!(vertices % 4, 0);
+    assert_eq!(geometry.rain.len(), vertices);
+    assert_eq!(geometry.colors.len(), vertices);
+    assert_eq!(geometry.normals.len(), vertices);
+    assert_eq!(geometry.uvs.len(), vertices);
+    assert_eq!(geometry.indices.len(), vertices / 4 * 6);
+    (0..vertices / 4)
+        .map(|quad| {
+            let first = quad * 4;
+            let [x, _, z] = geometry.positions[first];
+            let [_, width_m, scroll_phase_m, band] = geometry.rain[first];
+            let color = geometry.colors[first];
+            let mut ends = Vec::new();
+            for i in first..first + 4 {
+                let [px, py, pz] = geometry.positions[i];
+                let [side, width, phase, b] = geometry.rain[i];
+                assert_eq!([px, pz], [x, z], "a streak's vertices share its axis");
+                assert_eq!([width, phase, b], [width_m, scroll_phase_m, band]);
+                assert_eq!(geometry.colors[i], color);
+                ends.push((py, side));
+            }
+            ends.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            let [(bottom, left), (bottom_too, right), (top, top_left), (top_too, top_right)] =
+                ends[..]
+            else {
+                unreachable!()
+            };
+            assert_eq!([bottom, top], [bottom_too, top_too], "{ends:?}");
+            assert!(bottom < top, "{ends:?}");
+            assert_eq!(
+                [left, right, top_left, top_right],
+                [-1.0, 1.0, -1.0, 1.0],
+                "each end has a vertex on either side"
+            );
+            Streak {
+                axis: [x, z],
+                span: [bottom, top],
+                width_m,
+                scroll_phase_m,
+                band,
+                color,
+            }
+        })
+        .collect()
 }

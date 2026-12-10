@@ -1,23 +1,32 @@
 //! Turns a Chunk's liquid Cells, and its gas Cells whose Element has a tint, into textured liquid and gas
 //! meshes.
 //!
-//! Each liquid Cell is drawn as a box whose top shows how full it is, as [`liquid_fill`] says: it
-//! reaches Mass / Capacity of the way up the Cell, kept between `MIN_SURFACE` and 1, or all the
-//! way under more of the same liquid. The player swims in the same surface. A face is left out where the box meets more of the same liquid or a solid, except
-//! for the part of a side that rises above a lower neighbour's surface. A tinted gas Cell shows a
-//! face wherever it borders a different Element that isn't solid.
+//! Each resting liquid Cell is drawn as a box whose top shows how full it is, as [`liquid_fill`]
+//! says: it reaches Mass / Capacity of the way up the Cell, kept between `MIN_SURFACE` and 1, or
+//! all the way under more of the same liquid at rest. A face is left out where the box meets more
+//! of the same liquid at rest or a solid, except for the part of a side that rises above a lower
+//! neighbour's surface. A tinted gas Cell shows a face wherever it borders a different Element
+//! that isn't solid.
+//!
+//! A liquid Cell that is Falling, by [`sim::is_falling`], is drawn as rain instead ([`push_rain`]),
+//! while [`FluidEffects::rain`] is on. Faces don't hide against rain: a resting Cell beside it
+//! shows its side, and one above it its bottom. Under rain, a part-full Cell shows its own
+//! surface, though the player swims in it to the top of the Cell. A Cell over an unknown Cell, in
+//! a Chunk that isn't loaded, counts as resting.
 //!
 //! Heights differ from Cell to Cell, so the faces aren't greedy-merged: each is one Cell wide.
 //!
 //! Every liquid vertex also records how high it stood a Tick ago, by the same rules applied to
 //! the Chunk's previous snapshot, so the liquid material can glide each surface up or down to
-//! where it stands now (ADR 0007). A Cell that held none of the liquid a Tick ago rises from its
-//! floor. A step between two surfaces of one liquid that shows now or a Tick ago is drawn in
+//! where it stands now (ADR 0007). A Cell that held none of the liquid a Tick ago, or that was
+//! Falling then, rises from its floor. A step between two surfaces of one liquid that shows now or a Tick ago is drawn in
 //! both, closed into a line at the Cell's own surface where it doesn't show.
 
 use sim::{Cell, ElementId, ElementTable, Phase};
 
+use super::FluidEffects;
 use super::mesher::{ChunkGeometry, ChunkNeighbourhood, chunk_local};
+use super::rain::push_rain;
 use crate::world::{capacity_grams, liquid_fill};
 
 /// How opaque a liquid is drawn.
@@ -64,17 +73,22 @@ enum Look {
     },
 }
 
-/// How each Element is drawn as a fluid, by [`ElementId::index`].
+/// How each Element is drawn as a fluid, by [`ElementId::index`], and whether Falling liquid is
+/// drawn as rain.
 #[derive(Clone, Debug)]
 pub struct FluidLooks {
     looks: Vec<Look>,
     /// Whether a Cell of each Element is drawn here: a cheap first look at every Cell of a Chunk,
     /// most of which aren't.
     drawn: Vec<bool>,
+    /// The table the looks come from, which says which liquid Cells are Falling.
+    elements: ElementTable,
+    /// [`FluidEffects::rain`].
+    rain: bool,
 }
 
 impl FluidLooks {
-    pub fn new(elements: &ElementTable) -> Self {
+    pub fn new(elements: &ElementTable, effects: FluidEffects) -> Self {
         let looks = elements
             .iter()
             .map(|(_, element)| {
@@ -110,7 +124,29 @@ impl FluidLooks {
             .iter()
             .map(|look| matches!(look, Look::Liquid { .. } | Look::TintedGas { .. }))
             .collect();
-        Self { looks, drawn }
+        Self {
+            looks,
+            drawn,
+            elements: elements.clone(),
+            rain: effects.rain,
+        }
+    }
+
+    /// Whether Falling liquid is drawn as rain.
+    pub fn rain(&self) -> bool {
+        self.rain
+    }
+
+    /// Whether `cell` is drawn as rain: liquid that is Falling into `below`, while rain is on. An
+    /// unknown Cell below counts as not Falling.
+    fn is_rain(&self, cell: Cell, below: Option<Cell>) -> bool {
+        self.rain
+            && matches!(self.of(cell.element), Look::Liquid { .. })
+            && below.is_some_and(|below| {
+                // An Element the table doesn't know can't be asked about.
+                usize::from(below.element.index()) < self.looks.len()
+                    && sim::is_falling(cell, below, &self.elements)
+            })
     }
 
     fn of(&self, element: ElementId) -> Look {
@@ -127,19 +163,21 @@ impl FluidLooks {
     }
 }
 
-/// A Chunk's liquids and tinted gases. They are drawn with
-/// different materials.
+/// A Chunk's liquids, tinted gases and rain. They are drawn with different materials.
 #[derive(Debug, Default)]
 pub struct FluidGeometry {
     pub liquid: ChunkGeometry,
     pub gas: ChunkGeometry,
     pub magma: ChunkGeometry,
+    /// Falling Water and every other liquid but Magma.
+    pub rain: ChunkGeometry,
+    pub magma_rain: ChunkGeometry,
 }
 
 /// Meshes the liquid and tinted gas Cells of a Chunk as they are `now`, with the height each
 /// liquid vertex had `before`, the same Chunk's snapshot a Tick earlier. A Cell a neighbourhood
-/// doesn't hold counts as Vacuum: one in a missing neighbour Chunk, or diagonally past an edge of
-/// the Chunk, such as the Cell above a liquid neighbour across the Chunk's top edge.
+/// doesn't hold, in a missing neighbour Chunk, counts as Vacuum, and a Cell above one as
+/// resting.
 pub fn mesh_fluids(
     now: &ChunkNeighbourhood,
     before: &ChunkNeighbourhood,
@@ -166,15 +204,28 @@ pub fn mesh_fluids(
         };
         match look {
             Look::Liquid {
-                tile: LiquidTile::Magma,
+                tile,
                 color,
                 capacity_grams,
-            } => around.mesh_liquid(color, capacity_grams, &mut geometry.magma),
-            Look::Liquid {
-                color,
-                capacity_grams,
-                ..
-            } => around.mesh_liquid(color, capacity_grams, &mut geometry.liquid),
+            } => {
+                let magma = tile == LiquidTile::Magma;
+                if looks.is_rain(cell, now.cell(Facing::DOWN.step(around.pos))) {
+                    let fraction = (cell.mass_grams as f32 / capacity_grams).clamp(0.0, 1.0);
+                    let [r, g, b, _] = color;
+                    // A trickle shows faint, and a full pour nearly as solid as the liquid at
+                    // rest. Magma glows, so it stays bright.
+                    let (layer, alpha) = if magma {
+                        (&mut geometry.magma_rain, 0.6 + 0.4 * fraction)
+                    } else {
+                        (&mut geometry.rain, LIQUID_ALPHA * (0.4 + 0.6 * fraction))
+                    };
+                    push_rain(layer, around.pos, fraction, [r, g, b, alpha]);
+                } else if magma {
+                    around.mesh_liquid(color, capacity_grams, &mut geometry.magma);
+                } else {
+                    around.mesh_liquid(color, capacity_grams, &mut geometry.liquid);
+                }
+            }
             Look::TintedGas { color } => around.mesh_gas(color, &mut geometry.gas),
             Look::Clear | Look::Solid => {}
         }
@@ -194,29 +245,31 @@ struct Around<'a> {
 }
 
 impl Around<'_> {
-    /// The box of liquid in this Cell: its faces, except where it meets the same liquid or a
-    /// solid. Which faces show is decided by the Cells now; how high each reached a Tick ago,
-    /// by the same rules applied to the Cells then.
+    /// The box of liquid in this resting Cell: its faces, except where it meets the same liquid
+    /// at rest or a solid. Which faces show is decided by the Cells now; how high each reached a
+    /// Tick ago, by the same rules applied to the Cells then.
     fn mesh_liquid(&self, color: [f32; 4], capacity_grams: f32, geometry: &mut ChunkGeometry) {
         let height = self.surface(self.now, self.pos, capacity_grams);
         let height_before = self.surface(self.before, self.pos, capacity_grams);
         // The whole box, from the Cell's floor to its surface.
         let (whole, whole_before) = ([0.0, height], [0.0, height_before]);
-        let above = self.next(Facing::UP);
         // A full Cell's top lies flush against a solid above it.
-        if !self.is_same(above) && !(self.is_solid(above) && height >= 1.0) {
+        if !self.is_same_at(self.now, Facing::UP.step(self.pos))
+            && !(self.is_solid(self.next(Facing::UP)) && height >= 1.0)
+        {
             self.push_face(geometry, Facing::UP, whole, whole_before, color);
         }
-        let below = self.next(Facing::DOWN);
-        if !self.is_same(below) && !self.is_solid(below) {
+        if !self.is_same_at(self.now, Facing::DOWN.step(self.pos))
+            && !self.is_solid(self.next(Facing::DOWN))
+        {
             self.push_face(geometry, Facing::DOWN, whole, whole_before, color);
         }
         for facing in Facing::AROUND {
-            let next = self.next(facing);
-            if self.is_solid(next) {
+            if self.is_solid(self.next(facing)) {
                 continue;
             }
-            if !self.is_same(next) {
+            let beside = facing.step(self.pos);
+            if !self.is_same_at(self.now, beside) {
                 self.push_face(geometry, facing, whole, whole_before, color);
                 continue;
             }
@@ -224,7 +277,6 @@ impl Around<'_> {
             // show, now or a Tick ago, both its edges sit at this Cell's surface: as the two
             // surfaces glide past each other, the face opens from a line or closes into one, and
             // no gap shows between them.
-            let beside = facing.step(self.pos);
             let step = |low: f32, high: f32| (low < high).then_some([low, high]);
             let shown = step(self.surface(self.now, beside, capacity_grams), height);
             let shown_before = step(
@@ -246,8 +298,8 @@ impl Around<'_> {
     /// A face on each side of this Cell that borders a different Element that isn't solid.
     fn mesh_gas(&self, color: [f32; 4], geometry: &mut ChunkGeometry) {
         for facing in Facing::ALL {
-            let next = self.next(facing);
-            if !self.is_same(next) && !self.is_solid(next) {
+            if !self.is_same_at(self.now, facing.step(self.pos)) && !self.is_solid(self.next(facing))
+            {
                 self.push_face(geometry, facing, [0.0, 1.0], [0.0, 1.0], color);
             }
         }
@@ -255,14 +307,14 @@ impl Around<'_> {
 
     /// How high the liquid at `pos`, this Cell or a neighbour, is drawn within its Cell in
     /// `cells`, from 0 to 1: 0, the Cell's floor, where `cells` holds none of this Cell's liquid
-    /// there.
+    /// at rest there. Only the same liquid at rest above fills it to the top.
     fn surface(&self, cells: &ChunkNeighbourhood, pos: [i32; 3], capacity_grams: f32) -> f32 {
-        match cells.cell(pos) {
-            Some(cell) if cell.element == self.cell.element => {
-                let same_above = self.is_same(cells.cell(Facing::UP.step(pos)));
+        match self.same_at(cells, pos) {
+            Some(cell) => {
+                let same_above = self.is_same_at(cells, Facing::UP.step(pos));
                 liquid_fill(cell.mass_grams, capacity_grams, same_above)
             }
-            _ => 0.0,
+            None => 0.0,
         }
     }
 
@@ -271,9 +323,19 @@ impl Around<'_> {
         self.now.cell(facing.step(self.pos))
     }
 
-    /// Whether `other` holds this Cell's Element. An unknown Cell counts as Vacuum.
-    fn is_same(&self, other: Option<Cell>) -> bool {
-        other.is_some_and(|other| other.element == self.cell.element)
+    /// The Cell at `pos` in `cells`, if it holds this Cell's Element and isn't rain, which faces
+    /// don't hide against. An unknown Cell counts as Vacuum.
+    fn same_at(&self, cells: &ChunkNeighbourhood, pos: [i32; 3]) -> Option<Cell> {
+        cells.cell(pos).filter(|&other| {
+            other.element == self.cell.element
+                && !self
+                    .looks
+                    .is_rain(other, cells.cell(Facing::DOWN.step(pos)))
+        })
+    }
+
+    fn is_same_at(&self, cells: &ChunkNeighbourhood, pos: [i32; 3]) -> bool {
+        self.same_at(cells, pos).is_some()
     }
 
     /// Whether `other` is solid. An unknown Cell counts as Vacuum.
@@ -384,8 +446,20 @@ mod tests {
 
     use super::*;
     use crate::render::test_support::{
-        GlidingQuad, Quad, World, elements, expected_quads, origin_neighbourhood, previous_ys,
-        quads_of, world, world_with_mass,
+        GlidingQuad, Quad, Streak, World, elements, expected_quads, origin_neighbourhood,
+        previous_ys, quads_of, streaks, world, world_with_mass,
+    };
+
+    /// Falling liquid drawn as boxes, as before step 47: the box tests below use it, and their
+    /// geometry is unchanged.
+    const BOXES: FluidEffects = FluidEffects {
+        glide: true,
+        rain: false,
+    };
+    /// Falling liquid drawn as rain, the default.
+    const RAIN: FluidEffects = FluidEffects {
+        glide: true,
+        rain: true,
     };
 
     /// Water's colour at [`LIQUID_ALPHA`].
@@ -400,17 +474,29 @@ mod tests {
     const SOUTH: [f32; 3] = [0.0, 0.0, 1.0];
     const NORTH: [f32; 3] = [0.0, 0.0, -1.0];
 
-    /// The origin Chunk's fluids in `world`, as they stood a Tick ago too.
+    /// The origin Chunk's fluids in `world`, as they stood a Tick ago too, with Falling liquid
+    /// drawn as boxes.
     fn geometry(world: &World) -> FluidGeometry {
         gliding(world, world)
     }
 
-    /// The origin Chunk's fluids as they stand in `now`, having stood as in `before` a Tick ago.
+    /// The origin Chunk's fluids as they stand in `now`, having stood as in `before` a Tick ago,
+    /// with Falling liquid drawn as boxes.
     fn gliding(now: &World, before: &World) -> FluidGeometry {
+        meshed(now, before, BOXES)
+    }
+
+    /// The origin Chunk's fluids in `world`, as they stood a Tick ago too, with Falling liquid
+    /// drawn as rain.
+    fn raining(world: &World) -> FluidGeometry {
+        meshed(world, world, RAIN)
+    }
+
+    fn meshed(now: &World, before: &World, effects: FluidEffects) -> FluidGeometry {
         mesh_fluids(
             &origin_neighbourhood(now),
             &origin_neighbourhood(before),
-            &FluidLooks::new(&elements()),
+            &FluidLooks::new(&elements(), effects),
         )
     }
 
@@ -502,7 +588,7 @@ mod tests {
                 world.get(&pos).cloned()
             })
             .unwrap();
-            let liquid = mesh_fluids(&chunk, &chunk, &FluidLooks::new(&elements())).liquid;
+            let liquid = mesh_fluids(&chunk, &chunk, &FluidLooks::new(&elements(), BOXES)).liquid;
             for i in 0..8 {
                 let [px, py, pz] = liquid.positions[i];
                 assert_eq!(py, if i < 4 { height } else { 6.0 });
@@ -524,7 +610,7 @@ mod tests {
                     .phase(Phase::Liquid)
                     .color([0.4, 0.3, 0.7]),
             );
-            let fluids = mesh_fluids(&chunk, &chunk, &FluidLooks::new(&table));
+            let fluids = mesh_fluids(&chunk, &chunk, &FluidLooks::new(&table, RAIN));
             let (liquid, alpha) = if name == "Magma" {
                 assert!(fluids.liquid.is_empty());
                 let lights = super::super::magma_lights(&fluids.magma);
@@ -894,5 +980,269 @@ mod tests {
         // Gas doesn't glide: its mesh carries no heights from a Tick ago.
         assert!(!fluids.gas.is_empty());
         assert!(fluids.gas.previous_y.is_empty());
+    }
+
+    // Rain (step 47).
+
+    /// Asserts that `actual` and `expected` differ by less than `f32` rounding.
+    fn assert_near(actual: f32, expected: f32) {
+        assert!((actual - expected).abs() < 1e-6, "{actual} ≠ {expected}");
+    }
+
+    #[test]
+    fn a_falling_cell_draws_two_streaks_and_no_box() {
+        // Water over Vacuum, in the loaded origin Chunk.
+        let world = world_with_mass(&[(CellPos::new(4, 5, 4), "Water", 500_000)]);
+
+        let fluids = raining(&world);
+
+        assert!(fluids.liquid.is_empty());
+        let streaks = streaks(&fluids.rain);
+        assert_eq!(streaks.len(), 2, "{streaks:?}");
+        for streak in &streaks {
+            assert_eq!(streak.span, [5.0, 6.0]);
+            let [x, z] = streak.axis;
+            assert!((4.0..5.0).contains(&x) && (4.0..5.0).contains(&z), "{streak:?}");
+        }
+        // `streaks` checks that each has a vertex on either side, −1 and +1, at both ends.
+        let sides: Vec<f32> = fluids.rain.rain.iter().map(|rain| rain[0]).collect();
+        assert_eq!(sides.iter().filter(|&&side| side == -1.0).count(), 4);
+        assert_eq!(sides.iter().filter(|&&side| side == 1.0).count(), 4);
+        assert!(fluids.magma_rain.is_empty());
+    }
+
+    #[test]
+    fn rain_density_band_and_opacity_follow_mass() {
+        // Four columns of Water over Vacuum, from a trickle to a full pour: Mass / Capacity of
+        // 0.1, 0.3, 0.6 and 1.0 of 1,000,000 g.
+        let pours = [(2, 100_000), (4, 300_000), (6, 600_000), (8, 1_000_000)];
+        let cells: Vec<_> = pours
+            .iter()
+            .map(|&(x, grams)| (CellPos::new(x, 5, 4), "Water", grams))
+            .collect();
+
+        let streaks = streaks(&raining(&world_with_mass(&cells)).rain);
+
+        let of_column = |x: i32| -> Vec<Streak> {
+            let x = x as f32;
+            streaks
+                .iter()
+                .filter(|streak| (x..x + 1.0).contains(&streak.axis[0]))
+                .copied()
+                .collect()
+        };
+        // min(3, ⌊fraction × 4⌋): ⌊0.4⌋, ⌊1.2⌋, ⌊2.4⌋, and 4 kept to 3.
+        // Alpha: 0.6 × (0.4 + 0.6 × fraction).
+        for ((x, _), (band, alpha)) in pours.into_iter().zip([
+            (0.0, 0.6 * (0.4 + 0.06)),
+            (1.0, 0.6 * (0.4 + 0.18)),
+            (2.0, 0.6 * (0.4 + 0.36)),
+            (3.0, 0.6),
+        ]) {
+            let column = of_column(x);
+            assert_eq!(column.len(), 2, "{streaks:?}");
+            for streak in column {
+                assert_eq!(streak.band, band, "{streak:?}");
+                assert_near(streak.color[3], alpha);
+                assert_eq!(streak.color[..3], WATER[..3]);
+            }
+        }
+        // The worked example: 0.6 × (0.4 + 0.06) = 0.276.
+        assert_near(of_column(2)[0].color[3], 0.276);
+    }
+
+    #[test]
+    fn a_resting_cell_beside_rain_shows_its_side() {
+        // Half-full Water resting on Granite, beside Water holding 200 kg that is Falling into
+        // Vacuum on its +x side.
+        let world = world_with_mass(&[
+            (CellPos::new(5, 6, 7), "Water", 500_000),
+            (CellPos::new(5, 5, 7), "Granite", 2_700_000),
+            (CellPos::new(6, 6, 7), "Water", 200_000),
+        ]);
+        let cell = [5.0, 6.0, 7.0];
+
+        // Its side toward the rain shows whole, from 0 to its surface at 0.5, like its other
+        // three.
+        let mut expected = vec![top(cell, 0.5)];
+        expected.extend(sides(cell, 0.0, 0.5));
+        assert_eq!(
+            quads_of(&raining(&world).liquid),
+            expected_quads(WATER, &expected)
+        );
+
+        // Drawn as a box, the Falling Cell hides that side up to its own surface at 0.2.
+        let [_, west, south, north] = sides(cell, 0.0, 0.5);
+        let [east_step, ..] = sides(cell, 0.2, 0.5);
+        let resting: Vec<Quad> = quads_of(&geometry(&world).liquid)
+            .into_iter()
+            .filter(|quad| quad.min[0] >= 5.0 && quad.max[0] <= 6.0)
+            .collect();
+        assert_eq!(
+            resting,
+            expected_quads(WATER, &[top(cell, 0.5), east_step, west, south, north])
+        );
+    }
+
+    #[test]
+    fn a_part_full_cell_under_rain_shows_its_own_surface() {
+        // 300 kg of Water on Granite, with 400 kg more Falling into it from above.
+        let world = world_with_mass(&[
+            (CellPos::new(5, 6, 7), "Water", 300_000),
+            (CellPos::new(5, 5, 7), "Granite", 2_700_000),
+            (CellPos::new(5, 7, 7), "Water", 400_000),
+        ]);
+
+        let fluids = raining(&world);
+
+        // Its top sits at 300,000 / 1,000,000 = 0.3 up the Cell, not at the top.
+        let cell = [5.0, 6.0, 7.0];
+        let mut expected = vec![top(cell, 0.3)];
+        expected.extend(sides(cell, 0.0, 0.3));
+        assert_eq!(quads_of(&fluids.liquid), expected_quads(WATER, &expected));
+        assert_eq!(streaks(&fluids.rain).len(), 2);
+        // The player still swims in it to the top, under the same liquid.
+        assert_eq!(liquid_fill(300_000, 1_000_000.0, true), 1.0);
+    }
+
+    #[test]
+    fn an_unknown_cell_below_is_not_falling() {
+        // Water on the origin Chunk's floor, over a Chunk that isn't loaded, and Water a Cell
+        // higher, over Vacuum in the origin Chunk.
+        let world = world_with_mass(&[
+            (CellPos::new(5, 0, 7), "Water", 500_000),
+            (CellPos::new(9, 1, 7), "Water", 500_000),
+        ]);
+
+        let fluids = raining(&world);
+
+        // The first is a box, with an underside, as a Cell over Vacuum shows. Only the second
+        // rains.
+        let cell = [5.0, 0.0, 7.0];
+        let mut expected = vec![top(cell, 0.5), (DOWN, [5.0, 0.0, 7.0], [6.0, 0.0, 8.0])];
+        expected.extend(sides(cell, 0.0, 0.5));
+        assert_eq!(quads_of(&fluids.liquid), expected_quads(WATER, &expected));
+        let streaks = streaks(&fluids.rain);
+        assert_eq!(streaks.len(), 2);
+        assert!(streaks.iter().all(|streak| streak.span == [1.0, 2.0]));
+    }
+
+    #[test]
+    fn rain_into_the_chunk_below_is_known_from_its_cells() {
+        // Full Water on the origin Chunk's floor over Water Falling in the Chunk below, at
+        // y = −1, which is over Vacuum at y = −2.
+        let world = world_with_mass(&[
+            (CellPos::new(5, 0, 7), "Water", 1_000_000),
+            (CellPos::new(5, -1, 7), "Water", 1_000_000),
+        ]);
+
+        // The Cell on the floor rests on full Water, but that Water is rain, so it shows its
+        // underside.
+        let cell = [5.0, 0.0, 7.0];
+        let mut expected = vec![top(cell, 1.0), (DOWN, [5.0, 0.0, 7.0], [6.0, 0.0, 8.0])];
+        expected.extend(sides(cell, 0.0, 1.0));
+        assert_eq!(
+            quads_of(&raining(&world).liquid),
+            expected_quads(WATER, &expected)
+        );
+    }
+
+    #[test]
+    fn magma_rain_goes_to_its_own_layer() {
+        // 1,300 kg of Magma over Vacuum: half its 2,600 kg Capacity.
+        let world = world_with_mass(&[(CellPos::new(5, 6, 7), "Magma", 1_300_000)]);
+
+        let fluids = raining(&world);
+
+        assert!(fluids.magma.is_empty());
+        assert!(fluids.rain.is_empty());
+        assert!(fluids.liquid.is_empty());
+        let streaks = streaks(&fluids.magma_rain);
+        assert_eq!(streaks.len(), 2);
+        for streak in streaks {
+            // ⌊0.5 × 4⌋ = 2. Alpha 0.6 + 0.4 × 0.5 = 0.8.
+            assert_eq!(streak.band, 2.0);
+            assert_eq!(streak.color, [1.0, 0.35, 0.05, 0.8]);
+        }
+        // Rain is no surface to light from.
+        assert!(super::super::magma_lights(&fluids.magma).is_empty());
+    }
+
+    #[test]
+    fn with_rain_off_falling_cells_are_boxes_again() {
+        // Full Water Falling into Vacuum, into Oxygen, and into a part-full Cell of Water on
+        // Granite. The box tests above all draw with rain off.
+        let world = world_with_mass(&[
+            (CellPos::new(2, 6, 7), "Water", 1_000_000),
+            (CellPos::new(5, 6, 7), "Water", 1_000_000),
+            (CellPos::new(5, 5, 7), "Oxygen", 1_430),
+            (CellPos::new(9, 6, 7), "Water", 1_000_000),
+            (CellPos::new(9, 5, 7), "Water", 500_000),
+            (CellPos::new(9, 4, 7), "Granite", 2_700_000),
+        ]);
+
+        let boxes = geometry(&world);
+        let rain = raining(&world);
+
+        assert!(boxes.rain.is_empty() && boxes.magma_rain.is_empty());
+        assert_eq!(streaks(&rain.rain).len(), 6);
+        // Each Falling Cell is a whole box with rain off. Over its own liquid, the upper Cell
+        // hides its underside, and the lower one is drawn to the top under it.
+        let (vacuum, oxygen, upper, lower) = (
+            [2.0, 6.0, 7.0],
+            [5.0, 6.0, 7.0],
+            [9.0, 6.0, 7.0],
+            [9.0, 5.0, 7.0],
+        );
+        let mut expected = vec![
+            top(vacuum, 1.0),
+            (DOWN, vacuum, [3.0, 6.0, 8.0]),
+            top(oxygen, 1.0),
+            (DOWN, oxygen, [6.0, 6.0, 8.0]),
+            top(upper, 1.0),
+        ];
+        for (cell, height) in [(vacuum, 1.0), (oxygen, 1.0), (upper, 1.0), (lower, 1.0)] {
+            expected.extend(sides(cell, 0.0, height));
+        }
+        assert_eq!(quads_of(&boxes.liquid), expected_quads(WATER, &expected));
+        // With rain on, only the lower Cell is a box, showing its own surface at 0.5.
+        let mut expected = vec![top(lower, 0.5)];
+        expected.extend(sides(lower, 0.0, 0.5));
+        assert_eq!(quads_of(&rain.liquid), expected_quads(WATER, &expected));
+    }
+
+    #[test]
+    fn a_cell_that_was_falling_a_tick_ago_rises_from_its_floor() {
+        // A Tick ago, 500 kg of Water was Falling into 500 kg more below it. Now the lower Cell is
+        // full, and the 200 kg left above rest on it. Both stand on Granite.
+        let (upper, lower) = (CellPos::new(5, 6, 7), CellPos::new(5, 5, 7));
+        let floor = (CellPos::new(5, 4, 7), "Granite", 2_700_000);
+        let now = world_with_mass(&[
+            (upper, "Water", 200_000),
+            (lower, "Water", 1_000_000),
+            floor,
+        ]);
+        let before = world_with_mass(&[
+            (upper, "Water", 500_000),
+            (lower, "Water", 500_000),
+            floor,
+        ]);
+
+        let quads = previous_ys(&meshed(&now, &before, RAIN).liquid);
+
+        // The upper Cell's surface rises from its floor to 0.2. Under rain, the lower Cell's
+        // stood at its own 0.5; now it is full under resting Water, so its sides glide up to 1.
+        let surface = GlidingQuad::new(
+            UP,
+            [
+                ([5.0, 6.2, 7.0], 6.0),
+                ([6.0, 6.2, 7.0], 6.0),
+                ([5.0, 6.2, 8.0], 6.0),
+                ([6.0, 6.2, 8.0], 6.0),
+            ],
+        );
+        assert!(quads.contains(&surface), "{quads:?}");
+        let lower_east = across_x(EAST, [6.0, 7.0], [5.0, 6.0], [5.0, 5.5]);
+        assert!(quads.contains(&lower_east), "{quads:?}");
     }
 }

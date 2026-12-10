@@ -1,6 +1,6 @@
 //! Drawing the world: every Chunk in [`WorldView`] has its solid Cells drawn as textured
-//! cubes, its liquids as filled volumes, and its tinted gases as a faint haze, remeshed off
-//! the main thread whenever they change. [`ScenePlugin`] adds the sky and the sun.
+//! cubes, its resting liquids as filled volumes, its Falling liquids as rain, and its tinted gases
+//! as a faint haze, remeshed off the main thread whenever they change. [`ScenePlugin`] adds the sky and the sun.
 //!
 //! All of it lasts as long as the World: closing it despawns every Chunk's meshes and drops the
 //! meshing under way, so none of it is drawn in the next World.
@@ -13,6 +13,7 @@
 mod fluids;
 mod liquid_material;
 mod mesher;
+mod rain;
 mod scene;
 #[cfg(test)]
 pub(crate) mod test_support;
@@ -20,6 +21,9 @@ pub(crate) mod test_support;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use bevy::camera::primitives::{Aabb, MeshAabb};
+use bevy::camera::visibility::NoAutoAabb;
+use bevy::math::Vec3A;
 use bevy::light::NotShadowCaster;
 use bevy::prelude::*;
 use bevy::tasks::futures::check_ready;
@@ -34,6 +38,7 @@ use liquid_material::{LiquidMaterial, LiquidSurface};
 use mesher::neighbours;
 pub(crate) use mesher::{ChunkGeometry, ChunkNeighbourhood, Faces, face_neighbours, mesh_greedy};
 use mesher::{SolidColors, mesh_solids};
+use rain::{RainMaterial, RainStreaks, WIDEST_STREAK_M};
 pub use scene::ScenePlugin;
 
 /// How many Chunks may start meshing each frame. Render distance fills in about 6 s, at some 200
@@ -52,18 +57,29 @@ pub struct ChunkMeshPlugin;
 pub struct FluidEffects {
     /// Whether liquid surfaces glide from one Tick's height to the next, rather than jump.
     pub glide: bool,
+    /// Whether Falling liquid is drawn as rain, rather than as boxes like liquid at rest.
+    pub rain: bool,
 }
 
 impl Default for FluidEffects {
     fn default() -> Self {
-        Self { glide: true }
+        Self {
+            glide: true,
+            rain: true,
+        }
     }
 }
 
+/// How brightly Magma glows, at its surface and as rain.
+const MAGMA_EMISSIVE: LinearRgba = LinearRgba::rgb(4.0, 0.65, 0.025);
+
 impl Plugin for ChunkMeshPlugin {
     fn build(&self, app: &mut App) {
-        app.add_plugins(MaterialPlugin::<LiquidMaterial>::default())
-            .init_resource::<FluidEffects>()
+        app.add_plugins((
+            MaterialPlugin::<LiquidMaterial>::default(),
+            MaterialPlugin::<RainMaterial>::default(),
+        ))
+        .init_resource::<FluidEffects>()
             .add_systems(
                 OnEnter(Session::Open),
                 set_up_chunk_meshes.in_set(SessionSystems::Build),
@@ -76,6 +92,7 @@ impl Plugin for ChunkMeshPlugin {
                 Update,
                 (
                     use_element_colors.run_if(resource_exists_and_changed::<Elements>),
+                    use_fluid_effects.run_if(resource_changed::<FluidEffects>),
                     follow_world_view,
                     start_meshing,
                     finish_meshing,
@@ -96,8 +113,8 @@ pub(crate) fn drawn_at(bounds: Bounds, pos: ChunkPos, focus: CellPos) -> Vec3 {
 }
 
 /// Which of a Chunk's meshes an entity draws. Each has a material of its own: one shared by
-/// every Chunk for Solid and Gas, and one for each Chunk for Liquid and Magma, whose surfaces
-/// glide on that Chunk's clock.
+/// every Chunk for Solid, Gas, Rain and Magma Rain, and one for each Chunk for Liquid and Magma,
+/// whose surfaces glide on that Chunk's clock.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ChunkLayer {
     /// Opaque, textured cubes.
@@ -108,14 +125,20 @@ pub enum ChunkLayer {
     Gas,
     /// Opaque molten rock with a textured emissive surface.
     Magma,
+    /// Translucent streaks down Falling liquid, every liquid but Magma.
+    Rain,
+    /// Glowing streaks down Falling Magma.
+    MagmaRain,
 }
 
 impl ChunkLayer {
-    const ALL: [ChunkLayer; 4] = [
+    const ALL: [ChunkLayer; 6] = [
         ChunkLayer::Solid,
         ChunkLayer::Liquid,
         ChunkLayer::Gas,
         ChunkLayer::Magma,
+        ChunkLayer::Rain,
+        ChunkLayer::MagmaRain,
     ];
 
     fn index(self) -> usize {
@@ -131,7 +154,7 @@ pub struct ChunkMesh {
 }
 
 /// A Chunk's new meshes, by [`ChunkLayer`]: `None` for a layer with nothing to draw.
-type LayerMeshes = [Option<Mesh>; 4];
+type LayerMeshes = [Option<Mesh>; ChunkLayer::ALL.len()];
 
 /// What is drawn of each Chunk, and what is being meshed.
 #[derive(Resource)]
@@ -143,6 +166,9 @@ struct ChunkMeshes {
     /// What each Chunk's own Liquid and Magma materials are made from: white too.
     liquid: StandardMaterial,
     magma: StandardMaterial,
+    /// The Rain and Magma Rain layers' materials, shared by every Chunk.
+    rain: Handle<RainMaterial>,
+    magma_rain: Handle<RainMaterial>,
     colors: Arc<SolidColors>,
     looks: Arc<FluidLooks>,
     /// Chunks in the view whose meshes are out of date and not yet being remade.
@@ -150,14 +176,15 @@ struct ChunkMeshes {
     /// Meshing under way. Dropping a task cancels it.
     tasks: HashMap<ChunkPos, Task<(LayerMeshes, Vec<Vec3>)>>,
     /// The entities drawing each Chunk, by [`ChunkLayer`]. A layer with nothing to draw has none.
-    entities: HashMap<ChunkPos, [Option<Entity>; 4]>,
+    entities: HashMap<ChunkPos, [Option<Entity>; ChunkLayer::ALL.len()]>,
 }
 
 fn set_up_chunk_meshes(
     mut commands: Commands,
     mut materials: ResMut<Assets<StandardMaterial>>,
+    mut rain_materials: ResMut<Assets<RainMaterial>>,
     assets: Res<AssetServer>,
-    elements: Res<Elements>,
+    (elements, effects): (Res<Elements>, Res<FluidEffects>),
 ) {
     let atlas = |path: &'static str| {
         assets
@@ -195,10 +222,40 @@ fn set_up_chunk_meshes(
     let magma = StandardMaterial {
         base_color_texture: liquid.base_color_texture.clone(),
         emissive_texture: liquid.base_color_texture.clone(),
-        emissive: LinearRgba::rgb(4.0, 0.65, 0.025),
+        emissive: MAGMA_EMISSIVE,
         double_sided: true,
         cull_mode: None,
         ..default()
+    };
+    // Rain's four density bands sit side by side, and each repeats from top to bottom.
+    let streaks: Handle<Image> = assets
+        .load_builder()
+        .with_settings(|settings: &mut bevy::image::ImageLoaderSettings| {
+            use bevy::image::{ImageAddressMode, ImageSampler, ImageSamplerDescriptor};
+            settings.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
+                address_mode_u: ImageAddressMode::ClampToEdge,
+                address_mode_v: ImageAddressMode::Repeat,
+                ..ImageSamplerDescriptor::nearest()
+            });
+        })
+        .load("textures/rain.png");
+    // Water's rain is lit like its surface, so it dims at night with everything else. Magma's
+    // glows like Magma.
+    let rain = StandardMaterial {
+        base_color_texture: Some(streaks.clone()),
+        ..liquid.clone()
+    };
+    let magma_rain = StandardMaterial {
+        base_color_texture: Some(streaks.clone()),
+        emissive_texture: Some(streaks),
+        alpha_mode: AlphaMode::Blend,
+        ..magma.clone()
+    };
+    let mut rain_material = |base: StandardMaterial| {
+        rain_materials.add(RainMaterial {
+            base,
+            extension: RainStreaks::default(),
+        })
     };
     let gas = StandardMaterial {
         base_color: Color::WHITE,
@@ -212,10 +269,12 @@ fn set_up_chunk_meshes(
     commands.insert_resource(ChunkMeshes {
         solid: materials.add(solid),
         gas: materials.add(gas),
+        rain: rain_material(rain),
+        magma_rain: rain_material(magma_rain),
         liquid,
         magma,
         colors: Arc::new(SolidColors::new(&elements)),
-        looks: Arc::new(FluidLooks::new(&elements)),
+        looks: Arc::new(FluidLooks::new(&elements, *effects)),
         stale: HashSet::new(),
         tasks: HashMap::new(),
         entities: HashMap::new(),
@@ -225,11 +284,27 @@ fn set_up_chunk_meshes(
 /// Takes up a changed Element table: every Chunk is remeshed in its colours.
 fn use_element_colors(
     elements: Res<Elements>,
+    effects: Res<FluidEffects>,
     view: Res<WorldView>,
     mut meshes: ResMut<ChunkMeshes>,
 ) {
     meshes.colors = Arc::new(SolidColors::new(&elements));
-    meshes.looks = Arc::new(FluidLooks::new(&elements));
+    meshes.looks = Arc::new(FluidLooks::new(&elements, *effects));
+    meshes.stale.extend(view.chunks().map(|(pos, _)| pos));
+}
+
+/// Takes up rain switched on or off: every Chunk is remeshed with Falling liquid drawn the new
+/// way. Other effects don't change the meshes.
+fn use_fluid_effects(
+    elements: Res<Elements>,
+    effects: Res<FluidEffects>,
+    view: Res<WorldView>,
+    mut meshes: ResMut<ChunkMeshes>,
+) {
+    if meshes.looks.rain() == effects.rain {
+        return;
+    }
+    meshes.looks = Arc::new(FluidLooks::new(&elements, *effects));
     meshes.stale.extend(view.chunks().map(|(pos, _)| pos));
 }
 
@@ -290,8 +365,15 @@ fn start_meshing(view: Res<WorldView>, focus: Res<SimFocus>, mut meshes: ResMut<
             let solid = mesh_solids(&neighbourhood, &colors);
             let fluids = mesh_fluids(&neighbourhood, &before, &looks);
             let lights = magma_lights(&fluids.magma);
-            let layers = [solid, fluids.liquid, fluids.gas, fluids.magma]
-                .map(|geometry| (!geometry.is_empty()).then(|| geometry.into_mesh()));
+            let layers = [
+                solid,
+                fluids.liquid,
+                fluids.gas,
+                fluids.magma,
+                fluids.rain,
+                fluids.magma_rain,
+            ]
+            .map(|geometry| (!geometry.is_empty()).then(|| geometry.into_mesh()));
             (layers, lights)
         });
         // This cancels any meshing of the Chunk already under way, which is out of date.
@@ -377,6 +459,8 @@ fn finish_meshing(
         gas,
         liquid,
         magma,
+        rain,
+        magma_rain,
         tasks,
         entities,
         ..
@@ -388,11 +472,19 @@ fn finish_meshing(
         let drawn = entities.entry(pos).or_default();
         for (layer, mesh) in ChunkLayer::ALL.into_iter().zip(layer_meshes) {
             let entity = &mut drawn[layer.index()];
+            // The shader widens each streak beyond the line the mesh holds, so rain's bounds are
+            // worked out here, while the mesh still has its positions.
+            let bounds = match (layer, &mesh) {
+                (ChunkLayer::Rain | ChunkLayer::MagmaRain, Some(mesh)) => rain_bounds(mesh),
+                _ => None,
+            };
             match (mesh, *entity) {
                 (Some(mesh), Some(entity)) => {
-                    commands
-                        .entity(entity)
-                        .insert(Mesh3d(mesh_assets.add(mesh)));
+                    let mut drawing = commands.entity(entity);
+                    drawing.insert(Mesh3d(mesh_assets.add(mesh)));
+                    if let Some(bounds) = bounds {
+                        drawing.insert(bounds);
+                    }
                     if let Ok(material) = gliding.get(entity)
                         && let Some(mut material) = liquid_materials.get_mut(&material.0)
                     {
@@ -406,6 +498,9 @@ fn finish_meshing(
                         Mesh3d(mesh_assets.add(mesh)),
                         Transform::from_translation(drawn_at(view.bounds(), pos, focus.0)),
                     ));
+                    if let Some(bounds) = bounds {
+                        spawned.insert((bounds, NoAutoAabb));
+                    }
                     let own_material = |base: &StandardMaterial| LiquidMaterial {
                         base: base.clone(),
                         extension: LiquidSurface { glide },
@@ -425,6 +520,12 @@ fn finish_meshing(
                         ChunkLayer::Magma => {
                             let material = liquid_materials.add(own_material(magma));
                             spawned.insert(MeshMaterial3d(material));
+                        }
+                        ChunkLayer::Rain => {
+                            spawned.insert((MeshMaterial3d(rain.clone()), NotShadowCaster));
+                        }
+                        ChunkLayer::MagmaRain => {
+                            spawned.insert((MeshMaterial3d(magma_rain.clone()), NotShadowCaster));
                         }
                     }
                     *entity = Some(spawned.id());
@@ -456,6 +557,16 @@ fn finish_meshing(
         }
         false
     });
+}
+
+/// The bounds of a rain mesh as drawn: its streaks' axes, and half the widest streak on either
+/// side along x and z, however the streaks turn to face the camera. `None` for a mesh without
+/// positions.
+fn rain_bounds(mesh: &Mesh) -> Option<Aabb> {
+    let mut bounds = mesh.get_aabb()?;
+    let half = WIDEST_STREAK_M * 0.5;
+    bounds.half_extents += Vec3A::new(half, 0.0, half);
+    Some(bounds)
 }
 
 /// On a Planet, as the focus moves, draws each Chunk at its copy nearest the focus again.
@@ -566,6 +677,24 @@ mod tests {
         assert_eq!(glide_seconds(true, 0.1), 1.0);
         assert_eq!(glide_seconds(true, 100.0), 0.05);
         assert_eq!(glide_seconds(false, 5.0), 0.0);
+    }
+
+    #[test]
+    fn rain_bounds_hold_the_widest_streak_turned_any_way() {
+        let mut geometry = ChunkGeometry::default();
+        rain::push_rain(&mut geometry, [4, 5, 4], 1.0, [1.0; 4]);
+        let axes: Vec<[f32; 3]> = geometry.positions.clone();
+
+        let bounds = rain_bounds(&geometry.into_mesh()).expect("rain has positions");
+
+        // Every streak reaches half its width, at most 0.45 m, from its axis across, and spans
+        // its Cell from y = 5 to 6.
+        let (min, max) = (bounds.min(), bounds.max());
+        for [x, _, z] in axes {
+            assert!(min.x <= x - 0.45 && max.x >= x + 0.45, "{bounds:?}");
+            assert!(min.z <= z - 0.45 && max.z >= z + 0.45, "{bounds:?}");
+        }
+        assert_eq!((min.y, max.y), (5.0, 6.0));
     }
 
     #[test]

@@ -201,6 +201,13 @@ The workspace uses **Bevy 0.20.1**, released in October 2026. Most tutorials and
 - **First appearance.** The step-28 lag before a new pipeline draws applies to the Magma material too: the first Magma seen in a session shows its glow and shadow a few frames before its body.
 - **Agent checks of motion.** Saving a `Screenshot` every frame for a few seconds (at about 25 frames per second in a development build) and counting the frames that differ from the one before tells smooth motion from 5 Hz steps. A body with `MoveMode::Fly` and a camera aimed by setting `Transform::look_at` (the player's look reads its rotation) give a clear view of a test scene in open sky.
 
+## Found in step 47
+
+- **A mesh the vertex shader widens needs its own bounds.** Bevy computes a mesh's `Aabb` from its vertex positions, so rain, whose quads are built on their axis and widened towards the camera in `rain.wesl`, was culled while half a streak was still on screen. Insert an `Aabb` padded by half the widest streak (`MeshAabb::get_aabb` plus the padding) with `NoAutoAabb`, so Bevy doesn't replace it. That keeps frustum culling for the many rain Chunks underground, where `NoFrustumCulling` would draw them all.
+- **Blend materials have no prepass.** A material with `AlphaMode::Blend` is drawn only in the forward pass, so its extension needs a forward vertex shader only (`rain.wesl` has no `@if(PREPASS_PIPELINE)` half). Add `NotShadowCaster` so it casts no shadow either.
+- **An extension with no fields.** `#[derive(Asset, AsBindGroup, Reflect, Clone, Debug, Default)] struct RainStreaks {}` works as a `MaterialExtension` that only swaps the vertex shader and adds a vertex attribute.
+- **Different wrapping per axis.** `assets.load_builder().with_settings(|s: &mut ImageLoaderSettings| …).load(path)` sets `s.sampler = ImageSampler::Descriptor(…)`, and `ImageSamplerDescriptor { address_mode_u: ClampToEdge, address_mode_v: Repeat, ..ImageSamplerDescriptor::nearest() }` keeps the four density bands of `rain.png` apart across u while the streaks scroll endlessly down v.
+
 ## Threads and tasks
 
 - On this 8-thread laptop, Bevy's defaults are 4 compute threads, 2 async-compute threads and 2 IO threads. The sim runs on its own thread (ADR 0003) with its own sized pool (step 08), so leave Bevy's pools at their defaults unless you have a measurement that says otherwise.
