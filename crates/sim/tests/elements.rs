@@ -283,10 +283,72 @@ fn steam_is_the_only_tinted_element_in_the_shipped_file() {
 }
 
 #[test]
+fn a_viscosity_outside_1_to_100_is_rejected() {
+    for viscosity in ["0.5", "101", "NaN"] {
+        let text = file(&[element("Tar", "Liquid", &format!("viscosity: {viscosity}"))]);
+
+        let error = rejection_naming("Tar", &text);
+
+        assert!(
+            matches!(
+                error,
+                ElementError::InvalidProperty {
+                    property: "viscosity",
+                    ..
+                }
+            ),
+            "viscosity {viscosity}: {error:?}"
+        );
+    }
+
+    // The builder sets the same field, and both ends of the range are allowed.
+    let tar = |viscosity| {
+        let mut elements = ElementTable::new();
+        elements.add(
+            Element::new("Tar")
+                .phase(Phase::Liquid)
+                .density(1_000.0)
+                .specific_heat(1.0)
+                .viscosity(viscosity),
+        );
+        elements.validate()
+    };
+    assert_eq!(tar(1.0), Ok(()));
+    assert_eq!(tar(100.0), Ok(()));
+    assert!(matches!(
+        tar(0.99),
+        Err(ElementError::InvalidProperty {
+            property: "viscosity",
+            ..
+        })
+    ));
+}
+
+#[test]
+fn viscosity_is_1_when_left_out() {
+    let elements =
+        ElementTable::from_ron(&file(&[element("Tar", "Liquid", "")])).expect("the file is valid");
+
+    let tar = elements.get(elements.id_of("Tar").expect("Tar is listed"));
+
+    assert_eq!(tar.viscosity, 1.0);
+}
+
+#[test]
+fn magma_is_ten_times_as_viscous_as_every_other_shipped_element() {
+    let elements = ElementTable::from_ron(SHIPPED_ELEMENTS).expect("the shipped file is valid");
+
+    for (_, element) in elements.iter() {
+        let expected = if element.name == "Magma" { 10.0 } else { 1.0 };
+        assert_eq!(element.viscosity, expected, "{}", element.name);
+    }
+}
+
+#[test]
 fn a_table_written_as_an_elements_file_reads_back_identical() {
     let shipped = ElementTable::from_ron(SHIPPED_ELEMENTS).expect("the shipped file is valid");
     // The shipped Elements, then one with a Density whose shortest decimal form needs all nine
-    // digits, a tint, and both Transitions, so every field is written.
+    // digits, a tint, a Viscosity, and both Transitions, so every field is written.
     let mut table = ElementTable::new();
     for (_, element) in shipped.iter().skip(1) {
         table.add(element.clone());
@@ -299,6 +361,7 @@ fn a_table_written_as_an_elements_file_reads_back_identical() {
             .specific_heat(3.9)
             .conductivity(0.6)
             .tint(0.3)
+            .viscosity(3.5)
             .low(252.15, "Ice")
             .high(380.15, "Steam"),
     );

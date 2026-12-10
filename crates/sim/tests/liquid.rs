@@ -1,7 +1,7 @@
 mod common;
 
 use common::*;
-use sim::{CellPos, ElementId, ElementTable, Simulation};
+use sim::{CellPos, Element, ElementId, ElementTable, Simulation};
 
 /// A full Cell of a Density-1000 liquid holds 1000 kg/m³ × 1 m³ = 1,000,000 g.
 const FULL: u32 = 1_000_000;
@@ -452,4 +452,177 @@ fn liquid_poured_into_a_box_of_gas_settles_level_beneath_it_and_comes_to_rest() 
         assert_eq!(sim.get(pos).element, gas, "{pos:?} holds no gas");
     }
     assert_at_rest(&mut sim, 100, &sealed.all(), &invariants);
+}
+
+// Viscosity (step 45).
+
+/// Water, as fluid as the simulation allows: Viscosity 1.
+fn water() -> Element {
+    test_liquid("TestWater", 1_000.0)
+}
+
+/// A liquid ten times as viscous as Water, with the same Density, so its Capacity is also `FULL`.
+fn viscous() -> Element {
+    test_liquid("TestLava", 1_000.0).viscosity(10.0)
+}
+
+/// A sealed corridor along x on y = 0, one Cell per entry of `grams`, each holding that many grams
+/// of a liquid, or Vacuum where it is 0.
+struct Corridor {
+    sim: Simulation,
+    cells: Vec<CellPos>,
+    sealed: SealedBox,
+    invariants: Invariants,
+}
+
+impl Corridor {
+    fn new(liquid: Element, grams: &[u32]) -> Self {
+        let mut elements = ElementTable::new();
+        let wall = elements.add(test_wall());
+        let liquid = elements.add(liquid);
+        let mut sim = Simulation::new(elements);
+        let cells: Vec<CellPos> = (0..grams.len() as i32)
+            .map(|x| CellPos::new(x, 0, 0))
+            .collect();
+        let sealed = SealedBox::build(&mut sim, wall, cells[0], cells[cells.len() - 1]);
+        for (&pos, &grams) in cells.iter().zip(grams) {
+            if grams > 0 {
+                sim.set(pos, cell(liquid, grams, 300.0));
+            }
+        }
+        let invariants = Invariants::record(&sim, sealed.all()).with_capacity(liquid, FULL);
+        Self {
+            sim,
+            cells,
+            sealed,
+            invariants,
+        }
+    }
+
+    fn run_ticks(&mut self, ticks: usize) {
+        run_ticks(&mut self.sim, ticks, &self.invariants);
+    }
+
+    fn assert_at_rest(&mut self, ticks: usize) {
+        assert_at_rest(&mut self.sim, ticks, &self.sealed.all(), &self.invariants);
+    }
+
+    /// The Mass of each Cell along the corridor.
+    fn grams(&self) -> Vec<u32> {
+        self.cells
+            .iter()
+            .map(|&pos| self.sim.get(pos).mass_grams)
+            .collect()
+    }
+}
+
+#[test]
+fn a_viscous_liquid_moves_a_tenth_as_much_sideways_per_tick() {
+    let mut runny = Corridor::new(water(), &[200_000, 0]);
+    let mut thick = Corridor::new(viscous(), &[200_000, 0]);
+
+    runny.run_ticks(1);
+    thick.run_ticks(1);
+
+    // Water: 0.5 × 200,000 g ÷ 1 face = 100,000 g.
+    assert_eq!(runny.grams(), [100_000, 100_000]);
+    // Viscosity 10: 0.5 ÷ 10 = 0.05, and 0.05 × 200,000 g ÷ 1 face = 10,000 g.
+    assert_eq!(thick.grams(), [190_000, 10_000]);
+}
+
+#[test]
+fn a_viscous_pool_evens_out_within_itself_more_slowly() {
+    let mut runny = Corridor::new(water(), &[200_000, 100_000]);
+    let mut thick = Corridor::new(viscous(), &[200_000, 100_000]);
+
+    runny.run_ticks(1);
+    thick.run_ticks(1);
+
+    // Water: 0.5 × (200,000 g − 100,000 g) ÷ 1 face = 50,000 g.
+    assert_eq!(runny.grams(), [150_000, 150_000]);
+    // Viscosity 10: 0.05 × 100,000 g ÷ 1 face = 5,000 g.
+    assert_eq!(thick.grams(), [195_000, 105_000]);
+}
+
+#[test]
+fn a_viscous_edge_stops_in_a_thicker_layer() {
+    let mut runny = Corridor::new(water(), &[90_000, 0, 0]);
+    let mut thick = Corridor::new(viscous(), &[90_000, 0, 0]);
+
+    runny.run_ticks(1);
+
+    // 90,000 g is at least Water's threshold of 1% of FULL = 10,000 g, so its edge advances.
+    let advanced = runny.grams()[1];
+    assert!(
+        advanced > 0,
+        "Water's edge didn't advance: {:?}",
+        runny.grams()
+    );
+    // It is under the viscous liquid's threshold of 1% × 10 = 10% of FULL = 100,000 g, so
+    // nothing ever leaves x = 0.
+    thick.assert_at_rest(50);
+    assert_eq!(thick.grams(), [90_000, 0, 0]);
+}
+
+#[test]
+fn a_viscous_liquid_falls_one_cell_per_tick_like_water() {
+    let mut elements = ElementTable::new();
+    let wall = elements.add(test_wall());
+    let lava = elements.add(viscous());
+    let mut sim = Simulation::new(elements);
+    let column = column(8);
+    let sealed = SealedBox::build(&mut sim, wall, column[0], column[7]);
+    sim.set(column[7], cell(lava, 500_000, 300.0));
+    let invariants = Invariants::record(&sim, sealed.all()).with_capacity(lava, FULL);
+
+    // From y = 7 to y = 0 is seven Cells, one per Tick, as in
+    // `a_liquid_in_a_sealed_column_of_vacuum_ends_up_at_the_bottom`.
+    run_ticks(&mut sim, 6, &invariants);
+    assert_eq!(sim.get(column[0]).element, ElementId::VACUUM);
+    run_ticks(&mut sim, 1, &invariants);
+    assert_eq!(sim.get(column[0]), cell(lava, 500_000, 300.0));
+}
+
+/// Drops two full Cells of `liquid` into a top corner of the sealed 5 × 4 × 5 box from
+/// `liquid_in_a_flat_bottomed_sealed_box_settles_into_a_level_layer`, checks that it all ends up
+/// on the floor and comes to rest, and returns how many floor Cells it covers.
+fn floor_cells_covered_by_a_settled_pool_of(liquid: Element) -> usize {
+    let mut elements = ElementTable::new();
+    let wall = elements.add(test_wall());
+    let liquid = elements.add(liquid);
+    let mut sim = Simulation::new(elements);
+    let sealed = SealedBox::build(&mut sim, wall, CellPos::new(0, 0, 0), CellPos::new(4, 3, 4));
+    sim.set(CellPos::new(0, 3, 0), cell(liquid, FULL, 300.0));
+    sim.set(CellPos::new(0, 2, 0), cell(liquid, FULL, 300.0));
+    let invariants = Invariants::record(&sim, sealed.all()).with_capacity(liquid, FULL);
+
+    run_ticks(&mut sim, 3_000, &invariants);
+
+    let (floor, above): (Vec<CellPos>, Vec<CellPos>) =
+        sealed.inside().into_iter().partition(|pos| pos.y == 0);
+    for pos in above {
+        assert_eq!(
+            sim.get(pos).element,
+            ElementId::VACUUM,
+            "{pos:?} still holds liquid"
+        );
+    }
+    assert_at_rest(&mut sim, 100, &sealed.all(), &invariants);
+    floor
+        .into_iter()
+        .filter(|&pos| sim.get(pos).element == liquid)
+        .count()
+}
+
+#[test]
+fn a_viscous_pool_covers_less_floor_than_water_and_comes_to_rest() {
+    let runny = floor_cells_covered_by_a_settled_pool_of(water());
+    let thick = floor_cells_covered_by_a_settled_pool_of(viscous());
+
+    assert_eq!(runny, 25, "Water should cover the whole 5 × 5 floor");
+    // The viscous pool's edge advances only from a Cell holding at least 10% of FULL = 100,000 g,
+    // and 2,000,000 g ÷ 25 Cells = 80,000 g, so it can't cover the whole floor. The exact count
+    // depends on rounding: it measured 22 Cells of about 91,000 g each, at rest after 1,367
+    // Ticks (Water: after 200).
+    assert!(thick < 25, "the viscous pool covers {thick} floor Cells");
 }

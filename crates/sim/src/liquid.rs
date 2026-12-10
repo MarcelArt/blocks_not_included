@@ -48,6 +48,13 @@
 //! than the neighbour, so a pool stops spreading before it thins out to nothing. With that
 //! threshold on every sideways move, each pair of neighbours stopped just under it and the steps
 //! added up, leaving sloped mounds (an amendment to rule 4, approved by the human).
+//!
+//! Both values follow the source Cell's [`Element::viscosity`](crate::Element::viscosity): the
+//! fraction is divided by it, so a viscous liquid moves less sideways each Tick, and the threshold
+//! is multiplied by it, up to a full Cell, so a viscous pool's edge stops in a thicker layer.
+//! Displacement into gas starts from the same offers, so it slows down too. Mass flowing either
+//! way across a face within a pool comes from the same liquid, so a mirror-symmetric setup stays
+//! symmetric. Viscosity never changes falling, layering or shedding.
 
 use crate::cell::{Cell, CellPos};
 use crate::chunk::ActiveChunks;
@@ -285,7 +292,7 @@ fn spread(chunks: &mut ActiveChunks, elements: &ElementTable, settings: &SimSett
 /// - toward each emptier neighbour holding the same liquid. Like gas evening out, this has no
 ///   threshold, so a pool levels out until its flows round to zero (ADR 0004);
 /// - into each neighbour holding Vacuum or gas, but only if `from` holds at least the spreading
-///   threshold more than it. This is the edge of a pool advancing, and the threshold stops a pool
+///   threshold, multiplied by its Viscosity, more than it. This is the edge of a pool advancing, and the threshold stops a pool
 ///   thinning out forever. A gas neighbour is offered what Vacuum would be, since once its gas has
 ///   gone (Displacement) the liquid fills it as if it were Vacuum.
 fn spreading_offers(
@@ -299,7 +306,12 @@ fn spreading_offers(
     if source.mass_grams > capacity || can_fall(cells, elements, from) {
         return Vec::new();
     }
-    let threshold = (f64::from(capacity) * settings.liquid_spreading_threshold) as u64;
+    let viscosity = f64::from(elements.get(source.element).viscosity);
+    // Viscosity ≥ 1, so the fraction stays within (0, 0.5] and nothing overshoots.
+    let fraction = settings.liquid_spreading_fraction / viscosity;
+    // A viscous pool's edge stops in a thicker layer, never more than a full Cell.
+    let threshold =
+        (f64::from(capacity) * (settings.liquid_spreading_threshold * viscosity).min(1.0)) as u64;
     let mut offers = Vec::new();
     for face in SIDEWAYS {
         let to = cells.neighbour(from, face);
@@ -318,12 +330,7 @@ fn spreading_offers(
             continue;
         };
         let faces = sideways_faces(cells, elements, from, to);
-        let grams = share(
-            source.mass_grams,
-            fills_from,
-            faces,
-            settings.liquid_spreading_fraction,
-        );
+        let grams = share(source.mass_grams, fills_from, faces, fraction);
         if grams > 0 {
             offers.push(Transfer::new(from, source, to, grams));
         }

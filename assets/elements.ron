@@ -2,7 +2,8 @@
 //
 // Units: density kg/m³, specific_heat J/(g·K), conductivity W/(m·K), temperature_k kelvin.
 // Colours are linear RGB. `tint`, from 0 to 1 and 0 when left out, is how opaque a gas is drawn:
-// a gas at 0 is invisible outside the Overlays.
+// a gas at 0 is invisible outside the Overlays. `viscosity`, from 1 to 100 and 1 when left out,
+// makes a liquid spread sideways more slowly and stop in a thicker layer; it never slows falling.
 //
 // Below `low.temperature_k` an Element becomes `low.into`; above `high.temperature_k` it becomes
 // `high.into`. Leave a gap between a pair of opposite thresholds (e.g. Water boils at 373.15 K,
@@ -64,6 +65,8 @@
             density: 2600.0,
             specific_heat: 1.0,
             conductivity: 1.0,
+            // Spreads a tenth as fast as Water, and its edge stops advancing at ten times the depth.
+            viscosity: 10.0,
             low: Some((temperature_k: 1400.0, into: "Igneous Rock")),
         ),
         (

@@ -131,12 +131,22 @@ pub struct Element {
     /// a gas with a tint above 0 at this opacity; other Phases ignore it.
     #[serde(default)]
     pub tint: f32,
+    /// How slowly a liquid of this Element spreads sideways, and how thick a layer it leaves when
+    /// it stops: 1 (Water, as fluid as the simulation allows) to 100. It never changes how fast a
+    /// liquid falls. Other Phases ignore it.
+    #[serde(default = "default_viscosity")]
+    pub viscosity: f32,
     /// Below `low.temperature_k` this Element becomes `low.into`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub low: Option<Transition>,
     /// Above `high.temperature_k` this Element becomes `high.into`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub high: Option<Transition>,
+}
+
+/// The Viscosity of an Element whose file entry leaves it out: as fluid as Water.
+fn default_viscosity() -> f32 {
+    1.0
 }
 
 impl Element {
@@ -156,7 +166,7 @@ impl Element {
     }
 
     /// A new grey, untinted solid with no Density, heat capacity, conductivity or Phase
-    /// Transitions; set those with the builder methods.
+    /// Transitions, and a Viscosity of 1; set those with the builder methods.
     pub fn new(name: impl Into<String>) -> Self {
         Self {
             name: name.into(),
@@ -166,6 +176,7 @@ impl Element {
             specific_heat: 0.0,
             conductivity: 0.0,
             tint: 0.0,
+            viscosity: 1.0,
             low: None,
             high: None,
         }
@@ -199,6 +210,13 @@ impl Element {
     /// How strongly a gas of this Element tints the view, from 0 to 1.
     pub fn tint(mut self, tint: f32) -> Self {
         self.tint = tint;
+        self
+    }
+
+    /// How slowly a liquid of this Element spreads sideways and how thick a layer it leaves, from
+    /// 1 to 100.
+    pub fn viscosity(mut self, viscosity: f32) -> Self {
+        self.viscosity = viscosity;
         self
     }
 
@@ -269,10 +287,11 @@ pub enum ElementError {
         high_k: f32,
     },
     /// Rule 5: a property is out of range. Density and specific heat must be above zero,
-    /// conductivity must not be negative, and tint must be from 0 to 1 (step 13).
+    /// conductivity must not be negative, tint must be from 0 to 1 (step 13), and Viscosity must
+    /// be from 1 to 100 (step 45).
     InvalidProperty {
         element: String,
-        /// `"density"`, `"specific_heat"`, `"conductivity"` or `"tint"`.
+        /// `"density"`, `"specific_heat"`, `"conductivity"`, `"tint"` or `"viscosity"`.
         property: &'static str,
         value: f32,
     },
@@ -364,6 +383,7 @@ impl fmt::Display for ElementError {
                 let needed = match *property {
                     "conductivity" => "at least 0",
                     "tint" => "from 0 to 1",
+                    "viscosity" => "from 1 to 100",
                     _ => "above 0",
                 };
                 write!(
@@ -400,6 +420,7 @@ static SEALED_EDGE: Element = Element {
     specific_heat: 0.0,
     conductivity: 0.0,
     tint: 0.0,
+    viscosity: 1.0,
     low: None,
     high: None,
 };
@@ -512,7 +533,7 @@ impl ElementTable {
         Ok(())
     }
 
-    /// Rules 1 and 5, the tint's range, and the vacuum Phase rule, for one listed Element.
+    /// Rules 1 and 5, the ranges of tint and Viscosity, and the vacuum Phase rule, for one listed Element.
     fn validate_properties<'a>(
         &self,
         id: ElementId,
@@ -546,6 +567,11 @@ impl ElementTable {
                 element.conductivity >= 0.0,
             ),
             ("tint", element.tint, (0.0..=1.0).contains(&element.tint)),
+            (
+                "viscosity",
+                element.viscosity,
+                (1.0..=100.0).contains(&element.viscosity),
+            ),
         ] {
             if !in_range {
                 return Err(ElementError::InvalidProperty {

@@ -166,6 +166,24 @@ fn fresh_save(seed: u64) -> WorldSave {
     }
 }
 
+/// [`fresh_save`] as a World saved before step 45 holds it: Magma had no Viscosity yet, so both
+/// of its Element tables read Magma back at 1. Development builds restore those tables
+/// (`RulesPolicy::AsSaved`), so older Worlds keep runny Magma.
+fn fresh_save_before_viscosity(seed: u64) -> WorldSave {
+    let mut save = fresh_save(seed);
+    let mut elements = ElementTable::new();
+    for (_, element) in save.capture.elements.iter().skip(1) {
+        elements.add(element.clone().viscosity(1.0));
+    }
+    save.capture
+        .generation
+        .as_mut()
+        .expect("a fresh save is generated")
+        .elements = elements.clone();
+    save.capture.elements = elements;
+    save
+}
+
 /// Temperatures that only survive bit for bit: −0 K, a subnormal, the f32 just above room
 /// temperature, a NaN with a payload, and infinity. The simulation keeps temperatures exactly
 /// as they are, so a save must too.
@@ -1192,7 +1210,7 @@ fn wrapped_revision_two_restores_its_sandbox_terrain_pose_and_tick() {
     let loaded = store.load(&id).unwrap();
     assert_eq!(loaded.summary.mode, GameMode::Sandbox);
     assert!(loaded.save.capture.survival.is_none());
-    let mut expected = fresh_save(SEED);
+    let mut expected = fresh_save_before_viscosity(SEED);
     expected.capture.checkpoint.tick_count = 17;
     expected
         .capture
@@ -1245,7 +1263,7 @@ fn a_revision_four_survival_world_loads_with_a_fresh_body_and_survives_a_rename(
         include_bytes!("fixtures/wrapped-survival-v4.bin"),
     )
     .unwrap();
-    let mut expected = fresh_save(SEED);
+    let mut expected = fresh_save_before_viscosity(SEED);
     expected.capture.checkpoint.tick_count = 23;
     expected.capture.survival = Some(SurvivalState::new(CellPos::new(4, 7, 2)));
     expected.player.body.feet = Vec3::new(6.5, 7.0, 3.5);
@@ -1270,7 +1288,7 @@ fn a_revision_seven_survival_world_keeps_its_stacks_in_place() {
         include_bytes!("fixtures/wrapped-survival-v7.bin"),
     )
     .unwrap();
-    let mut expected = fresh_save(SEED);
+    let mut expected = fresh_save_before_viscosity(SEED);
     let elements = &expected.capture.elements;
     let mut state = SurvivalState::new(CellPos::new(4, 7, 2));
     state.inventory.slots[0] = Some(Cell {
