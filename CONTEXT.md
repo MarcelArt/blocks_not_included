@@ -34,6 +34,14 @@ _Avoid_: weight, heaviness
 The most Mass one liquid Cell holds: its Element's Density × 1 m³, so 1,000,000 g for Water. A liquid Cell can briefly hold more after a Phase Transition or when a placed solid displaces liquid into it. Liquid flow carries the excess away as space becomes available.
 _Avoid_: max mass, volume
 
+**Viscosity**:
+A fixed property of each liquid Element that decides how slowly it spreads sideways and how thick a layer it leaves when it stops. It never changes how fast a liquid falls.
+_Avoid_: thickness, flow rate
+
+**Falling**:
+A liquid Cell is Falling when its Mass can move into, or sink through, the Cell directly below it.
+_Avoid_: dropping, pouring
+
 **Phase Transition**:
 One Element becoming a different Element when its temperature crosses a threshold that Element defines, e.g. Water above 100 °C becomes Steam. An Element that defines no threshold never transitions.
 _Avoid_: state change, phase change

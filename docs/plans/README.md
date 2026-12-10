@@ -93,3 +93,31 @@ Shared decisions:
 | [42 Clear a Cell along neighbouring fluid](42-clearing.md) | Placing a solid into air, water or pooled gas succeeds whenever the fluid can merge within 8 Cells. A sealed pocket shows "Overpressurized" and nothing changes. | done |
 | [43 Breathe only with the head in Oxygen](43-breathe-only-in-oxygen.md) | Outside Oxygen the body holds its breath ("Holding breath · N s") and suffocates after 10 s. A held breath goes out once, back in Oxygen. | done |
 | [44 Make the Hotbar the first nine Inventory slots](44-hotbar-inventory-slots.md) | Keys 1–9 select slots 1–9, stacks move, merge or swap as in Minecraft, the hotbar shows each stack's Mass, and older saves keep every stack in place. | done |
+
+## Phase 5 · Fluid visuals and Viscosity
+
+Agreed in conversation from a chat request with reference screenshots in the style of Oxygen Not Included. Its requirements are carried into the steps below. Liquids and gases should look less blocky. Falling liquid should show as rain, with swirls where it spills over an edge and where it lands. Gases should show as clouds whose opacity follows Mass and which visibly move. Magma should flow slowly. Step 45 changes `crates/sim`. Steps 46–53 are game-side, except that step 47 also exports one rule from `crates/sim`.
+
+Shared decisions:
+
+- **Viscosity** and **Falling** are defined in [CONTEXT.md](../../CONTEXT.md).
+- **Snapshots only.** Every effect is derived on the game side from the latest Cell snapshot and the one before it. The simulation exports no flow data ([ADR 0007](../adr/0007-fluid-visuals-from-cell-snapshots.md)). Swimming and every other physics rule keep the per-Cell surface from `liquid_fill`. Only the drawing changes.
+- **Every gas is visible**, except the one in the eye Cell (the camera's Cell), which is shown as view fog instead. `tint` becomes opacity per metre at two atmospheres (2 × Density × 1 m³). Starting tints: Oxygen 0.005, Hydrogen 0.04, Carbon Dioxide 0.12, Steam 0.25. Clouds are drawn out to 64 m and fade over the last 16 m.
+- **Art.** Made with the `aseprite:studio` skill at 32 px per metre, in white and greys so each liquid's colour tints it. Sources go in `art/fluids/` and exports in `assets/textures/`. `liquids.png` and `solids.png` keep their 16 px.
+- **Overlays.** While an Overlay is shown, liquid effects, swirls, clouds and view fog are all hidden.
+- **Console.** Each effect gets a game-side console variable when its step lands: `glide`, `rain`, `slopes`, `swirls`, `clouds`, `cloud_distance` and `fog`.
+- **Frame budget.** In steady play with a waterfall and a Steam cloud in view, the mean frame time grows by at most 2 ms over the step 44 build. If it doesn't fit, step 53 lowers `cloud_distance` to 32 m.
+- **Existing Worlds.** Development builds restore a World with the Element table it was saved with (`RulesPolicy::AsSaved`), so older Worlds keep runny Magma and their old tints. No save format or rules revision changes.
+- **Deferred:** drifting motes in gas, sound, a Settings menu option for effects, crossfading clouds when the eyes cross into another gas, exact flows from the simulation, Viscosity affecting player movement, ripple rings where rain lands on a pool, and drift for gas that swaps layers by Density (the Mass gradient doesn't show it).
+
+| Step | Observable result | Needs | Status |
+|---|---|---|---|
+| [45 Give liquids a Viscosity](45-liquid-viscosity.md) | Magma spreads ten times slower than Water and stops in a crust at least 10% of a Cell deep. Water behaves as before. | — | |
+| [46 Glide liquid surfaces between Ticks](46-glide-liquid-surfaces.md) | Liquid surfaces rise and fall smoothly over each 0.2 s Tick instead of jumping five times a second. | — | |
+| [47 Draw Falling liquid as rain](47-falling-liquid-rain.md) | A Falling Cell shows as tinted streaks scrolling down at 8 m/s, denser with more Mass, instead of a box. Magma rain glows. | 46 | |
+| [48 Slope liquid surfaces](48-slope-liquid-surfaces.md) | Neighbouring liquid surfaces join in ramps, a thin sheet tapers to the ground at its rim, and the texture drifts downhill. | 46, 47 | |
+| [49 Swirl where liquid spills and lands](49-spill-and-landing-swirls.md) | An animated swirl shows at each lip and landing while liquid pours, sized by how much falls, and fades in and out over 0.3 s. | 47 | |
+| [50 Draw gases as clouds](50-gas-clouds.md) | Every gas except the eye Cell's shows as a soft, billowing cloud, faint when thin and denser with more Mass. It replaces the tinted gas faces. | — | |
+| [51 Show gas moving between Cells](51-gas-cloud-motion.md) | Cloud density blends across each Tick, and the billows drift from fuller Cells toward emptier ones. | 46, 50 | |
+| [52 Fog the view in the eye Cell's fluid](52-eye-fluid-fog.md) | With the eyes in a gas, Water or Magma, distance fog takes that fluid's colour, thicker with more Mass, easing over 0.3 s. | 50 | |
+| [53 Hold fluid visuals to the frame budget](53-fluid-visuals-frame-budget.md) | Measured A/B frame times with every effect on and off, within the 2 ms budget, with results recorded. | 45–52 | |
