@@ -220,6 +220,55 @@ pub fn shaded_quads(geometry: &ChunkGeometry) -> Vec<ShadedQuad> {
     quads
 }
 
+/// One quad of a liquid [`ChunkGeometry`], with how high each corner stood a Tick ago.
+#[derive(Clone, Copy, Debug, PartialEq, PartialOrd)]
+pub struct GlidingQuad {
+    pub normal: [f32; 3],
+    /// Each corner's position now, with its `previous_y`, sorted.
+    pub corners: [([f32; 3], f32); 4],
+}
+
+impl GlidingQuad {
+    /// The quad with `normal` whose corners are as listed, in any order.
+    pub fn new(normal: [f32; 3], mut corners: [([f32; 3], f32); 4]) -> Self {
+        corners.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        Self { normal, corners }
+    }
+}
+
+/// The quads of `geometry`, sorted, each corner paired with its `previous_y`. Unlike
+/// [`shaded_quads`], it doesn't check winding: a face closed into a line, now or a Tick ago,
+/// has none.
+pub fn previous_ys(geometry: &ChunkGeometry) -> Vec<GlidingQuad> {
+    let vertices = geometry.positions.len();
+    assert_eq!(vertices % 4, 0);
+    assert_eq!(geometry.normals.len(), vertices);
+    assert_eq!(geometry.previous_y.len(), vertices);
+    assert_eq!(geometry.indices.len(), vertices / 4 * 6);
+    let mut quads: Vec<GlidingQuad> = (0..vertices / 4)
+        .map(|quad| {
+            let first = quad * 4;
+            let normal = geometry.normals[first];
+            assert!(
+                geometry.normals[first..first + 4]
+                    .iter()
+                    .all(|&n| n == normal)
+            );
+            GlidingQuad::new(
+                normal,
+                std::array::from_fn(|i| {
+                    (
+                        geometry.positions[first + i],
+                        geometry.previous_y[first + i],
+                    )
+                }),
+            )
+        })
+        .collect();
+    quads.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    quads
+}
+
 /// The quad with `normal` spanning `min` to `max`, which is flat along the normal, with each
 /// corner in the colour `color` gives its position.
 pub fn expected_shaded_quad(

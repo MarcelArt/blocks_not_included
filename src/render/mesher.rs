@@ -17,6 +17,8 @@ use bevy::mesh::{Indices, Mesh, PrimitiveTopology};
 use binary_greedy_meshing::{Face, Mesher, Quad, Vertex};
 use sim::{CHUNK_SIZE, Cell, ChunkPos, ElementId, ElementTable, Phase};
 
+use super::liquid_material::ATTRIBUTE_PREVIOUS_Y;
+
 /// Cells along each side of the padded cube: the Chunk plus one layer on either side.
 const PADDED: usize = CHUNK_SIZE + 2;
 
@@ -192,6 +194,9 @@ pub struct ChunkGeometry {
     pub colors: Vec<[f32; 4]>,
     pub indices: Vec<u32>,
     pub(super) uvs: Vec<[f32; 2]>,
+    /// For liquids, the y each vertex had one Tick ago, which the liquid material glides from.
+    /// Empty for everything else.
+    pub previous_y: Vec<f32>,
 }
 
 /// Meshes the solid Cells of a Chunk. Faces between two solid Cells are left out, and so are
@@ -280,6 +285,9 @@ impl ChunkGeometry {
         if !self.uvs.is_empty() {
             mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, self.uvs);
         }
+        if !self.previous_y.is_empty() {
+            mesh.insert_attribute(ATTRIBUTE_PREVIOUS_Y, self.previous_y);
+        }
         mesh
     }
 
@@ -298,6 +306,7 @@ impl ChunkGeometry {
             colors: Vec::with_capacity(count * 4),
             indices: Vec::with_capacity(count * 6),
             uvs: Vec::new(),
+            previous_y: Vec::new(),
         };
         let mut scratch = Scratch::default();
         for (face, quads) in (0..6).map(Face::from).zip(quads) {

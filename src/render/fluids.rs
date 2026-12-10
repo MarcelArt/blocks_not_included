@@ -8,6 +8,12 @@
 //! face wherever it borders a different Element that isn't solid.
 //!
 //! Heights differ from Cell to Cell, so the faces aren't greedy-merged: each is one Cell wide.
+//!
+//! Every liquid vertex also records how high it stood a Tick ago, by the same rules applied to
+//! the Chunk's previous snapshot, so the liquid material can glide each surface up or down to
+//! where it stands now (ADR 0007). A Cell that held none of the liquid a Tick ago rises from its
+//! floor. A step between two surfaces of one liquid that shows now or a Tick ago is drawn in
+//! both, closed into a line at the Cell's own surface where it doesn't show.
 
 use sim::{Cell, ElementId, ElementTable, Phase};
 
@@ -17,7 +23,8 @@ use crate::world::{capacity_grams, liquid_fill};
 /// How opaque a liquid is drawn.
 pub const LIQUID_ALPHA: f32 = 0.6;
 
-/// Each artwork row in liquids.png is followed by a copy for sampling its wrap edge.
+/// Each artwork row in liquids.png is followed by a copy for sampling its wrap edge. The liquid
+/// shader relies on this layout: five rows, flat colour from row 4.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum LiquidTile {
     Water,
@@ -129,12 +136,17 @@ pub struct FluidGeometry {
     pub magma: ChunkGeometry,
 }
 
-/// Meshes the liquid and tinted gas Cells of a Chunk. A Cell the neighbourhood doesn't hold counts
-/// as Vacuum: one in a missing neighbour Chunk, or diagonally past an edge of the Chunk, such as
-/// the Cell above a liquid neighbour across the Chunk's top edge.
-pub fn mesh_fluids(neighbourhood: &ChunkNeighbourhood, looks: &FluidLooks) -> FluidGeometry {
+/// Meshes the liquid and tinted gas Cells of a Chunk as they are `now`, with the height each
+/// liquid vertex had `before`, the same Chunk's snapshot a Tick earlier. A Cell a neighbourhood
+/// doesn't hold counts as Vacuum: one in a missing neighbour Chunk, or diagonally past an edge of
+/// the Chunk, such as the Cell above a liquid neighbour across the Chunk's top edge.
+pub fn mesh_fluids(
+    now: &ChunkNeighbourhood,
+    before: &ChunkNeighbourhood,
+    looks: &FluidLooks,
+) -> FluidGeometry {
     let mut geometry = FluidGeometry::default();
-    let cells = neighbourhood.cells();
+    let cells = now.cells();
     // Most Chunks hold no fluid that is drawn.
     let Some(first) = cells.iter().position(|cell| looks.is_drawn(cell.element)) else {
         return geometry;
@@ -145,7 +157,8 @@ pub fn mesh_fluids(neighbourhood: &ChunkNeighbourhood, looks: &FluidLooks) -> Fl
         }
         let look = looks.of(cell.element);
         let around = Around {
-            neighbourhood,
+            now,
+            before,
             looks,
             look,
             pos: chunk_local(index).map(|c| c as i32),
@@ -169,9 +182,10 @@ pub fn mesh_fluids(neighbourhood: &ChunkNeighbourhood, looks: &FluidLooks) -> Fl
     geometry
 }
 
-/// One fluid Cell of the Chunk being meshed, and what surrounds it.
+/// One fluid Cell of the Chunk being meshed, and what surrounds it now and a Tick ago.
 struct Around<'a> {
-    neighbourhood: &'a ChunkNeighbourhood,
+    now: &'a ChunkNeighbourhood,
+    before: &'a ChunkNeighbourhood,
     looks: &'a FluidLooks,
     look: Look,
     /// Relative to the Chunk's origin.
@@ -181,30 +195,50 @@ struct Around<'a> {
 
 impl Around<'_> {
     /// The box of liquid in this Cell: its faces, except where it meets the same liquid or a
-    /// solid.
+    /// solid. Which faces show is decided by the Cells now; how high each reached a Tick ago,
+    /// by the same rules applied to the Cells then.
     fn mesh_liquid(&self, color: [f32; 4], capacity_grams: f32, geometry: &mut ChunkGeometry) {
-        let height = self.surface(self.pos, capacity_grams);
+        let height = self.surface(self.now, self.pos, capacity_grams);
+        let height_before = self.surface(self.before, self.pos, capacity_grams);
+        // The whole box, from the Cell's floor to its surface.
+        let (whole, whole_before) = ([0.0, height], [0.0, height_before]);
         let above = self.next(Facing::UP);
         // A full Cell's top lies flush against a solid above it.
         if !self.is_same(above) && !(self.is_solid(above) && height >= 1.0) {
-            self.push_face(geometry, Facing::UP, 0.0, height, color);
+            self.push_face(geometry, Facing::UP, whole, whole_before, color);
         }
         let below = self.next(Facing::DOWN);
         if !self.is_same(below) && !self.is_solid(below) {
-            self.push_face(geometry, Facing::DOWN, 0.0, height, color);
+            self.push_face(geometry, Facing::DOWN, whole, whole_before, color);
         }
         for facing in Facing::AROUND {
             let next = self.next(facing);
-            let low = if self.is_solid(next) {
+            if self.is_solid(next) {
                 continue;
-            } else if self.is_same(next) {
-                // Only the part of the side above the neighbour's surface shows.
-                self.surface(facing.step(self.pos), capacity_grams)
-            } else {
-                0.0
-            };
-            if low < height {
-                self.push_face(geometry, facing, low, height, color);
+            }
+            if !self.is_same(next) {
+                self.push_face(geometry, facing, whole, whole_before, color);
+                continue;
+            }
+            // Only the part of the side above the neighbour's surface shows. Where it doesn't
+            // show, now or a Tick ago, both its edges sit at this Cell's surface: as the two
+            // surfaces glide past each other, the face opens from a line or closes into one, and
+            // no gap shows between them.
+            let beside = facing.step(self.pos);
+            let step = |low: f32, high: f32| (low < high).then_some([low, high]);
+            let shown = step(self.surface(self.now, beside, capacity_grams), height);
+            let shown_before = step(
+                self.surface(self.before, beside, capacity_grams),
+                height_before,
+            );
+            if shown.is_some() || shown_before.is_some() {
+                self.push_face(
+                    geometry,
+                    facing,
+                    shown.unwrap_or([height; 2]),
+                    shown_before.unwrap_or([height_before; 2]),
+                    color,
+                );
             }
         }
     }
@@ -214,25 +248,27 @@ impl Around<'_> {
         for facing in Facing::ALL {
             let next = self.next(facing);
             if !self.is_same(next) && !self.is_solid(next) {
-                self.push_face(geometry, facing, 0.0, 1.0, color);
+                self.push_face(geometry, facing, [0.0, 1.0], [0.0, 1.0], color);
             }
         }
     }
 
-    /// How high the liquid at `pos`, this Cell or a neighbour holding the same liquid, is drawn
-    /// within its Cell, from 0 to 1.
-    fn surface(&self, pos: [i32; 3], capacity_grams: f32) -> f32 {
-        let mass_grams = self
-            .neighbourhood
-            .cell(pos)
-            .map_or(0, |cell| cell.mass_grams);
-        let same_above = self.is_same(self.neighbourhood.cell(Facing::UP.step(pos)));
-        liquid_fill(mass_grams, capacity_grams, same_above)
+    /// How high the liquid at `pos`, this Cell or a neighbour, is drawn within its Cell in
+    /// `cells`, from 0 to 1: 0, the Cell's floor, where `cells` holds none of this Cell's liquid
+    /// there.
+    fn surface(&self, cells: &ChunkNeighbourhood, pos: [i32; 3], capacity_grams: f32) -> f32 {
+        match cells.cell(pos) {
+            Some(cell) if cell.element == self.cell.element => {
+                let same_above = self.is_same(cells.cell(Facing::UP.step(pos)));
+                liquid_fill(cell.mass_grams, capacity_grams, same_above)
+            }
+            _ => 0.0,
+        }
     }
 
-    /// The neighbouring Cell `facing` points to, if it is known.
+    /// The neighbouring Cell `facing` points to now, if it is known.
     fn next(&self, facing: Facing) -> Option<Cell> {
-        self.neighbourhood.cell(facing.step(self.pos))
+        self.now.cell(facing.step(self.pos))
     }
 
     /// Whether `other` holds this Cell's Element. An unknown Cell counts as Vacuum.
@@ -245,25 +281,26 @@ impl Around<'_> {
         other.is_some_and(|other| self.looks.of(other.element) == Look::Solid)
     }
 
-    /// Adds the face `facing` of the box that fills this Cell from `low` to `high` up its height,
-    /// wound counter-clockwise seen from outside.
+    /// Adds the face `facing` of the box that fills this Cell from `low` to `high` up its height
+    /// now, and from `low_before` to `high_before` a Tick ago, wound counter-clockwise seen from
+    /// outside. Only liquid faces record where they stood a Tick ago.
     fn push_face(
         &self,
         geometry: &mut ChunkGeometry,
         facing: Facing,
-        low: f32,
-        high: f32,
+        [low, high]: [f32; 2],
+        [low_before, high_before]: [f32; 2],
         color: [f32; 4],
     ) {
         let [x, y, z] = self.pos.map(|c| c as f32);
-        let min = [x, y + low, z];
-        let max = [x + 1.0, y + high, z + 1.0];
+        let now = ([x, y + low, z], [x + 1.0, y + high, z + 1.0]);
+        let before = ([x, y + low_before, z], [x + 1.0, y + high_before, z + 1.0]);
         // The face lies across `axis`; `u` and `v` follow it in turn, so u × v points along
         // +axis, and corners ordered (0, 0), (1, 0), (1, 1), (0, 1) in (u, v) wind
         // counter-clockwise seen from +axis. The other way round suits a face towards −axis.
         let Facing { axis, positive } = facing;
         let (u, v) = ((axis + 1) % 3, (axis + 2) % 3);
-        let corner = |along_u: bool, along_v: bool| {
+        let corner = |(min, max): ([f32; 3], [f32; 3]), along_u: bool, along_v: bool| {
             let mut corner = [0.0; 3];
             corner[axis] = if positive { max[axis] } else { min[axis] };
             corner[u] = if along_u { max[u] } else { min[u] };
@@ -279,8 +316,11 @@ impl Around<'_> {
         let mut normal = [0.0; 3];
         normal[axis] = if positive { 1.0 } else { -1.0 };
         for (along_u, along_v) in corners {
-            let position = corner(along_u, along_v);
+            let position = corner(now, along_u, along_v);
             if let Look::Liquid { tile, .. } = self.look {
+                geometry
+                    .previous_y
+                    .push(corner(before, along_u, along_v)[1]);
                 let [px, py, pz] = position;
                 // One repeat per Cell. Vertical faces sample only their visible height.
                 let (u, v) = match axis {
@@ -344,8 +384,8 @@ mod tests {
 
     use super::*;
     use crate::render::test_support::{
-        Quad, World, elements, expected_quads, origin_neighbourhood, quads_of, world,
-        world_with_mass,
+        GlidingQuad, Quad, World, elements, expected_quads, origin_neighbourhood, previous_ys,
+        quads_of, world, world_with_mass,
     };
 
     /// Water's colour at [`LIQUID_ALPHA`].
@@ -360,8 +400,51 @@ mod tests {
     const SOUTH: [f32; 3] = [0.0, 0.0, 1.0];
     const NORTH: [f32; 3] = [0.0, 0.0, -1.0];
 
+    /// The origin Chunk's fluids in `world`, as they stood a Tick ago too.
     fn geometry(world: &World) -> FluidGeometry {
-        mesh_fluids(&origin_neighbourhood(world), &FluidLooks::new(&elements()))
+        gliding(world, world)
+    }
+
+    /// The origin Chunk's fluids as they stand in `now`, having stood as in `before` a Tick ago.
+    fn gliding(now: &World, before: &World) -> FluidGeometry {
+        mesh_fluids(
+            &origin_neighbourhood(now),
+            &origin_neighbourhood(before),
+            &FluidLooks::new(&elements()),
+        )
+    }
+
+    /// The face of a Cell on the floor of the Chunk, `(x, 0, z)`, across the plane `y = height`:
+    /// at `height` now and `before` a Tick ago.
+    fn level(normal: [f32; 3], [x, z]: [f32; 2], height: f32, before: f32) -> GlidingQuad {
+        GlidingQuad::new(
+            normal,
+            [
+                ([x, height, z], before),
+                ([x + 1.0, height, z], before),
+                ([x, height, z + 1.0], before),
+                ([x + 1.0, height, z + 1.0], before),
+            ],
+        )
+    }
+
+    /// The face across the plane `x`, from `z` to `z + 1`: from `low` to `high` up the floor
+    /// Cell now, and from `low_before` to `high_before` a Tick ago.
+    fn across_x(
+        normal: [f32; 3],
+        [x, z]: [f32; 2],
+        [low, high]: [f32; 2],
+        [low_before, high_before]: [f32; 2],
+    ) -> GlidingQuad {
+        GlidingQuad::new(
+            normal,
+            [
+                ([x, low, z], low_before),
+                ([x, low, z + 1.0], low_before),
+                ([x, high, z], high_before),
+                ([x, high, z + 1.0], high_before),
+            ],
+        )
     }
 
     fn liquid_quads(world: &World) -> Vec<Quad> {
@@ -419,7 +502,7 @@ mod tests {
                 world.get(&pos).cloned()
             })
             .unwrap();
-            let liquid = mesh_fluids(&chunk, &FluidLooks::new(&elements())).liquid;
+            let liquid = mesh_fluids(&chunk, &chunk, &FluidLooks::new(&elements())).liquid;
             for i in 0..8 {
                 let [px, py, pz] = liquid.positions[i];
                 assert_eq!(py, if i < 4 { height } else { 6.0 });
@@ -441,7 +524,7 @@ mod tests {
                     .phase(Phase::Liquid)
                     .color([0.4, 0.3, 0.7]),
             );
-            let fluids = mesh_fluids(&chunk, &FluidLooks::new(&table));
+            let fluids = mesh_fluids(&chunk, &chunk, &FluidLooks::new(&table));
             let (liquid, alpha) = if name == "Magma" {
                 assert!(fluids.liquid.is_empty());
                 let lights = super::super::magma_lights(&fluids.magma);
@@ -698,5 +781,118 @@ mod tests {
             liquid_quads(&alone),
             expected_quads(WATER, &[top(cell, 1.0), east, west, south, north]),
         );
+    }
+
+    #[test]
+    fn a_rising_surface_records_its_height_a_tick_ago() {
+        // Water in the origin Cell: 250 kg a Tick ago and 500 kg now, a quarter and then half of
+        // its 1,000 kg Capacity.
+        let at = CellPos::new(0, 0, 0);
+        let now = world_with_mass(&[(at, "Water", 500_000)]);
+        let before = world_with_mass(&[(at, "Water", 250_000)]);
+
+        let quads = previous_ys(&gliding(&now, &before).liquid);
+
+        // A top, an underside over the missing Chunk below, and four sides.
+        assert_eq!(quads.len(), 6, "{quads:?}");
+        assert!(
+            quads.contains(&level(UP, [0.0, 0.0], 0.5, 0.25)),
+            "{quads:?}"
+        );
+        assert!(
+            quads.contains(&level(DOWN, [0.0, 0.0], 0.0, 0.0)),
+            "{quads:?}"
+        );
+        // Each side's top corners glide up with the surface; its bottom ones stay on the floor.
+        let sides: Vec<_> = quads.iter().filter(|quad| quad.normal[1] == 0.0).collect();
+        assert_eq!(sides.len(), 4);
+        for side in sides {
+            for (position, previous_y) in side.corners {
+                let expected = if position[1] == 0.5 { 0.25 } else { 0.0 };
+                assert_eq!(previous_y, expected, "{side:?}");
+            }
+            let tops = side.corners.iter().filter(|(p, _)| p[1] == 0.5).count();
+            assert_eq!(tops, 2, "{side:?}");
+        }
+    }
+
+    #[test]
+    fn a_new_liquid_cell_rises_from_its_floor() {
+        // Vacuum a Tick ago; 500 kg of Water, half its Capacity, now.
+        let now = world_with_mass(&[(CellPos::new(0, 0, 0), "Water", 500_000)]);
+        let before = World::new();
+
+        let quads = previous_ys(&gliding(&now, &before).liquid);
+
+        // The top stands at 0.5 now and at the Cell's floor a Tick ago, and so does every other
+        // corner.
+        assert!(
+            quads.contains(&level(UP, [0.0, 0.0], 0.5, 0.0)),
+            "{quads:?}"
+        );
+        for quad in &quads {
+            assert!(quad.corners.iter().all(|&(_, y)| y == 0.0), "{quad:?}");
+        }
+    }
+
+    #[test]
+    fn step_faces_glide_with_both_surfaces_even_when_they_cross() {
+        // Two Cells of Water side by side along x, with 1,000 kg Capacity: A from 200 kg to
+        // 600 kg, B from 800 kg to 400 kg.
+        let (a, b) = (CellPos::new(5, 0, 7), CellPos::new(6, 0, 7));
+        let now = world_with_mass(&[(a, "Water", 600_000), (b, "Water", 400_000)]);
+        let before = world_with_mass(&[(a, "Water", 200_000), (b, "Water", 800_000)]);
+
+        let quads = previous_ys(&gliding(&now, &before).liquid);
+
+        // Both surfaces glide, past each other.
+        assert!(
+            quads.contains(&level(UP, [5.0, 7.0], 0.6, 0.2)),
+            "{quads:?}"
+        );
+        assert!(
+            quads.contains(&level(UP, [6.0, 7.0], 0.4, 0.8)),
+            "{quads:?}"
+        );
+        // Between them, at x = 6: A shows the part of its side above B's surface now, from 0.4
+        // to 0.6. A Tick ago A stood below B, and the face is closed at A's surface, 0.2.
+        let a_step = across_x(EAST, [6.0, 7.0], [0.4, 0.6], [0.2, 0.2]);
+        // B's side shows nothing now: it is closed at B's surface, 0.4. A Tick ago it showed
+        // above A's surface, from 0.2 to 0.8.
+        let b_step = across_x(WEST, [6.0, 7.0], [0.4, 0.4], [0.2, 0.8]);
+        let between: Vec<_> = quads
+            .iter()
+            .filter(|quad| quad.normal[0] != 0.0 && quad.corners[0].0[0] == 6.0)
+            .copied()
+            .collect();
+        let mut expected = vec![b_step, a_step];
+        expected.sort_by(|x, y| x.partial_cmp(y).unwrap());
+        assert_eq!(between, expected);
+    }
+
+    #[test]
+    fn with_no_previous_snapshot_nothing_moves() {
+        // A step down between two Cells of Water, Water above one of them, Magma, and Steam.
+        let world = world_with_mass(&[
+            (CellPos::new(5, 6, 7), "Water", 1_000_000),
+            (CellPos::new(6, 6, 7), "Water", 250_000),
+            (CellPos::new(5, 7, 7), "Water", 400_000),
+            (CellPos::new(5, 5, 7), "Granite", 2_700_000),
+            (CellPos::new(9, 6, 7), "Magma", 2_000_000),
+            (CellPos::new(12, 6, 7), "Steam", 600),
+        ]);
+
+        let fluids = gliding(&world, &world);
+
+        for liquid in [&fluids.liquid, &fluids.magma] {
+            assert!(!liquid.is_empty());
+            assert_eq!(liquid.previous_y.len(), liquid.positions.len());
+            for (position, &previous_y) in liquid.positions.iter().zip(&liquid.previous_y) {
+                assert_eq!(previous_y, position[1]);
+            }
+        }
+        // Gas doesn't glide: its mesh carries no heights from a Tick ago.
+        assert!(!fluids.gas.is_empty());
+        assert!(fluids.gas.previous_y.is_empty());
     }
 }

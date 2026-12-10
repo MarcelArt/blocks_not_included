@@ -359,14 +359,39 @@ struct Writer(Vec<u8>);
 
 /// Checks the immutable generation inputs at the start of the compressed body without
 /// decoding the previous checkpoint on every autosave.
+///
+/// The generator's Elements are compared as a table, not as text: a save from before an Element
+/// property existed leaves it out of its RON and reads it back at its default (step 45's
+/// Viscosity), so the same table can be worded differently.
 pub(super) fn check_generation(body: impl Read, generation: &Generation) -> Result<(), StoreError> {
-    let mut expected = Writer::default();
-    expected.generation(generation);
-    let mut stored = vec![0; expected.0.len()];
-    ZlibDecoder::new(body)
-        .read_exact(&mut stored)
+    let mut planet = Writer::default();
+    planet.planet(&generation.bounds);
+    let mut stored = ZlibDecoder::new(body);
+    let mut stored_planet = vec![0; planet.0.len()];
+    let mut len = [0; 4];
+    stored
+        .read_exact(&mut stored_planet)
+        .and_then(|()| stored.read_exact(&mut len))
         .map_err(|err| corrupt(err.to_string()))?;
-    if stored != expected.0 {
+    if stored_planet != planet.0 {
+        return Err(StoreError::GenerationMismatch);
+    }
+    let len = u32::from_le_bytes(len);
+    let mut text = Vec::new();
+    stored
+        .take(u64::from(len))
+        .read_to_end(&mut text)
+        .map_err(|err| corrupt(err.to_string()))?;
+    if text.len() != len as usize {
+        return Err(corrupt("its contents end too soon"));
+    }
+    let text = std::str::from_utf8(&text).map_err(|_| corrupt("its text isn't UTF-8"))?;
+    let elements = ElementTable::from_ron(text).map_err(|error| {
+        corrupt(format!(
+            "the Elements its terrain comes from are invalid: {error}"
+        ))
+    })?;
+    if elements != generation.elements {
         return Err(StoreError::GenerationMismatch);
     }
     Ok(())
@@ -374,17 +399,20 @@ pub(super) fn check_generation(body: impl Read, generation: &Generation) -> Resu
 
 impl Writer {
     fn generation(&mut self, generation: &Generation) {
-        let [x, z] = generation
-            .bounds
-            .wrap_chunks()
-            .expect("validated Planet geometry");
-        self.u32(x);
-        self.u32(z);
-        self.i32(generation.bounds.bottom_y());
-        self.i32(generation.bounds.top_y());
-        self.u8(u8::from(generation.bounds.floor_y().is_some()));
+        self.planet(&generation.bounds);
         self.text(&generation.elements.to_ron());
     }
+
+    /// The Planet's geometry, which a World keeps from its creation.
+    fn planet(&mut self, bounds: &sim::Bounds) {
+        let [x, z] = bounds.wrap_chunks().expect("validated Planet geometry");
+        self.u32(x);
+        self.u32(z);
+        self.i32(bounds.bottom_y());
+        self.i32(bounds.top_y());
+        self.u8(u8::from(bounds.floor_y().is_some()));
+    }
+
     fn u8(&mut self, value: u8) {
         self.0.push(value);
     }

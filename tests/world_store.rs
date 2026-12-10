@@ -985,6 +985,13 @@ fn a_save_must_come_from_the_worlds_own_seed_and_generator() {
         store.save(store.ticket(&id), &different, at(2)),
         Err(StoreError::GenerationMismatch)
     ));
+    // Its terrain came from runny Magma: the generator's Elements differ.
+    let mut other_elements = fresh_save(SEED);
+    other_elements.capture.generation = fresh_save_before_viscosity(SEED).capture.generation;
+    assert!(matches!(
+        store.save(store.ticket(&id), &other_elements, at(2)),
+        Err(StoreError::GenerationMismatch)
+    ));
     let other_seed = store.save(store.ticket(&id), &fresh_save(SEED + 1), at(2));
     let saved = store.save(store.ticket(&id), &not_generated, at(3));
     let created = store.create("Nowhere", &not_generated, at(4));

@@ -11,6 +11,7 @@
 //! behind follow them round, so the world stays whole about the player.
 
 mod fluids;
+mod liquid_material;
 mod mesher;
 mod scene;
 #[cfg(test)]
@@ -26,9 +27,10 @@ use bevy::tasks::{AsyncComputeTaskPool, Task};
 use sim::{Bounds, CellPos, ChunkPos};
 
 use crate::session::{Session, SessionSystems};
-use crate::sim_bridge::{Elements, SimFocus, distance_squared};
+use crate::sim_bridge::{Elements, SimFocus, SimReport, distance_squared};
 use crate::world::WorldView;
 use fluids::{FluidLooks, mesh_fluids};
+use liquid_material::{LiquidMaterial, LiquidSurface};
 use mesher::neighbours;
 pub(crate) use mesher::{ChunkGeometry, ChunkNeighbourhood, Faces, face_neighbours, mesh_greedy};
 use mesher::{SolidColors, mesh_solids};
@@ -45,28 +47,43 @@ const MESHING_STARTS_PER_FRAME: usize = 16;
 /// to date, while a World is open. Needs the session and the sim bridge.
 pub struct ChunkMeshPlugin;
 
+/// Which fluid effects are drawn, for A/B checks from the console. All on by default.
+#[derive(Resource, Clone, Copy, Debug, PartialEq)]
+pub struct FluidEffects {
+    /// Whether liquid surfaces glide from one Tick's height to the next, rather than jump.
+    pub glide: bool,
+}
+
+impl Default for FluidEffects {
+    fn default() -> Self {
+        Self { glide: true }
+    }
+}
+
 impl Plugin for ChunkMeshPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(
-            OnEnter(Session::Open),
-            set_up_chunk_meshes.in_set(SessionSystems::Build),
-        )
-        // Meshing under way is dropped, which cancels it. The entities go by `DespawnOnExit`.
-        .add_systems(OnExit(Session::Open), |mut commands: Commands| {
-            commands.remove_resource::<ChunkMeshes>();
-        })
-        .add_systems(
-            Update,
-            (
-                use_element_colors.run_if(resource_exists_and_changed::<Elements>),
-                follow_world_view,
-                start_meshing,
-                finish_meshing,
-                follow_focus_round_the_planet.run_if(resource_exists_and_changed::<SimFocus>),
+        app.add_plugins(MaterialPlugin::<LiquidMaterial>::default())
+            .init_resource::<FluidEffects>()
+            .add_systems(
+                OnEnter(Session::Open),
+                set_up_chunk_meshes.in_set(SessionSystems::Build),
             )
-                .chain()
-                .run_if(in_state(Session::Open)),
-        );
+            // Meshing under way is dropped, which cancels it. The entities go by `DespawnOnExit`.
+            .add_systems(OnExit(Session::Open), |mut commands: Commands| {
+                commands.remove_resource::<ChunkMeshes>();
+            })
+            .add_systems(
+                Update,
+                (
+                    use_element_colors.run_if(resource_exists_and_changed::<Elements>),
+                    follow_world_view,
+                    start_meshing,
+                    finish_meshing,
+                    follow_focus_round_the_planet.run_if(resource_exists_and_changed::<SimFocus>),
+                )
+                    .chain()
+                    .run_if(in_state(Session::Open)),
+            );
     }
 }
 
@@ -78,7 +95,9 @@ pub(crate) fn drawn_at(bounds: Bounds, pos: ChunkPos, focus: CellPos) -> Vec3 {
     IVec3::new(origin.x, origin.y, origin.z).as_vec3()
 }
 
-/// Which of a Chunk's meshes an entity draws. Each has a material of its own.
+/// Which of a Chunk's meshes an entity draws. Each has a material of its own: one shared by
+/// every Chunk for Solid and Gas, and one for each Chunk for Liquid and Magma, whose surfaces
+/// glide on that Chunk's clock.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ChunkLayer {
     /// Opaque, textured cubes.
@@ -117,8 +136,13 @@ type LayerMeshes = [Option<Mesh>; 4];
 /// What is drawn of each Chunk, and what is being meshed.
 #[derive(Resource)]
 struct ChunkMeshes {
-    /// One material per [`ChunkLayer`], shared by every Chunk: white, so the vertex colours show.
-    materials: [Handle<StandardMaterial>; 4],
+    /// The Solid and Gas layers' materials, shared by every Chunk: white, so the vertex colours
+    /// show.
+    solid: Handle<StandardMaterial>,
+    gas: Handle<StandardMaterial>,
+    /// What each Chunk's own Liquid and Magma materials are made from: white too.
+    liquid: StandardMaterial,
+    magma: StandardMaterial,
     colors: Arc<SolidColors>,
     looks: Arc<FluidLooks>,
     /// Chunks in the view whose meshes are out of date and not yet being remade.
@@ -186,7 +210,10 @@ fn set_up_chunk_meshes(
         ..default()
     };
     commands.insert_resource(ChunkMeshes {
-        materials: [solid, liquid, gas, magma].map(|material| materials.add(material)),
+        solid: materials.add(solid),
+        gas: materials.add(gas),
+        liquid,
+        magma,
         colors: Arc::new(SolidColors::new(&elements)),
         looks: Arc::new(FluidLooks::new(&elements)),
         stale: HashSet::new(),
@@ -249,16 +276,19 @@ fn start_meshing(view: Res<WorldView>, focus: Res<SimFocus>, mut meshes: ResMut<
         MESHING_STARTS_PER_FRAME,
     );
     for pos in nearest {
-        // The view finds neighbours across a seam by any of their addresses.
-        let Some(neighbourhood) = ChunkNeighbourhood::gather(pos, |pos| view.chunk(pos).cloned())
-        else {
+        // The view finds neighbours across a seam by any of their addresses. Each Chunk in the
+        // view has a previous snapshot, if only the one it has now.
+        let (Some(neighbourhood), Some(before)) = (
+            ChunkNeighbourhood::gather(pos, |pos| view.chunk(pos).cloned()),
+            ChunkNeighbourhood::gather(pos, |pos| view.previous_chunk(pos).cloned()),
+        ) else {
             continue;
         };
         let colors = Arc::clone(&meshes.colors);
         let looks = Arc::clone(&meshes.looks);
         let task = pool.spawn(async move {
             let solid = mesh_solids(&neighbourhood, &colors);
-            let fluids = mesh_fluids(&neighbourhood, &looks);
+            let fluids = mesh_fluids(&neighbourhood, &before, &looks);
             let lights = magma_lights(&fluids.magma);
             let layers = [solid, fluids.liquid, fluids.gas, fluids.magma]
                 .map(|geometry| (!geometry.is_empty()).then(|| geometry.into_mesh()));
@@ -312,17 +342,41 @@ pub(crate) fn take_nearest(
     nearest
 }
 
+/// How long a new mesh takes to glide to its surfaces' new heights: one Tick at the simulation's
+/// `target_rate` in Ticks per second, kept between 0.05 s and 1 s; 0, no glide, while gliding is
+/// off.
+fn glide_seconds(glide: bool, target_rate: f64) -> f32 {
+    if glide {
+        (1.0 / target_rate).clamp(0.05, 1.0) as f32
+    } else {
+        0.0
+    }
+}
+
 /// Draws each Chunk whose meshing has finished, at its copy nearest the focus: each layer with
-/// faces gets a new mesh, and each without stops being drawn.
+/// faces gets a new mesh, and each without stops being drawn. Each new liquid mesh starts to
+/// glide from the heights its surfaces had a Tick ago.
 fn finish_meshing(
     mut commands: Commands,
     mut meshes: ResMut<ChunkMeshes>,
-    mut mesh_assets: ResMut<Assets<Mesh>>,
+    (mut mesh_assets, mut liquid_materials): (ResMut<Assets<Mesh>>, ResMut<Assets<LiquidMaterial>>),
+    gliding: Query<&MeshMaterial3d<LiquidMaterial>>,
     view: Res<WorldView>,
     focus: Res<SimFocus>,
+    (time, report, effects): (Res<Time>, Res<SimReport>, Res<FluidEffects>),
 ) {
+    // The glide starts as the mesh is put in place: the shader reads the same clock.
+    let glide = Vec4::new(
+        time.elapsed_secs_wrapped(),
+        glide_seconds(effects.glide, report.target_rate),
+        0.0,
+        0.0,
+    );
     let ChunkMeshes {
-        materials,
+        solid,
+        gas,
+        liquid,
+        magma,
         tasks,
         entities,
         ..
@@ -339,18 +393,39 @@ fn finish_meshing(
                     commands
                         .entity(entity)
                         .insert(Mesh3d(mesh_assets.add(mesh)));
+                    if let Ok(material) = gliding.get(entity)
+                        && let Some(mut material) = liquid_materials.get_mut(&material.0)
+                    {
+                        material.extension.glide = glide;
+                    }
                 }
                 (Some(mesh), None) => {
                     let mut spawned = commands.spawn((
                         ChunkMesh { pos, layer },
                         DespawnOnExit(Session::Open),
                         Mesh3d(mesh_assets.add(mesh)),
-                        MeshMaterial3d(materials[layer.index()].clone()),
                         Transform::from_translation(drawn_at(view.bounds(), pos, focus.0)),
                     ));
-                    if matches!(layer, ChunkLayer::Liquid | ChunkLayer::Gas) {
-                        // Light passes through fluids.
-                        spawned.insert(NotShadowCaster);
+                    let own_material = |base: &StandardMaterial| LiquidMaterial {
+                        base: base.clone(),
+                        extension: LiquidSurface { glide },
+                    };
+                    // Light passes through the translucent fluids, Liquid and Gas.
+                    match layer {
+                        ChunkLayer::Solid => {
+                            spawned.insert(MeshMaterial3d(solid.clone()));
+                        }
+                        ChunkLayer::Gas => {
+                            spawned.insert((MeshMaterial3d(gas.clone()), NotShadowCaster));
+                        }
+                        ChunkLayer::Liquid => {
+                            let material = liquid_materials.add(own_material(liquid));
+                            spawned.insert((MeshMaterial3d(material), NotShadowCaster));
+                        }
+                        ChunkLayer::Magma => {
+                            let material = liquid_materials.add(own_material(magma));
+                            spawned.insert(MeshMaterial3d(material));
+                        }
                     }
                     *entity = Some(spawned.id());
                 }
@@ -479,6 +554,18 @@ mod tests {
             drawn_at(Bounds::INFINITE, ChunkPos::new(15, 0, 0), near_corner),
             Vec3::new(480.0, 0.0, 0.0)
         );
+    }
+
+    #[test]
+    fn a_surface_glides_over_one_tick_at_the_target_rate() {
+        // 5 Ticks per second, the default: 1 / 5 = 0.2 s.
+        assert_eq!(glide_seconds(true, 5.0), 0.2);
+        // `rate 1`: over 1 s.
+        assert_eq!(glide_seconds(true, 1.0), 1.0);
+        // A Tick of 10 s glides over no more than 1 s, and one of 0.01 s over no less than 0.05.
+        assert_eq!(glide_seconds(true, 0.1), 1.0);
+        assert_eq!(glide_seconds(true, 100.0), 0.05);
+        assert_eq!(glide_seconds(false, 5.0), 0.0);
     }
 
     #[test]

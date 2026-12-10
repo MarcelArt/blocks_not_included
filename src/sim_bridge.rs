@@ -844,7 +844,14 @@ fn receive_updates(
             Ok(SimUpdate::ChunkLeftView(pos)) => view.remove(pos),
             Ok(SimUpdate::ActiveRegion(region)) => view.set_active_region(region),
             Ok(SimUpdate::Daylight(clock)) => *daylight = clock,
-            Ok(SimUpdate::Report(latest)) => *report = *latest,
+            Ok(SimUpdate::Report(latest)) => {
+                // A Report ends every Tick, after the Chunks it changed. The worker also reports
+                // as it starts, and when the console changes what it reports, without a Tick.
+                if latest.tick != report.tick {
+                    view.finish_tick();
+                }
+                *report = *latest;
+            }
             Ok(SimUpdate::Inventory(inventory)) => {
                 if let Some(state) = &mut report.survival {
                     state.inventory = *inventory;

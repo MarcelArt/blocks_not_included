@@ -40,7 +40,7 @@ pub(super) const COMMANDS: &[CommandInfo] = &[
     info(
         "get",
         "get NAME",
-        "Show a variable: health, temperature, gravity, time or rate",
+        "Show a variable: health, temperature, gravity, time, rate or glide",
     ),
     info(
         "set",
@@ -64,10 +64,16 @@ pub(super) const COMMANDS: &[CommandInfo] = &[
         "rate [0.1–100]",
         "The simulation's target Ticks per second",
     ),
+    info(
+        "glide",
+        "glide [0|1]",
+        "Whether liquid surfaces glide between Ticks",
+    ),
 ];
 
 /// The values that `get`, `set` and the Source form read and write.
-pub(super) const VARIABLES: [&str; 5] = ["health", "temperature", "gravity", "time", "rate"];
+pub(super) const VARIABLES: [&str; 6] =
+    ["health", "temperature", "gravity", "time", "rate", "glide"];
 
 /// The commands whose name or description contains `filter`, ignoring case; every command for
 /// `None`.
@@ -91,6 +97,12 @@ pub enum WorkerControl {
     Status,
 }
 
+/// Which fluid effects are drawn, read and written on the game's side.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum FluidControl {
+    Glide(Option<bool>),
+}
+
 #[derive(Debug, PartialEq)]
 pub(super) enum Command {
     Help,
@@ -101,6 +113,7 @@ pub(super) enum Command {
     Resume,
     Step,
     Gravity(Option<f32>),
+    Fluid(FluidControl),
     Worker(WorkerControl),
 }
 
@@ -112,6 +125,7 @@ fn wrong_use(name: &str) -> String {
         "gravity" => "gravity takes 0–100 (m/s²)".into(),
         "time" => "time takes HH:MM, from 00:00 to 23:59".into(),
         "rate" => "rate takes 0.1–100 (Ticks per second)".into(),
+        "glide" => "glide takes 0 or 1".into(),
         _ => match COMMANDS.iter().find(|command| command.name == name) {
             Some(command) => format!("Usage: {}", command.usage),
             None => format!("Unknown command \"{name}\". Type help, or find TEXT"),
@@ -121,6 +135,7 @@ fn wrong_use(name: &str) -> String {
 
 pub(super) fn parse(line: &str) -> Result<Command, String> {
     use Command::*;
+    use FluidControl::*;
     use WorkerControl::*;
     let words: Vec<_> = line.split_whitespace().collect();
     let (name, value) = match words.as_slice() {
@@ -147,6 +162,7 @@ pub(super) fn parse(line: &str) -> Result<Command, String> {
         "gravity" => Gravity(read(name, value, |v| number(v, 0.0..=100.0))?),
         "rate" => Worker(Rate(read(name, value, |v| number(v, 0.1..=100.0))?)),
         "time" => Worker(Time(read(name, value, clock_time)?)),
+        "glide" => Fluid(Glide(read(name, value, switch)?)),
         _ => {
             return Err(format!(
                 "\"{name}\" isn't a variable. The variables are {}",
@@ -172,6 +188,15 @@ fn number<T: std::str::FromStr + PartialOrd>(
     range: std::ops::RangeInclusive<T>,
 ) -> Option<T> {
     value.parse().ok().filter(|n| range.contains(n))
+}
+
+/// On or off, from "1" or "on", or "0" or "off".
+fn switch(value: &str) -> Option<bool> {
+    match value {
+        "1" | "on" => Some(true),
+        "0" | "off" => Some(false),
+        _ => None,
+    }
 }
 
 /// Minutes since midnight, from "HH:MM".
@@ -381,6 +406,19 @@ mod tests {
         ] {
             assert!(parse(line).is_err(), "{line}");
         }
+    }
+
+    #[test]
+    fn glide_reads_and_sets_0_or_1() {
+        use Command::Fluid;
+        use FluidControl::Glide;
+        assert_eq!(parse("glide"), Ok(Fluid(Glide(None))));
+        assert_eq!(parse("get glide"), Ok(Fluid(Glide(None))));
+        assert_eq!(parse("glide 0"), Ok(Fluid(Glide(Some(false)))));
+        assert_eq!(parse("glide 1"), Ok(Fluid(Glide(Some(true)))));
+        assert_eq!(parse("glide off"), Ok(Fluid(Glide(Some(false)))));
+        assert_eq!(parse("set glide on"), Ok(Fluid(Glide(Some(true)))));
+        assert_eq!(parse("glide 2"), Err("glide takes 0 or 1".into()));
     }
 
     #[test]

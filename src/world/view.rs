@@ -12,7 +12,9 @@ use sim::{ActiveRegion, Bounds, CHUNK_SIZE, Cell, CellPos, ChunkPos};
 /// neither is a Chunk that hasn't finished loading. Both read as `None`.
 ///
 /// It also records which Chunks changed during the current frame, for renderers to read: see
-/// [`changed`](Self::changed) and [`removed`](Self::removed).
+/// [`changed`](Self::changed) and [`removed`](Self::removed). And it keeps each Chunk's snapshot
+/// from one Tick before the latest, so renderers can blend from one to the other (ADR 0007): see
+/// [`previous_chunk`](Self::previous_chunk).
 ///
 /// On a Planet whose x and z wrap ([`bounds`](Self::bounds)), it lists each Chunk by its
 /// canonical address, and finds Chunks and Cells by any of their addresses, so the player, the
@@ -23,6 +25,11 @@ pub struct WorldView {
     chunks: HashMap<ChunkPos, Arc<[Cell]>>,
     changed: HashSet<ChunkPos>,
     removed: HashSet<ChunkPos>,
+    /// The Cells each Chunk had before it was last replaced, stamped with how many Ticks had
+    /// finished then.
+    previous: HashMap<ChunkPos, (Arc<[Cell]>, u64)>,
+    /// How many Ticks have finished since the view began: one per [`finish_tick`](Self::finish_tick).
+    ticks: u64,
     active_region: Option<ActiveRegion>,
 }
 
@@ -44,6 +51,21 @@ impl WorldView {
     /// `sim::Simulation::chunk_cells` lists them.
     pub fn chunk(&self, pos: ChunkPos) -> Option<&Arc<[Cell]>> {
         self.chunks.get(&self.bounds.canonical_chunk(pos))
+    }
+
+    /// The Cells of the Chunk at `pos` one Tick before [`chunk`](Self::chunk), by any of its
+    /// addresses: the snapshot it replaced, if that happened since the Tick before last;
+    /// otherwise the same as now. `None` if the Chunk isn't in the view.
+    ///
+    /// A Chunk updated during Tick N (between the Reports of Ticks N − 1 and N) keeps its
+    /// previous snapshot until the Report of Tick N + 1. A Chunk that only entered the view has
+    /// none.
+    pub fn previous_chunk(&self, pos: ChunkPos) -> Option<&Arc<[Cell]>> {
+        let pos = self.bounds.canonical_chunk(pos);
+        match self.previous.get(&pos) {
+            Some((cells, stamp)) if stamp + 1 >= self.ticks => Some(cells),
+            _ => self.chunks.get(&pos),
+        }
     }
 
     /// The Cell at `pos`, by any of its addresses, or `None` if its Chunk isn't in the view.
@@ -95,13 +117,24 @@ impl WorldView {
         self.removed.clear();
     }
 
-    /// Adds the Chunk at `pos`, its canonical address, or replaces its Cells.
+    /// Adds the Chunk at `pos`, its canonical address, or replaces its Cells, keeping those it
+    /// replaces as its previous snapshot.
     pub(crate) fn insert(&mut self, pos: ChunkPos, cells: Arc<[Cell]>) {
         debug_assert_eq!(cells.len(), CHUNK_SIZE.pow(3));
         debug_assert_eq!(pos, self.bounds.canonical_chunk(pos));
-        self.chunks.insert(pos, cells);
+        if let Some(replaced) = self.chunks.insert(pos, cells) {
+            self.previous.insert(pos, (replaced, self.ticks));
+        }
         self.removed.remove(&pos);
         self.changed.insert(pos);
+    }
+
+    /// Records that the simulation finished a Tick: snapshots replaced before the previous Tick
+    /// no longer count as previous, and are dropped.
+    pub(crate) fn finish_tick(&mut self) {
+        self.ticks += 1;
+        let ticks = self.ticks;
+        self.previous.retain(|_, (_, stamp)| *stamp + 1 >= ticks);
     }
 
     /// Records where the Active Region now is.
@@ -111,6 +144,7 @@ impl WorldView {
 
     /// Takes the Chunk at `pos`, its canonical address, out of the view.
     pub(crate) fn remove(&mut self, pos: ChunkPos) {
+        self.previous.remove(&pos);
         if self.chunks.remove(&pos).is_some() {
             self.changed.remove(&pos);
             self.removed.insert(pos);
@@ -130,4 +164,56 @@ pub(crate) fn locate(pos: CellPos) -> (ChunkPos, usize) {
         local(pos.z, origin.z),
     );
     (chunk, (y * CHUNK_SIZE + z) * CHUNK_SIZE + x)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A Chunk of nothing but `cell`.
+    fn chunk_of(cell: Cell) -> Arc<[Cell]> {
+        Arc::from(vec![cell; CHUNK_SIZE.pow(3)])
+    }
+
+    #[test]
+    fn a_replaced_chunk_shows_its_previous_cells_until_a_tick_passes_without_change() {
+        let pos = ChunkPos::new(0, 0, 0);
+        let (a, b) = (chunk_of(Cell::VACUUM), chunk_of(Cell::VACUUM));
+        let mut view = WorldView::default();
+        // Both arrive during one Tick, before its Report.
+        view.insert(pos, Arc::clone(&a));
+        view.insert(pos, Arc::clone(&b));
+        assert!(Arc::ptr_eq(view.previous_chunk(pos).unwrap(), &a));
+        // Its Report: B is the latest snapshot, and A the one a Tick before it.
+        view.finish_tick();
+        assert!(Arc::ptr_eq(view.previous_chunk(pos).unwrap(), &a));
+        // A Tick that leaves it as it was: B is its snapshot a Tick ago too.
+        view.finish_tick();
+        assert!(Arc::ptr_eq(view.previous_chunk(pos).unwrap(), &b));
+    }
+
+    #[test]
+    fn a_chunk_inserted_once_has_itself_as_previous() {
+        let pos = ChunkPos::new(0, 0, 0);
+        let a = chunk_of(Cell::VACUUM);
+        let mut view = WorldView::default();
+        view.insert(pos, Arc::clone(&a));
+        assert!(Arc::ptr_eq(view.previous_chunk(pos).unwrap(), &a));
+        view.finish_tick();
+        assert!(Arc::ptr_eq(view.previous_chunk(pos).unwrap(), &a));
+    }
+
+    #[test]
+    fn a_removed_chunk_has_no_previous() {
+        let pos = ChunkPos::new(0, 0, 0);
+        let mut view = WorldView::default();
+        view.insert(pos, chunk_of(Cell::VACUUM));
+        view.insert(pos, chunk_of(Cell::VACUUM));
+        view.remove(pos);
+        assert!(view.previous_chunk(pos).is_none());
+        // Back in the view, it starts with no history.
+        let again = chunk_of(Cell::VACUUM);
+        view.insert(pos, Arc::clone(&again));
+        assert!(Arc::ptr_eq(view.previous_chunk(pos).unwrap(), &again));
+    }
 }

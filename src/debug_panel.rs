@@ -17,6 +17,7 @@ use bevy_egui::{EguiContexts, EguiPrimaryContextPass, egui};
 use crate::input_policy::{InputPanel, InputPolicy};
 use crate::player::Gravity;
 use crate::readout::group_thousands;
+use crate::render::FluidEffects;
 use crate::session::{Play, Session, SessionSystems};
 use crate::sim_bridge::{SimBridge, SimCommand, SimReport, TickRate};
 use crate::sim_files::{FileStatus, SimFileStatus};
@@ -356,6 +357,7 @@ fn draw_console(
     mut contexts: EguiContexts,
     mut console: ResMut<Console>,
     mut gravity: ResMut<Gravity>,
+    mut fluids: ResMut<FluidEffects>,
     mut clock: Clock,
     policy: Res<InputPolicy>,
 ) -> Result {
@@ -382,7 +384,7 @@ fn draw_console(
                 .show(ui, |ui| console_input(ui, console))
                 .inner;
             if let Some(command) = submitted {
-                run(command, console, &mut gravity, &mut clock);
+                run(command, console, &mut gravity, &mut fluids, &mut clock);
             }
             egui::CentralPanel::no_frame().show(ui, |ui| console_log(ui, &console.state));
         });
@@ -509,9 +511,10 @@ fn run(
     command: Result<console::Command, String>,
     console: &mut Console,
     gravity: &mut Gravity,
+    fluids: &mut FluidEffects,
     clock: &mut Clock,
 ) {
-    use console::{Command, LineKind, WorkerControl};
+    use console::{Command, FluidControl, LineKind, WorkerControl};
     let state = &mut console.state;
     let control = match command {
         Err(error) => return state.print(LineKind::Error, error),
@@ -544,6 +547,12 @@ fn run(
                 gravity.0 = g;
             }
             return state.print(LineKind::Reply, format!("{} m/s²", gravity.0));
+        }
+        Ok(Command::Fluid(FluidControl::Glide(value))) => {
+            if let Some(on) = value {
+                fluids.glide = on;
+            }
+            return state.print(LineKind::Reply, format!("glide {}", u8::from(fluids.glide)));
         }
         Ok(Command::Worker(control)) => control,
         Ok(clock_command @ (Command::Pause | Command::Resume | Command::Step)) => {
