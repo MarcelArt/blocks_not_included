@@ -95,6 +95,7 @@ impl Plugin for ScenePlugin {
         app.insert_resource(ClearColor(SKY))
             // The sky light takes its place.
             .insert_resource(GlobalAmbientLight::NONE)
+            .init_resource::<SkyLight>()
             .add_systems(Startup, (make_sky_light, make_celestial_assets))
             .add_systems(
                 OnEnter(Session::Open),
@@ -282,11 +283,23 @@ fn update_sky(
 
 /// The light the sky casts on everything a camera sees, from every direction.
 #[derive(Resource)]
-struct SkyLight(EnvironmentMapLight);
+struct SkyLightMap(EnvironmentMapLight);
+
+/// How bright the camera's daylight is, as a share of full daylight under the open sky: its sky
+/// light's eased intensity over [`SKY_LIGHT_INTENSITY`], and at least 0.05. What lights itself,
+/// such as the clouds, dims with it.
+#[derive(Resource, Clone, Copy, Debug, PartialEq)]
+pub struct SkyLight(pub f32);
+
+impl Default for SkyLight {
+    fn default() -> Self {
+        Self(1.0)
+    }
+}
 
 fn make_sky_light(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
     let cubemap = images.add(sky_light_cubemap());
-    commands.insert_resource(SkyLight(EnvironmentMapLight {
+    commands.insert_resource(SkyLightMap(EnvironmentMapLight {
         diffuse_map: cubemap.clone(),
         specular_map: cubemap,
         intensity: SKY_LIGHT_INTENSITY,
@@ -336,7 +349,7 @@ fn sky_light_cubemap() -> Image {
 /// Gives every 3D camera the sky light, and a lamp, once it is spawned.
 fn light_cameras_with_the_sky(
     mut commands: Commands,
-    sky: Res<SkyLight>,
+    sky: Res<SkyLightMap>,
     cameras: Query<Entity, (With<Camera3d>, Without<EnvironmentMapLight>)>,
 ) {
     for camera in &cameras {
@@ -385,11 +398,10 @@ impl Daylight {
     };
 }
 
-/// Dims each camera's sky light, and brings up its lamp, as less of the sky shows from it.
+/// Dims each camera's sky light, and brings up its lamp, as less of the sky shows from it, and
+/// keeps [`SkyLight`] in step.
 fn follow_daylight(
-    time: Res<Time>,
-    clock: Res<DaylightClock>,
-    report: Res<SimReport>,
+    (time, clock, report): (Res<Time>, Res<DaylightClock>, Res<SimReport>),
     view: Res<WorldView>,
     elements: Res<Elements>,
     mut cameras: Query<(
@@ -399,6 +411,7 @@ fn follow_daylight(
         &Children,
     )>,
     mut lamps: Query<&mut PointLight, With<Lamp>>,
+    mut light: ResMut<SkyLight>,
 ) {
     let day = daylight_strength(sun_direction(clock.local_tick(report.tick)).y);
     let open_intensity = 140.0 + (SKY_LIGHT_INTENSITY - 140.0) * day;
@@ -417,6 +430,7 @@ fn follow_daylight(
         let level = daylight.level;
         sky.intensity =
             ENCLOSED_SKY_LIGHT_INTENSITY + (open_intensity - ENCLOSED_SKY_LIGHT_INTENSITY) * level;
+        light.set_if_neq(SkyLight((sky.intensity / SKY_LIGHT_INTENSITY).max(0.05)));
         for &child in children {
             if let Ok(mut lamp) = lamps.get_mut(child) {
                 lamp.intensity = LAMP_INTENSITY * (1.0 - level);

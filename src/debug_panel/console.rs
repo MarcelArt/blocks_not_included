@@ -40,7 +40,8 @@ pub(super) const COMMANDS: &[CommandInfo] = &[
     info(
         "get",
         "get NAME",
-        "Show a variable: health, temperature, gravity, time, rate, glide, rain, slopes or swirls",
+        "Show a variable: health, temperature, gravity, time, rate, glide, rain, slopes, swirls, \
+         clouds or cloud_distance",
     ),
     info(
         "set",
@@ -84,10 +85,16 @@ pub(super) const COMMANDS: &[CommandInfo] = &[
         "swirls [0|1]",
         "Whether swirls churn where liquid spills and lands",
     ),
+    info("clouds", "clouds [0|1]", "Whether gases are drawn as clouds"),
+    info(
+        "cloud_distance",
+        "cloud_distance [16–192]",
+        "How far clouds are drawn, in m",
+    ),
 ];
 
 /// The values that `get`, `set` and the Source form read and write.
-pub(super) const VARIABLES: [&str; 9] = [
+pub(super) const VARIABLES: [&str; 11] = [
     "health",
     "temperature",
     "gravity",
@@ -97,6 +104,8 @@ pub(super) const VARIABLES: [&str; 9] = [
     "rain",
     "slopes",
     "swirls",
+    "clouds",
+    "cloud_distance",
 ];
 
 /// The commands whose name or description contains `filter`, ignoring case; every command for
@@ -122,12 +131,15 @@ pub enum WorkerControl {
 }
 
 /// Which fluid effects are drawn, read and written on the game's side.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) enum FluidControl {
     Glide(Option<bool>),
     Rain(Option<bool>),
     Slopes(Option<bool>),
     Swirls(Option<bool>),
+    Clouds(Option<bool>),
+    /// In metres.
+    CloudDistance(Option<f32>),
 }
 
 #[derive(Debug, PartialEq)]
@@ -156,6 +168,8 @@ fn wrong_use(name: &str) -> String {
         "rain" => "rain takes 0 or 1".into(),
         "slopes" => "slopes takes 0 or 1".into(),
         "swirls" => "swirls takes 0 or 1".into(),
+        "clouds" => "clouds takes 0 or 1".into(),
+        "cloud_distance" => "cloud_distance takes 16–192 (m)".into(),
         _ => match COMMANDS.iter().find(|command| command.name == name) {
             Some(command) => format!("Usage: {}", command.usage),
             None => format!("Unknown command \"{name}\". Type help, or find TEXT"),
@@ -196,6 +210,10 @@ pub(super) fn parse(line: &str) -> Result<Command, String> {
         "rain" => Fluid(Rain(read(name, value, switch)?)),
         "slopes" => Fluid(Slopes(read(name, value, switch)?)),
         "swirls" => Fluid(Swirls(read(name, value, switch)?)),
+        "clouds" => Fluid(Clouds(read(name, value, switch)?)),
+        "cloud_distance" => Fluid(CloudDistance(read(name, value, |v| {
+            number(v, 16.0..=192.0)
+        })?)),
         _ => {
             return Err(format!(
                 "\"{name}\" isn't a variable. The variables are {}",
@@ -488,6 +506,42 @@ mod tests {
         assert_eq!(parse("swirls 1"), Ok(Fluid(Swirls(Some(true)))));
         assert_eq!(parse("set swirls off"), Ok(Fluid(Swirls(Some(false)))));
         assert_eq!(parse("swirls 2"), Err("swirls takes 0 or 1".into()));
+    }
+
+    #[test]
+    fn clouds_and_cloud_distance_parse_and_check_their_ranges() {
+        use Command::Fluid;
+        use FluidControl::{CloudDistance, Clouds};
+        assert_eq!(parse("clouds"), Ok(Fluid(Clouds(None))));
+        assert_eq!(parse("get clouds"), Ok(Fluid(Clouds(None))));
+        assert_eq!(parse("clouds 0"), Ok(Fluid(Clouds(Some(false)))));
+        assert_eq!(parse("set clouds on"), Ok(Fluid(Clouds(Some(true)))));
+        assert_eq!(parse("clouds 2"), Err("clouds takes 0 or 1".into()));
+        assert_eq!(parse("cloud_distance"), Ok(Fluid(CloudDistance(None))));
+        assert_eq!(
+            parse("cloud_distance 32"),
+            Ok(Fluid(CloudDistance(Some(32.0))))
+        );
+        assert_eq!(
+            parse("set cloud_distance 64.5"),
+            Ok(Fluid(CloudDistance(Some(64.5))))
+        );
+        // Both ends of 16–192 m are allowed.
+        assert_eq!(
+            parse("cloud_distance 16"),
+            Ok(Fluid(CloudDistance(Some(16.0))))
+        );
+        assert_eq!(
+            parse("cloud_distance 192"),
+            Ok(Fluid(CloudDistance(Some(192.0))))
+        );
+        for line in ["cloud_distance 8", "cloud_distance 200", "cloud_distance NaN"] {
+            assert_eq!(
+                parse(line),
+                Err("cloud_distance takes 16–192 (m)".into()),
+                "{line}"
+            );
+        }
     }
 
     #[test]

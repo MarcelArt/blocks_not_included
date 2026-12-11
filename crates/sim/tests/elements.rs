@@ -273,11 +273,21 @@ fn a_tint_outside_0_to_1_is_rejected() {
 }
 
 #[test]
-fn steam_is_the_only_tinted_element_in_the_shipped_file() {
+fn every_gas_is_tinted_in_the_shipped_file() {
     let elements = ElementTable::from_ron(SHIPPED_ELEMENTS).expect("the shipped file is valid");
 
+    // Each gas's opacity per metre at two atmospheres (step 50). Nothing else is drawn as a gas.
     for (_, element) in elements.iter() {
-        let expected = if element.name == "Steam" { 0.15 } else { 0.0 };
+        let expected = match element.name.as_str() {
+            "Oxygen" => 0.005,
+            "Hydrogen" => 0.04,
+            "Carbon Dioxide" => 0.12,
+            "Steam" => 0.25,
+            _ => 0.0,
+        };
+        if element.phase == Phase::Gas {
+            assert!(expected > 0.0, "{} is a gas the test doesn't know", element.name);
+        }
         assert_eq!(element.tint, expected, "{}", element.name);
     }
 }

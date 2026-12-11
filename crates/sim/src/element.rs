@@ -127,8 +127,10 @@ pub struct Element {
     pub specific_heat: f32,
     /// How readily heat passes through, W/(m·K).
     pub conductivity: f32,
-    /// How strongly a gas of this Element tints the view, from 0 (invisible) to 1. Renderers draw
-    /// a gas with a tint above 0 at this opacity; other Phases ignore it.
+    /// How opaque one metre of a gas of this Element is drawn, from 0 to 1, at two atmospheres
+    /// (2 × Density × 1 m³) or more. Below that, renderers draw it at this tint times the square
+    /// root of its share of two atmospheres, so a thin wisp still shows. 0 for a gas that is never
+    /// drawn. Other Phases ignore it.
     #[serde(default)]
     pub tint: f32,
     /// How slowly a liquid of this Element spreads sideways, and how thick a layer it leaves when

@@ -141,7 +141,8 @@ impl ShownOverlay {
 }
 
 /// An entity that draws part of the world's normal look outside the Chunk meshes, such as the
-/// swirls where liquid spills and lands. An Overlay hides it as it hides the Chunk meshes.
+/// swirls where liquid spills and lands, or the clouds of gas. An Overlay hides it as it hides
+/// the Chunk meshes.
 #[derive(Component, Clone, Copy, Debug, Default)]
 pub struct NormalLook;
 

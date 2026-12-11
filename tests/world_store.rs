@@ -167,13 +167,15 @@ fn fresh_save(seed: u64) -> WorldSave {
 }
 
 /// [`fresh_save`] as a World saved before step 45 holds it: Magma had no Viscosity yet, so both
-/// of its Element tables read Magma back at 1. Development builds restore those tables
-/// (`RulesPolicy::AsSaved`), so older Worlds keep runny Magma.
+/// of its Element tables read Magma back at 1, and Steam was the only gas with a tint, 0.15,
+/// until step 50. Development builds restore those tables (`RulesPolicy::AsSaved`), so older
+/// Worlds keep runny Magma and their old tints.
 fn fresh_save_before_viscosity(seed: u64) -> WorldSave {
     let mut save = fresh_save(seed);
     let mut elements = ElementTable::new();
     for (_, element) in save.capture.elements.iter().skip(1) {
-        elements.add(element.clone().viscosity(1.0));
+        let tint = if element.name == "Steam" { 0.15 } else { 0.0 };
+        elements.add(element.clone().viscosity(1.0).tint(tint));
     }
     save.capture
         .generation

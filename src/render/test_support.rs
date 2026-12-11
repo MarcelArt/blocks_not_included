@@ -24,14 +24,15 @@ pub fn elements() -> ElementTable {
         Element::new("Oxygen")
             .phase(Phase::Gas)
             .color([0.75, 0.85, 1.0])
-            .density(1.43),
+            .density(1.43)
+            .tint(0.005),
     );
     elements.add(
         Element::new("Steam")
             .phase(Phase::Gas)
             .color([0.95, 0.95, 0.95])
             .density(0.6)
-            .tint(0.15),
+            .tint(0.25),
     );
     elements.add(
         Element::new("Magma")

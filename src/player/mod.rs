@@ -30,6 +30,7 @@ pub mod view;
 
 use std::f32::consts::FRAC_PI_2;
 
+use bevy::core_pipeline::prepass::DepthPrepass;
 use bevy::input::mouse::AccumulatedMouseMotion;
 use bevy::prelude::*;
 use bevy_egui::PrimaryEguiContext;
@@ -155,6 +156,8 @@ fn spawn_player(
         RunView::default(),
         Life::default(),
         Camera3d::default(),
+        // The clouds read it to stop at walls and terrain (`crate::render::CloudPlugin`).
+        DepthPrepass,
         Projection::from(PerspectiveProjection {
             fov: FIELD_OF_VIEW.to_radians(),
             ..default()

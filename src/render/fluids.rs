@@ -1,11 +1,10 @@
-//! Turns a Chunk's liquid Cells, and its gas Cells whose Element has a tint, into textured liquid and gas
-//! meshes.
+//! Turns a Chunk's liquid Cells into textured liquid meshes. Gases are drawn as clouds instead
+//! (`super::clouds`).
 //!
 //! Each resting liquid Cell has a surface whose centre stands at [`liquid_fill`] and whose
 //! corners average the surfaces around them. Sides follow those corners. A face is left out where
 //! it meets more of the same liquid at rest or a solid. With slopes off, the surface is a flat
-//! quad at the centre height. A tinted gas Cell shows a face wherever it borders a different
-//! Element that isn't solid.
+//! quad at the centre height.
 //!
 //! A liquid Cell that is Falling, by [`sim::is_falling`], is drawn as rain instead ([`push_rain`]),
 //! while [`FluidEffects::rain`] is on. Faces don't hide against rain: a resting Cell beside it
@@ -55,8 +54,7 @@ impl LiquidTile {
 /// How a Cell of each Element takes part in drawing fluids.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Look {
-    /// Vacuum, and every gas without a tint: nothing is drawn, and a fluid beside it shows its
-    /// face.
+    /// Vacuum and every gas: nothing is drawn here, and a liquid beside it shows its face.
     Clear,
     /// A fluid shows no face against it, which would be hidden anyway.
     Solid,
@@ -66,10 +64,6 @@ enum Look {
         color: [f32; 4],
         /// Mass of a full Cell: Density × 1 m³.
         capacity_grams: f32,
-    },
-    TintedGas {
-        /// Linear RGBA, with the tint as alpha.
-        color: [f32; 4],
     },
 }
 
@@ -126,16 +120,13 @@ impl FluidLooks {
                         ],
                         capacity_grams: capacity_grams(element),
                     },
-                    Phase::Gas if element.tint > 0.0 => Look::TintedGas {
-                        color: [r, g, b, element.tint],
-                    },
                     Phase::Gas | Phase::Vacuum => Look::Clear,
                 }
             })
             .collect::<Vec<_>>();
         let drawn = looks
             .iter()
-            .map(|look| matches!(look, Look::Liquid { .. } | Look::TintedGas { .. }))
+            .map(|look| matches!(look, Look::Liquid { .. }))
             .collect();
         Self {
             looks,
@@ -198,18 +189,17 @@ impl FluidLooks {
     }
 }
 
-/// A Chunk's liquids, tinted gases and rain. They are drawn with different materials.
+/// A Chunk's liquids and rain. They are drawn with different materials.
 #[derive(Debug, Default)]
 pub struct FluidGeometry {
     pub liquid: ChunkGeometry,
-    pub gas: ChunkGeometry,
     pub magma: ChunkGeometry,
     /// Falling Water and every other liquid but Magma.
     pub rain: ChunkGeometry,
     pub magma_rain: ChunkGeometry,
 }
 
-/// Meshes the liquid and tinted gas Cells of a Chunk as they are `now`, with the height each
+/// Meshes the liquid Cells of a Chunk as they are `now`, with the height each
 /// liquid vertex had `before`, the same Chunk's snapshot a Tick earlier. A Cell a neighbourhood
 /// doesn't hold, in a missing neighbour Chunk, counts as Vacuum, and a Cell above one as
 /// resting.
@@ -261,7 +251,6 @@ pub fn mesh_fluids(
                     around.mesh_liquid(color, capacity_grams, &mut geometry.liquid);
                 }
             }
-            Look::TintedGas { color } => around.mesh_gas(color, &mut geometry.gas),
             Look::Clear | Look::Solid => {}
         }
     }
@@ -442,16 +431,6 @@ impl Around<'_> {
             .extend([4, 0, 1, 4, 1, 2, 4, 2, 3, 4, 3, 0].map(|index| first + index));
     }
 
-    /// A face on each side of this Cell that borders a different Element that isn't solid.
-    fn mesh_gas(&self, color: [f32; 4], geometry: &mut ChunkGeometry) {
-        for facing in Facing::ALL {
-            if !self.is_same_at(self.now, facing.step(self.pos)) && !self.is_solid(self.next(facing))
-            {
-                self.push_face(geometry, facing, [0.0, 1.0], [0.0, 1.0], color);
-            }
-        }
-    }
-
     /// How high the liquid at `pos`, this Cell or a neighbour, is drawn within its Cell in
     /// `cells`, from 0 to 1: 0, the Cell's floor, where `cells` holds none of this Cell's liquid
     /// at rest there. Only the same liquid at rest above fills it to the top.
@@ -492,7 +471,7 @@ impl Around<'_> {
 
     /// Adds the face `facing` of the box that fills this Cell from `low` to `high` up its height
     /// now, and from `low_before` to `high_before` a Tick ago, wound counter-clockwise seen from
-    /// outside. Only liquid faces record where they stood a Tick ago.
+    /// outside.
     fn push_face(
         &self,
         geometry: &mut ChunkGeometry,
@@ -584,14 +563,6 @@ impl Facing {
         Self::new(2, true),
         Self::new(2, false),
     ];
-    const ALL: [Self; 6] = [
-        Self::UP,
-        Self::DOWN,
-        Self::AROUND[0],
-        Self::AROUND[1],
-        Self::AROUND[2],
-        Self::AROUND[3],
-    ];
 
     const fn new(axis: usize, positive: bool) -> Self {
         Self { axis, positive }
@@ -628,23 +599,18 @@ mod tests {
     /// Falling liquid drawn as boxes, as before step 47: the box tests below use it, and their
     /// geometry is unchanged.
     const BOXES: FluidEffects = FluidEffects {
-        glide: true,
         rain: false,
         slopes: false,
-        swirls: true,
+        ..FluidEffects::DEFAULT
     };
     /// Falling liquid drawn as rain, with the pre-slope geometry.
     const RAIN: FluidEffects = FluidEffects {
-        glide: true,
-        rain: true,
         slopes: false,
-        swirls: true,
+        ..FluidEffects::DEFAULT
     };
 
     /// Water's colour at [`LIQUID_ALPHA`].
     const WATER: [f32; 4] = [0.15, 0.35, 0.8, 0.6];
-    /// Steam's colour at its tint, 0.15.
-    const STEAM: [f32; 4] = [0.95, 0.95, 0.95, 0.15];
 
     const UP: [f32; 3] = [0.0, 1.0, 0.0];
     const DOWN: [f32; 3] = [0.0, -1.0, 0.0];
@@ -974,10 +940,6 @@ mod tests {
         quads_of(&geometry(world).liquid)
     }
 
-    fn gas_quads(world: &World) -> Vec<Quad> {
-        quads_of(&geometry(world).gas)
-    }
-
     /// The four side faces of the Cell whose lowest corner is `(x, y, z)`, from `y + low` to
     /// `y + high`, as `(normal, min, max)`.
     fn sides([x, y, z]: [f32; 3], low: f32, high: f32) -> [([f32; 3], [f32; 3], [f32; 3]); 4] {
@@ -1037,7 +999,7 @@ mod tests {
     }
 
     #[test]
-    fn liquid_tiles_follow_element_names_and_gas_keeps_its_tint() {
+    fn liquid_tiles_follow_element_names() {
         let cells = world(&[(CellPos::new(5, 6, 7), "Granite")]);
         let chunk = origin_neighbourhood(&cells);
         for (name, row) in [("Water", 0.0), ("Magma", 0.4), ("Brine", 0.9)] {
@@ -1066,9 +1028,6 @@ mod tests {
                 assert!(liquid.uvs.iter().all(|uv| uv[1] == 0.9));
             }
         }
-        let gas = geometry(&world(&[(CellPos::new(5, 6, 7), "Steam")])).gas;
-        assert!(gas.uvs.is_empty());
-        assert_eq!(gas.colors, vec![STEAM; 24]);
     }
 
     #[test]
@@ -1144,22 +1103,6 @@ mod tests {
         let [_, west, south, north] = sides(cell, 0.0, 1.0);
         let expected = [top(cell, 1.0), west, south, north];
         assert_eq!(liquid_quads(&world), expected_quads(WATER, &expected));
-    }
-
-    #[test]
-    fn gas_without_a_tint_produces_no_geometry() {
-        // Oxygen has no tint. It borders Vacuum, Granite and Steam here.
-        let world = world(&[
-            (CellPos::new(5, 6, 7), "Oxygen"),
-            (CellPos::new(6, 6, 7), "Oxygen"),
-            (CellPos::new(5, 5, 7), "Granite"),
-            (CellPos::new(31, 6, 7), "Oxygen"),
-        ]);
-
-        let geometry = geometry(&world);
-
-        assert!(geometry.liquid.is_empty());
-        assert!(geometry.gas.is_empty());
     }
 
     #[test]
@@ -1245,37 +1188,6 @@ mod tests {
         let mut expected = vec![top(cell, 1.0), (DOWN, [5.0, 6.0, 7.0], [6.0, 6.0, 8.0])];
         expected.extend(sides(cell, 0.0, 1.0));
         assert_eq!(liquid_quads(&world), expected_quads(WATER, &expected));
-    }
-
-    #[test]
-    fn a_tinted_gas_shows_faces_where_it_borders_a_different_element_that_is_not_solid() {
-        // Two Cells of Steam side by side along x, over Granite, with Oxygen to the -z side of
-        // the first and Vacuum everywhere else.
-        let world = world(&[
-            (CellPos::new(5, 6, 7), "Steam"),
-            (CellPos::new(6, 6, 7), "Steam"),
-            (CellPos::new(5, 5, 7), "Granite"),
-            (CellPos::new(6, 5, 7), "Granite"),
-            (CellPos::new(5, 6, 6), "Oxygen"),
-        ]);
-
-        // No face between the two Cells of Steam, nor against the Granite. Every face is a
-        // whole Cell's side.
-        let (west, east) = ([5.0, 6.0, 7.0], [6.0, 6.0, 7.0]);
-        let [_, west_side, west_south, west_north] = sides(west, 0.0, 1.0);
-        let [east_side, _, east_south, east_north] = sides(east, 0.0, 1.0);
-        let expected = [
-            top(west, 1.0),
-            top(east, 1.0),
-            west_side,
-            west_south,
-            west_north,
-            east_side,
-            east_south,
-            east_north,
-        ];
-        assert_eq!(gas_quads(&world), expected_quads(STEAM, &expected));
-        assert!(geometry(&world).liquid.is_empty());
     }
 
     #[test]
@@ -1395,14 +1307,13 @@ mod tests {
 
     #[test]
     fn with_no_previous_snapshot_nothing_moves() {
-        // A step down between two Cells of Water, Water above one of them, Magma, and Steam.
+        // A step down between two Cells of Water, Water above one of them, and Magma.
         let world = world_with_mass(&[
             (CellPos::new(5, 6, 7), "Water", 1_000_000),
             (CellPos::new(6, 6, 7), "Water", 250_000),
             (CellPos::new(5, 7, 7), "Water", 400_000),
             (CellPos::new(5, 5, 7), "Granite", 2_700_000),
             (CellPos::new(9, 6, 7), "Magma", 2_000_000),
-            (CellPos::new(12, 6, 7), "Steam", 600),
         ]);
 
         let fluids = gliding(&world, &world);
@@ -1414,9 +1325,6 @@ mod tests {
                 assert_eq!(previous_y, position[1]);
             }
         }
-        // Gas doesn't glide: its mesh carries no heights from a Tick ago.
-        assert!(!fluids.gas.is_empty());
-        assert!(fluids.gas.previous_y.is_empty());
     }
 
     // Rain (step 47).

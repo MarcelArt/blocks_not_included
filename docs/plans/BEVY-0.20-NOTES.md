@@ -216,6 +216,24 @@ The workspace uses **Bevy 0.20.1**, released in October 2026. Most tutorials and
 - **Taking `Mesh3d` away loses the material.** The render world forgets the entity's material when its `Mesh3d` goes (`late_sweep_material_instances`). It takes the material up again only when `MeshMaterial3d` or `ViewVisibility` changes, so an entity given its `Mesh3d` back draws nothing. Insert `MeshMaterial3d` again with it.
 - **A mesh rebuilt every frame.** A mesh used only by the render world (`RenderAssetUsages::RENDER_WORLD`) can be replaced each frame with `Assets::insert(&handle, mesh)` on a handle from `Assets::reserve_handle`.
 
+## Found in step 50
+
+- **3D textures in `AsBindGroup`.** `#[texture(0, dimension = "3d")]` with `#[sampler(1)]` on a `Handle<Image>` binds a `texture_3d<f32>`. Build the image with `Image::new(Extent3d { width, height, depth_or_array_layers }, TextureDimension::D3, …)`; its bytes go x fastest, then y, then z. Set `image.sampler = ImageSampler::Descriptor(…)` for linear filtering and `ClampToEdge` on all three axes. Inside a loop that can exit early, sample with `textureSampleLevel`: `textureSample` needs uniform control flow.
+- **Reading prepass depth in a `Material`.**
+  - The camera needs `bevy::core_pipeline::prepass::DepthPrepass`. The mesh pipeline then defines `DEPTH_PREPASS`, and `MULTISAMPLED` too under the default `Msaa::Sample4`.
+  - `@if(DEPTH_PREPASS) import bevy_pbr::prepass::utils::prepass_depth;`, then `prepass_depth(in.position, 0u)` reads sample 0 either way.
+  - The prepass draws into a texture of its own, which is copied into the main pass's depth afterwards, so a forward material can read it while the main pass tests against its copy.
+  - Only opaque and alpha-mask meshes are in it. Translucent liquid and rain aren't, so clouds pass behind them.
+  - Back to world space: `position_ndc_to_world(vec3(uv_to_ndc(frag_coord_to_uv(in.position.xy)), depth))`, from `bevy_pbr::render::view_transformations`.
+- **`CompareFunction::Always` with reversed Z.** In `Material::specialize`, `descriptor.depth_stencil`'s `depth_compare` and `depth_write_enabled` are `Option`s in 0.20: set `Some(CompareFunction::Always)` and `Some(false)`. Reversed Z puts NDC depth 1 at the near plane and 0 at infinity, so a prepass depth of 0 is the sky. With `cull_mode = Some(Face::Front)`, a box shades each pixel exactly once, from outside or inside.
+- **The model matrix in a fragment shader.** 0.20's mesh pipeline always defines `VERTEX_OUTPUT_INSTANCE_INDEX`, so `mesh_functions::get_world_from_local(in.instance_index)` works there: the clouds find their box's corner from it, and a seam move needs no material change.
+- **Tone mapping in a custom fragment shader.** Without HDR, every `StandardMaterial` tone-maps in its own fragment shader (`TONEMAP_IN_SHADER`). A material with its own fragment shader must do the same, or it shows brighter than the rest: `@if(TONEMAP_IN_SHADER) import bevy_core_pipeline::tonemapping::tone_mapping;`, applied to colour that isn't premultiplied, as `pbr_functions` does.
+- **A premultiplied material** draws in the forward pass only. `Material::enable_prepass() -> false` and `enable_shadows() -> false` skip the pipelines it never uses.
+- **A new texture for a material.** Add a new `Image` and set it on the material through `Assets::get_mut`, which marks the material changed, so its bind group is rebuilt.
+- **WGSL operator precedence.** WGSL gives `^`, `&` and `|` no precedence against `*` or `+`: `a * b ^ c * d` is a parse error ("unexpected token `^`"), reported only when the pipeline compiles at runtime. Parenthesise every product. A shader that fails to compile draws nothing and logs one `failed to process shader` error; with `file_watcher`, fixing the file recompiles it in the running game.
+- **Gas changes every Tick.** Gas flow touches nearly every Chunk in the Active Region each Tick, so each cloud there is rebuilt about five times a second while the clock runs. That costs the frame little, since the building is off the main thread: on this laptop, clouds cost about 2 ms either way.
+- **Agent checks: a screenshot shows the frame it is requested in.** A change made in the same `Update` (turning an effect off, removing `DepthPrepass`) already shows in it. Change things on one frame, and take the screenshot on a later one.
+
 ## Threads and tasks
 
 - On this 8-thread laptop, Bevy's defaults are 4 compute threads, 2 async-compute threads and 2 IO threads. The sim runs on its own thread (ADR 0003) with its own sized pool (step 08), so leave Bevy's pools at their defaults unless you have a measurement that says otherwise.

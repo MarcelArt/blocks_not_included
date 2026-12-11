@@ -1,7 +1,8 @@
 //! Drawing the world: every Chunk in [`WorldView`] has its solid Cells drawn as textured
-//! cubes, its resting liquids as filled volumes, its Falling liquids as rain, and its tinted gases
-//! as a faint haze, remeshed off the main thread whenever they change. Swirls churn where liquid
-//! spills over an edge and where it lands ([`swirls`]). [`ScenePlugin`] adds the sky and the sun.
+//! cubes, its resting liquids as filled volumes and its Falling liquids as rain, remeshed off the
+//! main thread whenever they change. Swirls churn where liquid spills over an edge and where it
+//! lands ([`swirls`]). Gases near the camera are drawn as clouds ([`clouds`]). [`ScenePlugin`]
+//! adds the sky and the sun.
 //!
 //! All of it lasts as long as the World: closing it despawns every Chunk's meshes and drops the
 //! meshing under way, so none of it is drawn in the next World.
@@ -11,6 +12,8 @@
 //! ([`drawn_at`]): as the player crosses a seam, the Chunks ahead are drawn on past it, and those
 //! behind follow them round, so the world stays whole about the player.
 
+mod clouds;
+mod eye;
 mod fluids;
 mod liquid_material;
 mod mesher;
@@ -41,7 +44,9 @@ use mesher::neighbours;
 pub(crate) use mesher::{ChunkGeometry, ChunkNeighbourhood, Faces, face_neighbours, mesh_greedy};
 use mesher::{SolidColors, mesh_solids};
 use rain::{RainMaterial, RainStreaks, WIDEST_STREAK_M};
-pub use scene::ScenePlugin;
+pub use clouds::{CloudPlugin, CloudVolume};
+pub use eye::{EyeFluid, eye_fluid};
+pub use scene::{ScenePlugin, SkyLight};
 use swirls::{SwirlSite, Swirls, draw_swirls, fade_swirls, set_up_swirls, swirl_sites};
 
 /// How many Chunks may start meshing each frame. Render distance fills in about 6 s, at some 200
@@ -51,8 +56,9 @@ use swirls::{SwirlSite, Swirls, draw_swirls, fade_swirls, set_up_swirls, swirl_s
 /// loading ends.
 const MESHING_STARTS_PER_FRAME: usize = 16;
 
-/// Draws the solid, liquid and tinted gas Cells of every Chunk in [`WorldView`], and keeps them up
-/// to date, while a World is open. Needs the session and the sim bridge.
+/// Draws the solid and liquid Cells of every Chunk in [`WorldView`], and the gases near the
+/// camera as clouds ([`CloudPlugin`]), and keeps them up to date, while a World is open. Needs the
+/// session, the sim bridge and the player's camera.
 pub struct ChunkMeshPlugin;
 
 /// Which fluid effects are drawn, for A/B checks from the console. All on by default.
@@ -66,16 +72,28 @@ pub struct FluidEffects {
     pub slopes: bool,
     /// Whether swirls churn where liquid spills over an edge and where it lands.
     pub swirls: bool,
+    /// Whether gases are drawn as clouds.
+    pub clouds: bool,
+    /// How far from the camera clouds are drawn, in metres: from 16 to 192. They fade over the
+    /// last [`clouds::CLOUD_FADE_M`].
+    pub cloud_distance: f32,
+}
+
+impl FluidEffects {
+    /// Every effect on, and clouds drawn out to 64 m.
+    pub const DEFAULT: Self = Self {
+        glide: true,
+        rain: true,
+        slopes: true,
+        swirls: true,
+        clouds: true,
+        cloud_distance: 64.0,
+    };
 }
 
 impl Default for FluidEffects {
     fn default() -> Self {
-        Self {
-            glide: true,
-            rain: true,
-            slopes: true,
-            swirls: true,
-        }
+        Self::DEFAULT
     }
 }
 
@@ -87,6 +105,7 @@ impl Plugin for ChunkMeshPlugin {
         app.add_plugins((
             MaterialPlugin::<LiquidMaterial>::default(),
             MaterialPlugin::<RainMaterial>::default(),
+            CloudPlugin,
         ))
         .init_resource::<FluidEffects>()
             .add_systems(
@@ -125,16 +144,14 @@ pub(crate) fn drawn_at(bounds: Bounds, pos: ChunkPos, focus: CellPos) -> Vec3 {
 }
 
 /// Which of a Chunk's meshes an entity draws. Each has a material of its own: one shared by
-/// every Chunk for Solid, Gas, Rain and Magma Rain, and one for each Chunk for Liquid and Magma,
-/// whose surfaces glide on that Chunk's clock.
+/// every Chunk for Solid, Rain and Magma Rain, and one for each Chunk for Liquid and Magma, whose
+/// surfaces glide on that Chunk's clock.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ChunkLayer {
     /// Opaque, textured cubes.
     Solid,
     /// Translucent volumes, whose tops show how full each Cell is.
     Liquid,
-    /// A faint, unlit haze around each gas whose Element has a tint.
-    Gas,
     /// Opaque molten rock with a textured emissive surface.
     Magma,
     /// Translucent streaks down Falling liquid, every liquid but Magma.
@@ -144,10 +161,9 @@ pub enum ChunkLayer {
 }
 
 impl ChunkLayer {
-    const ALL: [ChunkLayer; 6] = [
+    const ALL: [ChunkLayer; 5] = [
         ChunkLayer::Solid,
         ChunkLayer::Liquid,
-        ChunkLayer::Gas,
         ChunkLayer::Magma,
         ChunkLayer::Rain,
         ChunkLayer::MagmaRain,
@@ -175,10 +191,8 @@ type Meshed = (LayerMeshes, Vec<Vec3>, Vec<SwirlSite>);
 /// What is drawn of each Chunk, and what is being meshed.
 #[derive(Resource)]
 struct ChunkMeshes {
-    /// The Solid and Gas layers' materials, shared by every Chunk: white, so the vertex colours
-    /// show.
+    /// The Solid layer's material, shared by every Chunk: white, so the vertex colours show.
     solid: Handle<StandardMaterial>,
-    gas: Handle<StandardMaterial>,
     /// What each Chunk's own Liquid and Magma materials are made from: white too.
     liquid: StandardMaterial,
     magma: StandardMaterial,
@@ -222,8 +236,8 @@ fn set_up_chunk_meshes(
         reflectance: 0.1,
         ..default()
     };
-    // Fluid faces show from both sides, so a surface stays visible from beneath it, and from
-    // inside a cloud of gas. Translucent faces don't write depth, so overlapping ones all show.
+    // Liquid faces show from both sides, so a surface stays visible from beneath it.
+    // Translucent faces don't write depth, so overlapping ones all show.
     let liquid = StandardMaterial {
         base_color_texture: Some(atlas("textures/liquids.png")),
         base_color: Color::WHITE,
@@ -273,18 +287,8 @@ fn set_up_chunk_meshes(
             extension: RainStreaks::default(),
         })
     };
-    let gas = StandardMaterial {
-        base_color: Color::WHITE,
-        alpha_mode: AlphaMode::Blend,
-        // A haze rather than a surface: the same colour from every side.
-        unlit: true,
-        double_sided: true,
-        cull_mode: None,
-        ..default()
-    };
     commands.insert_resource(ChunkMeshes {
         solid: materials.add(solid),
-        gas: materials.add(gas),
         rain: rain_material(rain),
         magma_rain: rain_material(magma_rain),
         liquid,
@@ -388,7 +392,6 @@ fn start_meshing(view: Res<WorldView>, focus: Res<SimFocus>, mut meshes: ResMut<
             let layers = [
                 solid,
                 fluids.liquid,
-                fluids.gas,
                 fluids.magma,
                 fluids.rain,
                 fluids.magma_rain,
@@ -482,7 +485,6 @@ fn finish_meshing(
     );
     let ChunkMeshes {
         solid,
-        gas,
         liquid,
         magma,
         rain,
@@ -532,13 +534,10 @@ fn finish_meshing(
                         base: base.clone(),
                         extension: LiquidSurface { glide },
                     };
-                    // Light passes through the translucent fluids, Liquid and Gas.
+                    // Light passes through the translucent liquids and rain.
                     match layer {
                         ChunkLayer::Solid => {
                             spawned.insert(MeshMaterial3d(solid.clone()));
-                        }
-                        ChunkLayer::Gas => {
-                            spawned.insert((MeshMaterial3d(gas.clone()), NotShadowCaster));
                         }
                         ChunkLayer::Liquid => {
                             let material = liquid_materials.add(own_material(liquid));

@@ -578,6 +578,24 @@ fn run(
                 format!("swirls {}", u8::from(fluids.swirls)),
             );
         }
+        Ok(Command::Fluid(FluidControl::Clouds(value))) => {
+            if let Some(on) = value {
+                fluids.clouds = on;
+            }
+            return state.print(
+                LineKind::Reply,
+                format!("clouds {}", u8::from(fluids.clouds)),
+            );
+        }
+        Ok(Command::Fluid(FluidControl::CloudDistance(value))) => {
+            if let Some(metres) = value {
+                fluids.cloud_distance = metres;
+            }
+            return state.print(
+                LineKind::Reply,
+                format!("cloud_distance {} m", fluids.cloud_distance),
+            );
+        }
         Ok(Command::Worker(control)) => control,
         Ok(clock_command @ (Command::Pause | Command::Resume | Command::Step)) => {
             let action = match clock_command {
