@@ -5,6 +5,11 @@
 // ray through the box, stopping at the scene, which it reads from the depth prepass. The density
 // texture holds the Chunk's gas, and one Cell around it: RGB is the gas's linear colour, and A the
 // cube root of its opacity per metre. Noise breaks it into slowly churning billows.
+//
+// Gas is seen to move (step 51). The `previous` texture holds the Chunk's gas a Tick ago, and the
+// density blends from it to now over the glide, as liquid surfaces do (liquid.wesl). The `drift`
+// texture holds which way, and how fast, the gas in each Cell drifts, and carries the billows
+// along with it, as a flow map.
 
 import bevy_pbr::render::{
     forward_io::VertexOutput,
@@ -23,6 +28,14 @@ import bevy_core_pipeline::tonemapping::tone_mapping;
 @group(constants::MATERIAL_BIND_GROUP) @binding(1) var density_sampler: sampler;
 // x: light, 0–1; y: draw distance, m; z: fade, m; w: unused.
 @group(constants::MATERIAL_BIND_GROUP) @binding(2) var<uniform> params: vec4<f32>;
+// The density a Tick ago: the same texture as `density` when nothing changed.
+@group(constants::MATERIAL_BIND_GROUP) @binding(3) var previous: texture_3d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(4) var previous_sampler: sampler;
+// Each Cell's drift, each axis from −1.5..1.5 m/s mapped to 0..1; A unused.
+@group(constants::MATERIAL_BIND_GROUP) @binding(5) var drift: texture_3d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(6) var drift_sampler: sampler;
+// x: `globals.time` when these textures were put in place; y: seconds to blend over, 0 for none.
+@group(constants::MATERIAL_BIND_GROUP) @binding(7) var<uniform> glide: vec4<f32>;
 
 // One Chunk across, and the texture's edge: the Chunk and one Cell around it.
 const CHUNK: f32 = 32.0;
@@ -33,6 +46,13 @@ const STEP: f32 = 0.5;
 const MAX_STEPS: i32 = 112;
 // How many billows there are per metre.
 const BILLOW_SCALE: f32 = 0.35;
+// The fastest drift, m/s: `MAX_DRIFT` in src/render/clouds.rs.
+const MAX_DRIFT: f32 = 1.5;
+// How often, in seconds, each of the flow map's two copies of the billows jumps back.
+const DRIFT_PERIOD: f32 = 2.0;
+// Slower drifts than this, in m/s, are taken as still: one byte of a drift texel is 0.012 m/s,
+// and still gas is stored as 128, 0.006 m/s.
+const STILL_DRIFT: f32 = 0.02;
 
 // A hash of a lattice point, from 0 to 1.
 fn hash(cell: vec3<i32>) -> f32 {
@@ -70,6 +90,45 @@ fn billows(p: vec3<f32>, time: f32, thin: f32) -> f32 {
         + value_noise(q * 4.01 + time * vec3(0.061, -0.047, 0.053) + 41.7)) / 7.0;
     let cut = 0.5 * thin;
     return (0.35 + 1.3 * n) * smoothstep(cut, cut + 0.2, n);
+}
+
+// The billows at `p`, carried along by a drift of `v` m/s: a flow map. Two copies of the billows
+// slide along `v`, half a period apart, and each jumps back to where it started once a period.
+// Each is weighted out as it jumps, so no jump shows, and neither is carried so far that the noise
+// stretches endlessly where the drift varies. Still gas only churns.
+fn drifting_billows(p: vec3<f32>, v: vec3<f32>, time: f32, thin: f32) -> f32 {
+    if all(abs(v) < vec3(STILL_DRIFT)) {
+        return billows(p, time, thin);
+    }
+    let phase_a = fract(time / DRIFT_PERIOD);
+    let phase_b = fract(time / DRIFT_PERIOD + 0.5);
+    // 1 as phase_a's copy jumps back, so it is hidden then.
+    let weight = abs(phase_a * 2.0 - 1.0);
+    return mix(
+        billows(p - v * (phase_a * DRIFT_PERIOD), time, thin),
+        billows(p - v * (phase_b * DRIFT_PERIOD), time, thin),
+        weight
+    );
+}
+
+// How far the blend from a Tick ago to now has gone, from 0 to 1, as in liquid.wesl. If
+// `globals.time` wraps, once an hour, past the blend's start, it shows a Tick ago for at most
+// one frame.
+fn glide_progress(time: f32) -> f32 {
+    return select(1.0, clamp((time - glide.x) / glide.y, 0.0, 1.0), glide.y > 0.0);
+}
+
+// The gas at `uvw`, `progress` of the way from a Tick ago to now. The cube root of the opacity
+// blends, and is cubed later, so opacity eases rather than jumps. Colour blends by how much of
+// each side is there, so gas fading in or out, from or to a transparent side, keeps its own.
+fn blended(uvw: vec3<f32>, progress: f32) -> vec4<f32> {
+    let before = textureSampleLevel(previous, previous_sampler, uvw, 0.0);
+    let now = textureSampleLevel(density, density_sampler, uvw, 0.0);
+    let weight_before = before.a * (1.0 - progress);
+    let weight_now = now.a * progress;
+    let rgb = (before.rgb * weight_before + now.rgb * weight_now)
+        / max(weight_before + weight_now, 1e-6);
+    return vec4(rgb, mix(before.a, now.a, progress));
 }
 
 // Interleaved gradient noise: a different offset for each pixel, from 0 to 1, to hide banding.
@@ -114,20 +173,24 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     var t = (ceil(t0 / STEP - jitter) + jitter) * STEP;
     let time = globals.time;
     let light = params.x;
+    let progress = glide_progress(time);
     var transmittance = 1.0;
     var color = vec3(0.0);
     for (var i = 0; i < MAX_STEPS && t < t1 && transmittance > 0.01; i++) {
         let p = eye + ray * t;
         let local = p - origin + 1.0;
-        let texel = textureSampleLevel(density, density_sampler, local / TEXELS, 0.0);
+        let uvw = local / TEXELS;
+        let texel = blended(uvw, progress);
         if texel.a > 0.0 {
             // The Cell the sample is in, unfiltered: where filtering has thinned it, near an
             // edge, the billows erode harder.
             // A sample in a transparent Cell, lit only by its neighbour, is all edge.
-            let own = textureLoad(density, vec3<i32>(clamp(floor(local), vec3(0.0), vec3(TEXELS - 1.0))), 0).a;
+            let cell = vec3<i32>(clamp(floor(local), vec3(0.0), vec3(TEXELS - 1.0)));
+            let own = mix(textureLoad(previous, cell, 0).a, textureLoad(density, cell, 0).a, progress);
             let thin = select(1.0 - clamp(texel.a / own, 0.0, 1.0), 1.0, own <= 0.0);
             var opacity = texel.a * texel.a * texel.a; // per metre
-            opacity *= billows(p, time, thin);
+            let v = (textureSampleLevel(drift, drift_sampler, uvw, 0.0).xyz * 2.0 - 1.0) * MAX_DRIFT;
+            opacity *= drifting_billows(p, v, time, thin);
             // Draw distance fade.
             opacity *= 1.0 - smoothstep(params.y - params.z, params.y, t);
             let step_alpha = 1.0 - pow(1.0 - min(opacity, 0.99), STEP);

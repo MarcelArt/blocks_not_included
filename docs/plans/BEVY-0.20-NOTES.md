@@ -234,6 +234,17 @@ The workspace uses **Bevy 0.20.1**, released in October 2026. Most tutorials and
 - **Gas changes every Tick.** Gas flow touches nearly every Chunk in the Active Region each Tick, so each cloud there is rebuilt about five times a second while the clock runs. That costs the frame little, since the building is off the main thread: on this laptop, clouds cost about 2 ms either way.
 - **Agent checks: a screenshot shows the frame it is requested in.** A change made in the same `Update` (turning an effect off, removing `DepthPrepass`) already shows in it. Change things on one frame, and take the screenshot on a later one.
 
+## Found in step 51
+
+- **One image bound twice.** A material may name the same `Handle<Image>` in two of its textures: a still cloud's `previous` is its `density`, with nothing extra uploaded.
+- **Agent checks of clouds.**
+  - Steam turns into Water below 372 K, so a test scene of Steam at 300 K shows no cloud at all. Make it 500 K, its walls too. CO₂ draws dark grey and is hard to see against Granite; white Steam against the sky shows best.
+  - A Chunk of nothing but Vacuum never enters `WorldView`, so a saved player in an all-Vacuum sky waits to spawn for ever. Put one solid Cell in each such Chunk.
+  - To see which way a shader goes, return a colour from each of its `discard` branches for one run. Clouds that seemed missing were there, only faint.
+  - A real mouse over the window still turns the view. Zero `AccumulatedMouseMotion::delta` in `PreUpdate`, after `InputSystems`.
+- **Frame times and vsync.** With vsync, every frame takes the display's interval (6.94 ms at 144 Hz), whatever is drawn. Measure with `Window { present_mode: PresentMode::AutoNoVsync, .. }`.
+- **Two checkouts must not share a target folder.** Cargo names a workspace's artifacts by a hash that leaves out the path, so building an older commit's worktree into this `CARGO_TARGET_DIR` overwrote this checkout's game crate, and cargo then called it fresh. Touch the changed sources to rebuild it. A separate target folder, even a copy-on-write clone of this one, rebuilds Bevy from scratch: 19 minutes here.
+
 ## Threads and tasks
 
 - On this 8-thread laptop, Bevy's defaults are 4 compute threads, 2 async-compute threads and 2 IO threads. The sim runs on its own thread (ADR 0003) with its own sized pool (step 08), so leave Bevy's pools at their defaults unless you have a measurement that says otherwise.

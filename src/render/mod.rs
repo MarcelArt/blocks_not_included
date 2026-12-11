@@ -463,6 +463,19 @@ fn glide_seconds(glide: bool, target_rate: f64) -> f32 {
     }
 }
 
+/// A glide starting now, as the liquid and cloud shaders read it: x, the time on their clock
+/// (`globals.time`, which is `Time::elapsed_secs_wrapped`); y, [`glide_seconds`]; z and w unused.
+/// Liquid surfaces glide from one Tick's height to the next over it, and clouds from one Tick's
+/// density to the next.
+fn glide_from_now(time: &Time, report: &SimReport, effects: &FluidEffects) -> Vec4 {
+    Vec4::new(
+        time.elapsed_secs_wrapped(),
+        glide_seconds(effects.glide, report.target_rate),
+        0.0,
+        0.0,
+    )
+}
+
 /// Draws each Chunk whose meshing has finished, at its copy nearest the focus: each layer with
 /// faces gets a new mesh, and each without stops being drawn. Each new liquid mesh starts to
 /// glide from the heights its surfaces had a Tick ago, and the Chunk's swirls take up its new
@@ -477,12 +490,7 @@ fn finish_meshing(
     mut swirls: ResMut<Swirls>,
 ) {
     // The glide starts as the mesh is put in place: the shader reads the same clock.
-    let glide = Vec4::new(
-        time.elapsed_secs_wrapped(),
-        glide_seconds(effects.glide, report.target_rate),
-        0.0,
-        0.0,
-    );
+    let glide = glide_from_now(&time, &report, &effects);
     let ChunkMeshes {
         solid,
         liquid,

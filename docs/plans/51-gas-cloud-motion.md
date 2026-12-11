@@ -50,6 +50,8 @@ Files to modify: `src/render/clouds.rs`, `assets/shaders/clouds.wesl`, `src/rend
                        hidden: Option<ElementId>) -> Vec<u8>
    ```
 
+   **Decided while implementing (2026-12-12): pressure is grams.** CONTEXT.md makes a gas's Mass its pressure, and the simulation pushes one gas into another by grams, so a settled boundary between two gases holds equal grams either side. Each neighbour's Mass is therefore read in atmospheres of the drifting Cell's own gas: its grams ÷ (that gas's Density × 1 m³). For one gas and Vacuum this is the reading above. Reading each Cell in its own gas's atmospheres would make Steam at 1430 g (2.4 atm) beside Oxygen at 1430 g (1 atm) stream into it forever. The test `gas_drifts_into_another_gas_by_the_grams_either_side` pins this.
+
    For each gas Cell, along each axis:
    - **Central difference.** The drift is `(p(−1) − p(+1)) / 2`, with `p` the pressure.
    - **Walls.** A solid or liquid neighbour takes the Cell's own pressure, so no drift points into it.

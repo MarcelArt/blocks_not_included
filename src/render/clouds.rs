@@ -8,6 +8,13 @@
 //! reads from the depth prepass. The box draws its back faces and is never depth-tested, so it
 //! works from inside too.
 //!
+//! Gas is seen to move (step 51, ADR 0007). Each volume holds its Chunk's texture from a Tick ago
+//! as well as now, and its density blends from one to the other over a Tick's real time, with the
+//! same glide as liquid surfaces ([`super::glide_from_now`]); `glide 0` turns the blend off. A
+//! volume lasts while either snapshot holds visible gas, so the last of a Chunk's gas fades out
+//! before its volume goes. And a third texture holds which way the gas drifts ([`drift_texels`]),
+//! from fuller Cells toward emptier ones, which carries the billows along.
+//!
 //! The gas of the eye Cell ([`EyeFluid`]) is never drawn: step 52 turns it into view fog. When it
 //! changes, every volume is rebuilt without it. Clouds reach [`FluidEffects::cloud_distance`] from
 //! the camera and fade over the last [`CLOUD_FADE_M`] of it. They dim with the camera's daylight
@@ -18,6 +25,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+use std::time::Duration;
 
 use bevy::asset::RenderAssetUsages;
 use bevy::image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor};
@@ -37,10 +45,10 @@ use sim::{CHUNK_SIZE, Cell, CellPos, ChunkPos, ElementId, ElementTable, Phase};
 use super::eye::{EyeFluid, track_eye_fluid};
 use super::mesher::{ChunkNeighbourhood, neighbours};
 use super::scene::SkyLight;
-use super::{FluidEffects, drawn_at, take_nearest};
+use super::{FluidEffects, drawn_at, glide_from_now, take_nearest};
 use crate::overlay::NormalLook;
 use crate::session::{Session, SessionSystems};
-use crate::sim_bridge::{Elements, SimFocus};
+use crate::sim_bridge::{Elements, SimFocus, SimReport};
 use crate::world::{WorldView, opacity_at};
 
 /// The edge of a cloud texture: one Chunk and one Cell around it, so neighbouring volumes blend
@@ -70,10 +78,15 @@ struct CloudLook {
     atmosphere_grams: u32,
 }
 
-/// How each gas is drawn as cloud, by [`ElementId::index`]: `None` for every Element that isn't a
-/// gas with a tint, which is never drawn.
+/// How each gas is drawn as cloud, and which Elements carry gas, by [`ElementId::index`].
 #[derive(Clone, Debug, PartialEq)]
-pub struct CloudLooks(Vec<Option<CloudLook>>);
+pub struct CloudLooks {
+    /// `None` for every Element that isn't a gas with a tint, which is never drawn.
+    looks: Vec<Option<CloudLook>>,
+    /// Whether gas can flow into and out of a Cell of the Element: a gas or Vacuum, but not a
+    /// solid or a liquid.
+    open: Vec<bool>,
+}
 
 impl CloudLooks {
     pub fn new(elements: &ElementTable) -> Self {
@@ -87,21 +100,40 @@ impl CloudLooks {
                 })
             })
             .collect();
-        Self(looks)
+        let open = elements
+            .iter()
+            .map(|(_, element)| matches!(element.phase, Phase::Gas | Phase::Vacuum))
+            .collect();
+        Self { looks, open }
+    }
+
+    /// How `cell` is drawn, if it is a gas with a tint other than the `hidden` one.
+    fn look(&self, cell: Cell, hidden: Option<ElementId>) -> Option<CloudLook> {
+        if Some(cell.element) == hidden {
+            return None;
+        }
+        self.looks
+            .get(usize::from(cell.element.index()))
+            .copied()
+            .flatten()
     }
 
     /// The texel `cell` is drawn as: its gas's colour, and the cube root of its opacity per
     /// metre. `None` for a Cell that isn't drawn: anything but a gas with a tint, and the
     /// `hidden` gas.
     fn texel(&self, cell: Cell, hidden: Option<ElementId>) -> Option<[u8; 4]> {
-        if Some(cell.element) == hidden {
-            return None;
-        }
-        let look = self.0.get(usize::from(cell.element.index())).copied().flatten()?;
+        let look = self.look(cell, hidden)?;
         let opacity = opacity_at(cell.mass_grams, look.tint, look.atmosphere_grams);
         let alpha = unit_to_byte(opacity.cbrt());
         let [r, g, b] = look.rgb;
         (alpha > 0).then_some([r, g, b, alpha])
+    }
+
+    /// The grams of gas in `cell`, which are its pressure (`CONTEXT.md`, Mass): 0 for Vacuum.
+    /// `None` for a solid or a liquid, which takes no gas.
+    fn gas_grams(&self, cell: Cell) -> Option<u32> {
+        let open = self.open.get(usize::from(cell.element.index())).copied();
+        open.unwrap_or(false).then_some(cell.mass_grams)
     }
 }
 
@@ -194,6 +226,127 @@ fn dilate_colours(texels: &mut [u8]) {
     }
 }
 
+/// The fastest gas drifts, in m/s, and the most a drift texel holds along each axis.
+pub const MAX_DRIFT: f32 = 1.5;
+
+/// How fast gas drifts for each atmosphere of its own gas of difference between the Cells
+/// either side of it, halved, in m/s.
+const DRIFT_PER_ATMOSPHERE: f32 = 3.0;
+
+/// A drift texel for still gas, and for every Cell that isn't drawn.
+const STILL: [u8; 4] = [128, 128, 128, 0];
+
+/// A drift along one axis, from −[`MAX_DRIFT`] to [`MAX_DRIFT`] m/s, as a byte from 0 to 255.
+/// 0 m/s is 127.5, rounded to 128.
+fn drift_byte(speed: f32) -> u8 {
+    unit_to_byte(speed / MAX_DRIFT * 0.5 + 0.5)
+}
+
+/// Which way, and how fast in m/s, visible gas drifts in each texel: down the gradient of
+/// pressure, which for a gas is its Mass, with Vacuum at 0 and no flow into or out of solids and
+/// liquids. RGBA8 like the density texels, each axis mapped from −1.5..1.5 m/s to 0..255, A
+/// unused.
+///
+/// Along each axis, a Cell drifts by the central difference of Mass either side of it, read in
+/// atmospheres of the Cell's own gas (Density × 1 m³): (p(−1) − p(+1)) / 2, times
+/// [`DRIFT_PER_ATMOSPHERE`]. Reading a neighbour of another gas by its grams too, as the
+/// simulation does when one gas pushes into another, keeps a settled boundary between two gases
+/// still. A solid or liquid neighbour, or one in an unloaded Chunk, takes the Cell's own Mass,
+/// so gas never drifts into it. The drift is at most [`MAX_DRIFT`] fast. Every Cell that isn't
+/// drawn, the `hidden` gas included, is still.
+pub fn drift_texels(
+    neighbourhood: &ChunkNeighbourhood,
+    looks: &CloudLooks,
+    hidden: Option<ElementId>,
+) -> Vec<u8> {
+    let mut texels = STILL.repeat(CLOUD_TEXELS.pow(3));
+    let offset = |texel: usize| texel as i32 - 1;
+    for k in 0..CLOUD_TEXELS {
+        for j in 0..CLOUD_TEXELS {
+            for i in 0..CLOUD_TEXELS {
+                let at = [offset(i), offset(j), offset(k)];
+                let Some(cell) = neighbourhood.cell(at) else {
+                    continue;
+                };
+                // Only visible gas drifts.
+                let (Some(look), Some(_)) = (looks.look(cell, hidden), looks.texel(cell, hidden))
+                else {
+                    continue;
+                };
+                let own = cell.mass_grams;
+                // Every neighbour's grams, in this Cell's atmospheres.
+                let atmospheres_at = |at: [i32; 3]| {
+                    let grams = neighbourhood
+                        .cell(at)
+                        .and_then(|cell| looks.gas_grams(cell))
+                        .unwrap_or(own);
+                    grams as f32 / look.atmosphere_grams as f32
+                };
+                let mut drift = Vec3::ZERO;
+                for axis in 0..3 {
+                    let (mut below, mut above) = (at, at);
+                    below[axis] -= 1;
+                    above[axis] += 1;
+                    drift[axis] = (atmospheres_at(below) - atmospheres_at(above))
+                        * 0.5
+                        * DRIFT_PER_ATMOSPHERE;
+                }
+                let [x, y, z] = drift.clamp_length_max(MAX_DRIFT).to_array().map(drift_byte);
+                let at = texel_index(i, j, k);
+                texels[at..at + 3].copy_from_slice(&[x, y, z]);
+            }
+        }
+    }
+    texels
+}
+
+/// A cloud's texels a Tick ago.
+#[derive(Debug, PartialEq)]
+pub enum Before {
+    /// The Chunk and every neighbour are the same snapshots as now, so the texels now serve for
+    /// both, and nothing blends.
+    Same,
+    /// [`cloud_texels`] a Tick ago: `None` if the Chunk held no visible gas then, so it is all
+    /// transparent.
+    Texels(Option<Vec<u8>>),
+}
+
+/// What building one Chunk's cloud makes, from its snapshots now and a Tick ago.
+#[derive(Debug, PartialEq)]
+pub struct CloudBuild {
+    /// [`cloud_texels`] now: `None` if the Chunk holds no visible gas now, as when the last of it
+    /// has just left, so it is all transparent and the volume fades out.
+    pub now: Option<Vec<u8>>,
+    pub before: Before,
+    /// [`drift_texels`] now: `None` with `now`, when nothing drifts.
+    pub drift: Option<Vec<u8>>,
+}
+
+/// Builds a Chunk's cloud from its neighbourhood `now` and a Tick `before`, leaving out the
+/// `hidden` gas. `None` if neither holds visible gas, so the Chunk needs no volume.
+pub fn build_cloud(
+    now: &ChunkNeighbourhood,
+    before: &ChunkNeighbourhood,
+    looks: &CloudLooks,
+    hidden: Option<ElementId>,
+) -> Option<CloudBuild> {
+    let texels = cloud_texels(now, looks, hidden);
+    let before = if now.same_snapshots(before) {
+        Before::Same
+    } else {
+        Before::Texels(cloud_texels(before, looks, hidden))
+    };
+    if texels.is_none() && matches!(before, Before::Same | Before::Texels(None)) {
+        return None;
+    }
+    let drift = texels.is_some().then(|| drift_texels(now, looks, hidden));
+    Some(CloudBuild {
+        now: texels,
+        before,
+        drift,
+    })
+}
+
 /// Whether the Chunk at `pos` lies within `distance` of `camera`: whether the nearest point of
 /// its box is.
 pub fn in_reach(camera: Vec3, pos: ChunkPos, distance: f32) -> bool {
@@ -233,7 +386,7 @@ fn chunks_in_reach(
     reach
 }
 
-/// A cloud texture as an image: linear between texels, and clamped at the edges.
+/// A cloud or drift texture as an image: linear between texels, and clamped at the edges.
 fn cloud_image(texels: Vec<u8>) -> Image {
     let size = CLOUD_TEXELS as u32;
     let mut image = Image::new(
@@ -259,16 +412,27 @@ fn cloud_image(texels: Vec<u8>) -> Image {
 }
 
 /// Draws one Chunk's gas as cloud: a box over the Chunk that marches the camera's ray through
-/// `density`.
+/// `density`, blended from `previous` over the glide, with its billows carried along by `drift`.
 #[derive(Asset, TypePath, AsBindGroup, Clone, Debug)]
 pub struct CloudMaterial {
-    /// The Chunk's [`cloud_texels`].
+    /// The Chunk's [`cloud_texels`] now.
     #[texture(0, dimension = "3d")]
     #[sampler(1)]
     pub density: Handle<Image>,
     /// x: light, 0–1; y: draw distance, m; z: fade, m (16); w: unused.
     #[uniform(2)]
     pub params: Vec4,
+    /// The Chunk's [`cloud_texels`] a Tick ago: the same image as `density` when nothing changed.
+    #[texture(3, dimension = "3d")]
+    #[sampler(4)]
+    pub previous: Handle<Image>,
+    /// The Chunk's [`drift_texels`].
+    #[texture(5, dimension = "3d")]
+    #[sampler(6)]
+    pub drift: Handle<Image>,
+    /// x: glide start (`Time::elapsed_secs_wrapped`), y: glide seconds, 0 for none.
+    #[uniform(7)]
+    pub glide: Vec4,
 }
 
 impl Material for CloudMaterial {
@@ -341,6 +505,7 @@ impl Plugin for CloudPlugin {
                     follow_reach,
                     start_building,
                     finish_building,
+                    end_fades,
                     follow_focus.run_if(resource_exists_and_changed::<SimFocus>),
                     set_cloud_params,
                 )
@@ -363,10 +528,18 @@ struct CloudVolumes {
     /// Chunks within reach whose clouds are out of date and not yet being rebuilt.
     stale: HashSet<ChunkPos>,
     /// Building under way. Dropping a task cancels it.
-    tasks: HashMap<ChunkPos, Task<Option<Vec<u8>>>>,
-    /// The entity drawing each Chunk's cloud, and its material. A Chunk without visible gas has
-    /// none.
+    tasks: HashMap<ChunkPos, Task<Option<CloudBuild>>>,
+    /// The entity drawing each Chunk's cloud, and its material. A Chunk without visible gas now
+    /// or a Tick ago has none.
     entities: HashMap<ChunkPos, (Entity, Handle<CloudMaterial>)>,
+    /// Volumes whose Chunk holds no visible gas now, fading out what it held a Tick ago, and
+    /// when their fade ends (`Time::elapsed`). Nothing rebuilds them once it has, so they stop
+    /// being drawn then.
+    fading: HashMap<ChunkPos, Duration>,
+    /// A texture of nothing: the side of a volume without visible gas.
+    clear: Handle<Image>,
+    /// A texture of gas that doesn't drift.
+    still: Handle<Image>,
     /// What every volume's material holds as [`CloudMaterial::params`].
     params: Vec4,
 }
@@ -376,6 +549,7 @@ impl CloudVolumes {
     fn stop_drawing(&mut self, pos: ChunkPos, commands: &mut Commands) {
         self.stale.remove(&pos);
         self.tasks.remove(&pos);
+        self.fading.remove(&pos);
         if let Some((entity, _)) = self.entities.remove(&pos) {
             commands.entity(entity).despawn();
         }
@@ -390,10 +564,11 @@ impl CloudVolumes {
 
 fn set_up_clouds(
     mut commands: Commands,
-    mut meshes: ResMut<Assets<Mesh>>,
+    (mut meshes, mut images): (ResMut<Assets<Mesh>>, ResMut<Assets<Image>>),
     (elements, effects, sky): (Res<Elements>, Res<FluidEffects>, Res<SkyLight>),
 ) {
     let size = CHUNK_SIZE as f32;
+    let texels = CLOUD_TEXELS.pow(3);
     commands.insert_resource(CloudVolumes {
         mesh: meshes.add(Cuboid::new(size, size, size)),
         looks: Arc::new(CloudLooks::new(&elements)),
@@ -402,6 +577,9 @@ fn set_up_clouds(
         stale: HashSet::new(),
         tasks: HashMap::new(),
         entities: HashMap::new(),
+        fading: HashMap::new(),
+        clear: images.add(cloud_image(vec![0; texels * 4])),
+        still: images.add(cloud_image(STILL.repeat(texels))),
         params: cloud_params(sky.0, effects.cloud_distance),
     });
 }
@@ -440,6 +618,7 @@ fn follow_reach(
         volumes.reach.clear();
         volumes.stale.clear();
         volumes.tasks.clear();
+        volumes.fading.clear();
         return;
     }
     let reach = chunks_in_reach(
@@ -448,12 +627,9 @@ fn follow_reach(
         view.bounds(),
         |pos| view.chunk(pos).is_some(),
     );
-    for &pos in volumes.reach.difference(&reach) {
-        volumes.stale.remove(&pos);
-        volumes.tasks.remove(&pos);
-        if let Some((entity, _)) = volumes.entities.remove(&pos) {
-            commands.entity(entity).despawn();
-        }
+    let left: Vec<ChunkPos> = volumes.reach.difference(&reach).copied().collect();
+    for pos in left {
+        volumes.stop_drawing(pos, &mut commands);
     }
     volumes
         .stale
@@ -475,73 +651,141 @@ fn follow_reach(
 }
 
 /// Starts building the stale clouds nearest the focus on the async compute pool, up to
-/// [`BUILDS_PER_FRAME`].
-fn start_building(view: Res<WorldView>, focus: Res<SimFocus>, mut volumes: ResMut<CloudVolumes>) {
+/// [`BUILDS_PER_FRAME`], from each Chunk's neighbourhood now and a Tick ago. While gliding is
+/// off nothing blends, so the Tick before isn't built.
+fn start_building(
+    (view, focus, effects): (Res<WorldView>, Res<SimFocus>, Res<FluidEffects>),
+    mut volumes: ResMut<CloudVolumes>,
+) {
     let pool = AsyncComputeTaskPool::get();
     let volumes = &mut *volumes;
     for pos in take_nearest(&mut volumes.stale, focus.0, view.bounds(), BUILDS_PER_FRAME) {
-        // The view finds neighbours across a seam by any of their addresses.
-        let Some(neighbourhood) = ChunkNeighbourhood::gather(pos, |pos| view.chunk(pos).cloned())
-        else {
+        // The view finds neighbours across a seam by any of their addresses. Each Chunk in the
+        // view has a previous snapshot, if only the one it has now.
+        let Some(now) = ChunkNeighbourhood::gather(pos, |pos| view.chunk(pos).cloned()) else {
             continue;
         };
+        let before = effects
+            .glide
+            .then(|| ChunkNeighbourhood::gather(pos, |pos| view.previous_chunk(pos).cloned()))
+            .flatten()
+            .unwrap_or_else(|| now.clone());
         let looks = Arc::clone(&volumes.looks);
         let hidden = volumes.hidden;
-        let task = pool.spawn(async move { cloud_texels(&neighbourhood, &looks, hidden) });
+        let task = pool.spawn(async move { build_cloud(&now, &before, &looks, hidden) });
         // This cancels any building of the Chunk's cloud already under way, which is out of date.
         volumes.tasks.insert(pos, task);
     }
 }
 
+/// The textures of a finished build, as [`CloudMaterial`]'s `density`, `previous` and `drift`.
+/// A side without visible gas is `clear`, and gas with no drift `still`; a Tick ago is the same
+/// image as now when nothing changed.
+fn build_textures(
+    build: CloudBuild,
+    images: &mut Assets<Image>,
+    clear: &Handle<Image>,
+    still: &Handle<Image>,
+) -> [Handle<Image>; 3] {
+    let mut image = |texels: Option<Vec<u8>>, none: &Handle<Image>| {
+        texels.map_or_else(|| none.clone(), |texels| images.add(cloud_image(texels)))
+    };
+    let density = image(build.now, clear);
+    let previous = match build.before {
+        Before::Same => density.clone(),
+        Before::Texels(texels) => image(texels, clear),
+    };
+    let drift = image(build.drift, still);
+    [density, previous, drift]
+}
+
 /// Draws each cloud whose building has finished, at its copy nearest the focus: a Chunk with
-/// visible gas gets a volume, or its volume a new texture, and one without stops being drawn.
+/// visible gas now or a Tick ago gets a volume, or its volume new textures, and one without stops
+/// being drawn. Each starts to blend from a Tick ago to now, and one whose Chunk holds no visible
+/// gas now fades out until [`end_fades`] takes it away.
 fn finish_building(
     mut commands: Commands,
     mut volumes: ResMut<CloudVolumes>,
     (mut images, mut materials): (ResMut<Assets<Image>>, ResMut<Assets<CloudMaterial>>),
     (view, focus): (Res<WorldView>, Res<SimFocus>),
+    (time, report, effects): (Res<Time>, Res<SimReport>, Res<FluidEffects>),
 ) {
+    // The blend starts as the textures are put in place: the shader reads the same clock.
+    let glide = glide_from_now(&time, &report, &effects);
+    let fade_ends = time.elapsed() + Duration::from_secs_f32(glide.y);
     let CloudVolumes {
         mesh,
         tasks,
         entities,
+        fading,
+        clear,
+        still,
         params,
         ..
     } = &mut *volumes;
     tasks.retain(|&pos, task| {
-        let Some(texels) = check_ready(task) else {
+        let Some(build) = check_ready(task) else {
             return true;
         };
-        match (texels, entities.get(&pos)) {
-            (Some(texels), Some((_, material))) => {
-                // A new texture, rather than one changed in place, so the material takes it up.
-                if let Some(mut material) = materials.get_mut(material) {
-                    material.density = images.add(cloud_image(texels));
-                }
-            }
-            (Some(texels), None) => {
-                let material = materials.add(CloudMaterial {
-                    density: images.add(cloud_image(texels)),
-                    params: *params,
-                });
-                let entity = commands
-                    .spawn((
-                        CloudVolume { pos },
-                        Mesh3d(mesh.clone()),
-                        MeshMaterial3d(material.clone()),
-                        Transform::from_translation(volume_centre(&view, pos, &focus)),
-                        NotShadowCaster,
-                        NormalLook,
-                        DespawnOnExit(Session::Open),
-                    ))
-                    .id();
-                entities.insert(pos, (entity, material));
-            }
-            (None, Some(&(entity, _))) => {
+        let Some(build) = build else {
+            fading.remove(&pos);
+            if let Some((entity, _)) = entities.remove(&pos) {
                 commands.entity(entity).despawn();
-                entities.remove(&pos);
             }
-            (None, None) => {}
+            return false;
+        };
+        if build.now.is_none() {
+            fading.insert(pos, fade_ends);
+        } else {
+            fading.remove(&pos);
+        }
+        let [density, previous, drift] = build_textures(build, &mut images, clear, still);
+        if let Some((_, material)) = entities.get(&pos) {
+            // New textures, rather than ones changed in place, so the material takes them up.
+            if let Some(mut material) = materials.get_mut(material) {
+                material.density = density;
+                material.previous = previous;
+                material.drift = drift;
+                material.glide = glide;
+            }
+            return false;
+        }
+        let material = materials.add(CloudMaterial {
+            density,
+            params: *params,
+            previous,
+            drift,
+            glide,
+        });
+        let entity = commands
+            .spawn((
+                CloudVolume { pos },
+                Mesh3d(mesh.clone()),
+                MeshMaterial3d(material.clone()),
+                Transform::from_translation(volume_centre(&view, pos, &focus)),
+                NotShadowCaster,
+                NormalLook,
+                DespawnOnExit(Session::Open),
+            ))
+            .id();
+        entities.insert(pos, (entity, material));
+        false
+    });
+}
+
+/// Stops drawing each volume whose fade out has ended: its Chunk held no visible gas when it was
+/// last built, and it has finished blending away what it held a Tick before.
+fn end_fades(mut commands: Commands, time: Res<Time>, mut volumes: ResMut<CloudVolumes>) {
+    let now = time.elapsed();
+    let CloudVolumes {
+        fading, entities, ..
+    } = &mut *volumes;
+    fading.retain(|pos, ends| {
+        if *ends > now {
+            return true;
+        }
+        if let Some((entity, _)) = entities.remove(pos) {
+            commands.entity(entity).despawn();
         }
         false
     });
@@ -595,7 +839,7 @@ fn set_cloud_params(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::render::test_support::{elements, origin_neighbourhood, world_with_mass};
+    use crate::render::test_support::{World, elements, origin_neighbourhood, world_with_mass};
 
     /// The four bytes of texel `(i, j, k)`.
     fn texel(texels: &[u8], [i, j, k]: [usize; 3]) -> [u8; 4] {
@@ -697,6 +941,269 @@ mod tests {
         let loaded = ChunkNeighbourhood::gather(origin, |pos| world.get(&pos).cloned()).unwrap();
         let texels = cloud_texels(&loaded, &looks, None).unwrap();
         assert!(texel(&texels, [0, 5, 6])[3] > 0);
+    }
+
+    /// The drift of texel `(i, j, k)` in m/s: the inverse of the byte mapping, −1.5..1.5 m/s
+    /// from 0..255.
+    fn drift(texels: &[u8], at: [usize; 3]) -> Vec3 {
+        let [x, y, z, _] = texel(texels, at);
+        Vec3::new(x.into(), y.into(), z.into()) / 255.0 * 3.0 - 1.5
+    }
+
+    /// Asserts that each axis of `actual` is within 0.02 m/s of `expected`: one byte step is
+    /// 3 m/s ÷ 255 ≈ 0.012 m/s.
+    fn assert_drift(actual: Vec3, expected: Vec3) {
+        assert!(
+            (actual - expected).abs().max_element() <= 0.02,
+            "{actual} ≠ {expected}"
+        );
+    }
+
+    #[test]
+    fn gas_drifts_from_a_fuller_cell_toward_an_emptier_one() {
+        let looks = CloudLooks::new(&elements());
+        // Steam at 2 and 1 atmospheres (600 g each), then Vacuum at x = 5, along y = z = 5.
+        // Each Steam Cell has the same Mass above and below it, so y is level.
+        let mut cells = Vec::new();
+        for (x, grams) in [(3, 1_200), (4, 600)] {
+            for y in 4..=6 {
+                cells.push((CellPos::new(x, y, 5), "Steam", grams));
+            }
+        }
+        let world = world_with_mass(&cells);
+
+        let texels = drift_texels(&origin_neighbourhood(&world), &looks, None);
+
+        assert_eq!(texels.len(), 34 * 34 * 34 * 4);
+        // The middle Cell, (4, 5, 5): (2 − 0) ÷ 2 × 3 m/s = 3 m/s along +x, clamped to 1.5. Its
+        // z neighbours are both Vacuum, and its y neighbours both hold 1 atmosphere.
+        assert_drift(drift(&texels, [5, 6, 6]), Vec3::new(1.5, 0.0, 0.0));
+    }
+
+    #[test]
+    fn level_gas_does_not_drift() {
+        let looks = CloudLooks::new(&elements());
+        let mut cells = Vec::new();
+        for x in 4..=6 {
+            for y in 4..=6 {
+                for z in 4..=6 {
+                    // One atmosphere of Oxygen.
+                    cells.push((CellPos::new(x, y, z), "Oxygen", 1_430));
+                }
+            }
+        }
+        let world = world_with_mass(&cells);
+
+        let texels = drift_texels(&origin_neighbourhood(&world), &looks, None);
+
+        assert_drift(drift(&texels, [6, 6, 6]), Vec3::ZERO);
+    }
+
+    #[test]
+    fn gas_beside_a_wall_never_drifts_into_it() {
+        let looks = CloudLooks::new(&elements());
+        let steam = CellPos::new(5, 5, 5);
+        let world = world_with_mass(&[
+            (CellPos::new(4, 5, 5), "Granite", 2_700_000),
+            (steam, "Steam", 600),
+        ]);
+
+        let texels = drift_texels(&origin_neighbourhood(&world), &looks, None);
+
+        // The Granite takes the Steam's own 1 atmosphere, and the Vacuum beyond is 0:
+        // (1 − 0) ÷ 2 × 3 = 1.5 m/s along +x, away from the wall.
+        assert_drift(drift(&texels, [6, 6, 6]), Vec3::new(1.5, 0.0, 0.0));
+
+        // With Steam at 1 atmosphere beyond instead: (1 − 1) ÷ 2 × 3 = 0, never toward the wall.
+        let world = world_with_mass(&[
+            (CellPos::new(4, 5, 5), "Granite", 2_700_000),
+            (steam, "Steam", 600),
+            (CellPos::new(6, 5, 5), "Steam", 600),
+        ]);
+        let texels = drift_texels(&origin_neighbourhood(&world), &looks, None);
+        assert_drift(drift(&texels, [6, 6, 6]), Vec3::ZERO);
+
+        // Water is closed to gas too.
+        let world = world_with_mass(&[
+            (CellPos::new(4, 5, 5), "Water", 1_000_000),
+            (steam, "Steam", 600),
+        ]);
+        let texels = drift_texels(&origin_neighbourhood(&world), &looks, None);
+        assert_drift(drift(&texels, [6, 6, 6]), Vec3::new(1.5, 0.0, 0.0));
+    }
+
+    #[test]
+    fn gas_drifts_into_another_gas_by_the_grams_either_side() {
+        let looks = CloudLooks::new(&elements());
+        // Steam with Steam behind it along −x and Oxygen ahead along +x, holding equal grams:
+        // the simulation moves nothing between them, so a settled boundary like this is still.
+        let steam = CellPos::new(5, 5, 5);
+        let world = world_with_mass(&[
+            (CellPos::new(4, 5, 5), "Steam", 1_430),
+            (steam, "Steam", 1_430),
+            (CellPos::new(6, 5, 5), "Oxygen", 1_430),
+        ]);
+
+        let texels = drift_texels(&origin_neighbourhood(&world), &looks, None);
+
+        // Both neighbours read in the Steam's own atmospheres, 600 g: (1430 − 1430) ÷ 600 = 0.
+        // In each gas's own atmospheres, 2.38 against 1, it would stream into the Oxygen.
+        assert_drift(drift(&texels, [6, 6, 6]), Vec3::ZERO);
+
+        // With more grams behind it, it drifts into the Oxygen by the difference in grams.
+        let world = world_with_mass(&[
+            (CellPos::new(4, 5, 5), "Steam", 700),
+            (steam, "Steam", 700),
+            (CellPos::new(6, 5, 5), "Oxygen", 600),
+        ]);
+        let texels = drift_texels(&origin_neighbourhood(&world), &looks, None);
+        // (700 − 600) ÷ 600 ÷ 2 × 3 = 0.25 m/s along +x.
+        assert_drift(drift(&texels, [6, 6, 6]), Vec3::new(0.25, 0.0, 0.0));
+    }
+
+    #[test]
+    fn gas_beside_an_unloaded_chunk_drifts_as_beside_a_wall() {
+        let looks = CloudLooks::new(&elements());
+        // Steam at 1 atmosphere in the Chunk's last Cell along x, with Vacuum before it. The +x
+        // neighbour isn't loaded.
+        let world = world_with_mass(&[(CellPos::new(31, 5, 5), "Steam", 600)]);
+
+        let texels = drift_texels(&origin_neighbourhood(&world), &looks, None);
+
+        // The unknown Cell takes the Steam's own pressure: (0 − 1) ÷ 2 × 3 = −1.5 m/s along x.
+        assert_drift(drift(&texels, [32, 6, 6]), Vec3::new(-1.5, 0.0, 0.0));
+    }
+
+    #[test]
+    fn hidden_and_non_gas_cells_have_no_drift() {
+        let looks = CloudLooks::new(&elements());
+        let world = world_with_mass(&[
+            // Oxygen at 2 then 1 atmospheres, beside Vacuum.
+            (CellPos::new(5, 5, 5), "Oxygen", 2_860),
+            (CellPos::new(6, 5, 5), "Oxygen", 1_430),
+            // Steam at 2 then 1 atmospheres, beside Vacuum, under Granite and over Water.
+            (CellPos::new(9, 5, 5), "Steam", 1_200),
+            (CellPos::new(10, 5, 5), "Steam", 600),
+            (CellPos::new(10, 6, 5), "Granite", 2_700_000),
+            (CellPos::new(10, 4, 5), "Water", 1_000_000),
+        ]);
+        let chunk = origin_neighbourhood(&world);
+
+        // Shown, both gases drift.
+        let texels = drift_texels(&chunk, &looks, None);
+        assert!(drift(&texels, [7, 6, 6]).x > 0.5);
+        assert!(drift(&texels, [11, 6, 6]).x > 0.5);
+
+        let texels = drift_texels(&chunk, &looks, Some(id("Oxygen")));
+        // The hidden Oxygen.
+        assert_drift(drift(&texels, [6, 6, 6]), Vec3::ZERO);
+        assert_drift(drift(&texels, [7, 6, 6]), Vec3::ZERO);
+        // The Vacuum the Steam drifts into, the Granite above it and the Water below.
+        assert_drift(drift(&texels, [12, 6, 6]), Vec3::ZERO);
+        assert_drift(drift(&texels, [11, 7, 6]), Vec3::ZERO);
+        assert_drift(drift(&texels, [11, 5, 6]), Vec3::ZERO);
+        // A Cell of the unloaded −x neighbour, in the padding.
+        assert_drift(drift(&texels, [0, 6, 6]), Vec3::ZERO);
+        // The Steam still drifts.
+        assert!(drift(&texels, [11, 6, 6]).x > 0.5);
+    }
+
+    #[test]
+    fn a_still_chunk_builds_one_texture_for_both_snapshots() {
+        let looks = CloudLooks::new(&elements());
+        let world = world_with_mass(&[
+            (CellPos::new(3, 4, 5), "Steam", 600),
+            (CellPos::new(32, 4, 5), "Steam", 600),
+        ]);
+        // `previous_chunk` gives the current snapshot of the Chunk and of every neighbour.
+        let now = origin_neighbourhood(&world);
+        let before = origin_neighbourhood(&world);
+
+        let build = build_cloud(&now, &before, &looks, None).unwrap();
+
+        // One buffer serves for both: the same texels the Tick before would have built.
+        assert_eq!(build.before, Before::Same);
+        assert_eq!(build.now, cloud_texels(&before, &looks, None));
+
+        // A neighbour sent again, with the same Cells, is a snapshot of its own: both are built,
+        // and equal.
+        let resent: World = world
+            .iter()
+            .map(|(&pos, cells)| (pos, Arc::from(cells.to_vec())))
+            .collect();
+        let build = build_cloud(&now, &origin_neighbourhood(&resent), &looks, None).unwrap();
+        assert_eq!(build.before, Before::Texels(build.now.clone()));
+    }
+
+    #[test]
+    fn a_new_puff_blends_in_from_transparent() {
+        let looks = CloudLooks::new(&elements());
+        let puff = CellPos::new(3, 4, 5);
+        let elsewhere = (CellPos::new(20, 20, 20), "Steam", 600);
+        let before = world_with_mass(&[elsewhere]);
+        let now = world_with_mass(&[elsewhere, (puff, "Steam", 600)]);
+
+        let build = build_cloud(
+            &origin_neighbourhood(&now),
+            &origin_neighbourhood(&before),
+            &looks,
+            None,
+        )
+        .unwrap();
+
+        let Before::Texels(Some(before_texels)) = &build.before else {
+            panic!("the Chunk held visible gas a Tick ago: {:?}", build.before);
+        };
+        assert_eq!(texel(before_texels, [4, 5, 6])[3], 0);
+        assert!(texel(build.now.as_ref().unwrap(), [4, 5, 6])[3] > 0);
+
+        // A Chunk that held no visible gas at all is all transparent a Tick ago.
+        let empty = world_with_mass(&[]);
+        let build = build_cloud(
+            &origin_neighbourhood(&now),
+            &origin_neighbourhood(&empty),
+            &looks,
+            None,
+        )
+        .unwrap();
+        assert_eq!(build.before, Before::Texels(None));
+        assert!(build.drift.is_some());
+    }
+
+    #[test]
+    fn a_volume_lasts_while_either_snapshot_holds_visible_gas() {
+        let looks = CloudLooks::new(&elements());
+        let gas = world_with_mass(&[(CellPos::new(3, 4, 5), "Steam", 600)]);
+        let empty = world_with_mass(&[]);
+
+        // The last of the gas has just left: the volume fades out, with nothing drifting.
+        let build = build_cloud(
+            &origin_neighbourhood(&empty),
+            &origin_neighbourhood(&gas),
+            &looks,
+            None,
+        )
+        .unwrap();
+        assert_eq!(build.now, None);
+        assert!(matches!(build.before, Before::Texels(Some(_))));
+        assert_eq!(build.drift, None);
+
+        // Neither snapshot holds visible gas: no volume.
+        let none = build_cloud(
+            &origin_neighbourhood(&empty),
+            &origin_neighbourhood(&empty),
+            &looks,
+            None,
+        );
+        assert_eq!(none, None);
+        // Nor when the only gas is hidden.
+        let hidden = build_cloud(
+            &origin_neighbourhood(&gas),
+            &origin_neighbourhood(&gas),
+            &looks,
+            Some(id("Steam")),
+        );
+        assert_eq!(hidden, None);
     }
 
     #[test]

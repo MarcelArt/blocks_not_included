@@ -129,6 +129,7 @@ impl SolidColors {
 }
 
 /// What meshing a Chunk reads: its own Cells, and those of each neighbour that is loaded.
+#[derive(Clone)]
 pub struct ChunkNeighbourhood {
     cells: Arc<[Cell]>,
     /// In [`NEIGHBOURS`] order. `None` where the neighbour isn't loaded.
@@ -150,6 +151,21 @@ impl ChunkNeighbourhood {
     /// The Chunk's own Cells, in the order `sim` lists them.
     pub fn cells(&self) -> &[Cell] {
         &self.cells
+    }
+
+    /// Whether `other` holds the very same snapshots, the Chunk's and each neighbour's, and
+    /// lacks the same neighbours. Snapshots with equal Cells but sent apart count as different.
+    pub fn same_snapshots(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.cells, &other.cells)
+            && self
+                .neighbours
+                .iter()
+                .zip(&other.neighbours)
+                .all(|pair| match pair {
+                    (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+                    (None, None) => true,
+                    _ => false,
+                })
     }
 
     /// The Cells of the neighbour at `offset`, if it is loaded.
