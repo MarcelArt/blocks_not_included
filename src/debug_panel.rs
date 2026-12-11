@@ -569,6 +569,15 @@ fn run(
                 format!("slopes {}", u8::from(fluids.slopes)),
             );
         }
+        Ok(Command::Fluid(FluidControl::Swirls(value))) => {
+            if let Some(on) = value {
+                fluids.swirls = on;
+            }
+            return state.print(
+                LineKind::Reply,
+                format!("swirls {}", u8::from(fluids.swirls)),
+            );
+        }
         Ok(Command::Worker(control)) => control,
         Ok(clock_command @ (Command::Pause | Command::Resume | Command::Step)) => {
             let action = match clock_command {

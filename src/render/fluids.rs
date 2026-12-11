@@ -73,6 +73,17 @@ enum Look {
     },
 }
 
+/// How a liquid is drawn, for effects drawn outside its Chunk's meshes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LiquidLook {
+    /// Linear RGBA.
+    pub color: [f32; 4],
+    /// Mass of a full Cell: Density × 1 m³.
+    pub capacity_grams: f32,
+    /// Whether it glows, as Magma does.
+    pub glows: bool,
+}
+
 /// How each Element is drawn as a fluid, by [`ElementId::index`], and whether Falling liquid is
 /// drawn as rain.
 #[derive(Clone, Debug)]
@@ -143,13 +154,34 @@ impl FluidLooks {
     /// Whether `cell` is drawn as rain: liquid that is Falling into `below`, while rain is on. An
     /// unknown Cell below counts as not Falling.
     fn is_rain(&self, cell: Cell, below: Option<Cell>) -> bool {
-        self.rain
-            && matches!(self.of(cell.element), Look::Liquid { .. })
+        self.rain && self.is_falling(cell, below)
+    }
+
+    /// Whether `cell` is liquid that is Falling into `below`, by [`sim::is_falling`], whether or
+    /// not it is drawn as rain. An unknown Cell below counts as not Falling.
+    pub fn is_falling(&self, cell: Cell, below: Option<Cell>) -> bool {
+        matches!(self.of(cell.element), Look::Liquid { .. })
             && below.is_some_and(|below| {
                 // An Element the table doesn't know can't be asked about.
                 usize::from(below.element.index()) < self.looks.len()
                     && sim::is_falling(cell, below, &self.elements)
             })
+    }
+
+    /// How a liquid Element is drawn; `None` for an Element that isn't liquid.
+    pub fn liquid(&self, element: ElementId) -> Option<LiquidLook> {
+        match self.of(element) {
+            Look::Liquid {
+                tile,
+                color,
+                capacity_grams,
+            } => Some(LiquidLook {
+                color,
+                capacity_grams,
+                glows: tile == LiquidTile::Magma,
+            }),
+            _ => None,
+        }
     }
 
     fn of(&self, element: ElementId) -> Look {
@@ -599,12 +631,14 @@ mod tests {
         glide: true,
         rain: false,
         slopes: false,
+        swirls: true,
     };
     /// Falling liquid drawn as rain, with the pre-slope geometry.
     const RAIN: FluidEffects = FluidEffects {
         glide: true,
         rain: true,
         slopes: false,
+        swirls: true,
     };
 
     /// Water's colour at [`LIQUID_ALPHA`].

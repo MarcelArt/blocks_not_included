@@ -40,7 +40,7 @@ pub(super) const COMMANDS: &[CommandInfo] = &[
     info(
         "get",
         "get NAME",
-        "Show a variable: health, temperature, gravity, time, rate, glide, rain or slopes",
+        "Show a variable: health, temperature, gravity, time, rate, glide, rain, slopes or swirls",
     ),
     info(
         "set",
@@ -79,10 +79,15 @@ pub(super) const COMMANDS: &[CommandInfo] = &[
         "slopes [0|1]",
         "Whether liquid surfaces slope between Cells",
     ),
+    info(
+        "swirls",
+        "swirls [0|1]",
+        "Whether swirls churn where liquid spills and lands",
+    ),
 ];
 
 /// The values that `get`, `set` and the Source form read and write.
-pub(super) const VARIABLES: [&str; 8] = [
+pub(super) const VARIABLES: [&str; 9] = [
     "health",
     "temperature",
     "gravity",
@@ -91,6 +96,7 @@ pub(super) const VARIABLES: [&str; 8] = [
     "glide",
     "rain",
     "slopes",
+    "swirls",
 ];
 
 /// The commands whose name or description contains `filter`, ignoring case; every command for
@@ -121,6 +127,7 @@ pub(super) enum FluidControl {
     Glide(Option<bool>),
     Rain(Option<bool>),
     Slopes(Option<bool>),
+    Swirls(Option<bool>),
 }
 
 #[derive(Debug, PartialEq)]
@@ -148,6 +155,7 @@ fn wrong_use(name: &str) -> String {
         "glide" => "glide takes 0 or 1".into(),
         "rain" => "rain takes 0 or 1".into(),
         "slopes" => "slopes takes 0 or 1".into(),
+        "swirls" => "swirls takes 0 or 1".into(),
         _ => match COMMANDS.iter().find(|command| command.name == name) {
             Some(command) => format!("Usage: {}", command.usage),
             None => format!("Unknown command \"{name}\". Type help, or find TEXT"),
@@ -187,6 +195,7 @@ pub(super) fn parse(line: &str) -> Result<Command, String> {
         "glide" => Fluid(Glide(read(name, value, switch)?)),
         "rain" => Fluid(Rain(read(name, value, switch)?)),
         "slopes" => Fluid(Slopes(read(name, value, switch)?)),
+        "swirls" => Fluid(Swirls(read(name, value, switch)?)),
         _ => {
             return Err(format!(
                 "\"{name}\" isn't a variable. The variables are {}",
@@ -467,6 +476,18 @@ mod tests {
         assert_eq!(parse("slopes 1"), Ok(Fluid(Slopes(Some(true)))));
         assert_eq!(parse("set slopes on"), Ok(Fluid(Slopes(Some(true)))));
         assert_eq!(parse("slopes 2"), Err("slopes takes 0 or 1".into()));
+    }
+
+    #[test]
+    fn swirls_reads_and_sets_0_or_1() {
+        use Command::Fluid;
+        use FluidControl::Swirls;
+        assert_eq!(parse("swirls"), Ok(Fluid(Swirls(None))));
+        assert_eq!(parse("get swirls"), Ok(Fluid(Swirls(None))));
+        assert_eq!(parse("swirls 0"), Ok(Fluid(Swirls(Some(false)))));
+        assert_eq!(parse("swirls 1"), Ok(Fluid(Swirls(Some(true)))));
+        assert_eq!(parse("set swirls off"), Ok(Fluid(Swirls(Some(false)))));
+        assert_eq!(parse("swirls 2"), Err("swirls takes 0 or 1".into()));
     }
 
     #[test]

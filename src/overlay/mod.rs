@@ -140,6 +140,11 @@ impl ShownOverlay {
     }
 }
 
+/// An entity that draws part of the world's normal look outside the Chunk meshes, such as the
+/// swirls where liquid spills and lands. An Overlay hides it as it hides the Chunk meshes.
+#[derive(Component, Clone, Copy, Debug, Default)]
+pub struct NormalLook;
+
 /// The entity drawing the Overlay of the Chunk at this position.
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct OverlayMesh(pub ChunkPos);
@@ -397,8 +402,15 @@ fn follow_focus_round_the_planet(
     }
 }
 
-/// While an Overlay is shown, hides the normal look of every Chunk.
-fn hide_normal_look(shown: Res<ShownOverlay>, mut chunks: Query<&mut Visibility, With<ChunkMesh>>) {
+/// The entities that draw the world's normal look.
+type DrawingNormalLook = Or<(With<ChunkMesh>, With<NormalLook>)>;
+
+/// While an Overlay is shown, hides the normal look of every Chunk, and everything else that
+/// draws it.
+fn hide_normal_look(
+    shown: Res<ShownOverlay>,
+    mut chunks: Query<&mut Visibility, DrawingNormalLook>,
+) {
     let visibility = if shown.is_some() {
         Visibility::Hidden
     } else {

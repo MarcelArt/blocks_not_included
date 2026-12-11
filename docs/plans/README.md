@@ -116,7 +116,7 @@ Shared decisions:
 | [46 Glide liquid surfaces between Ticks](46-glide-liquid-surfaces.md) | Liquid surfaces rise and fall smoothly over each 0.2 s Tick instead of jumping five times a second. | — | done |
 | [47 Draw Falling liquid as rain](47-falling-liquid-rain.md) | A Falling Cell shows as tinted streaks scrolling down at 8 m/s, denser with more Mass, instead of a box. Magma rain glows. | 46 | done |
 | [48 Slope liquid surfaces](48-slope-liquid-surfaces.md) | Neighbouring liquid surfaces join in ramps, a thin sheet tapers to the ground at its rim, and the texture drifts downhill. | 46, 47 | done |
-| [49 Swirl where liquid spills and lands](49-spill-and-landing-swirls.md) | An animated swirl shows at each lip and landing while liquid pours, sized by how much falls, and fades in and out over 0.3 s. | 47 | |
+| [49 Swirl where liquid spills and lands](49-spill-and-landing-swirls.md) | An animated swirl shows at each lip and landing while liquid pours, sized by how much falls, and fades in and out over 0.3 s. | 47 | done |
 | [50 Draw gases as clouds](50-gas-clouds.md) | Every gas except the eye Cell's shows as a soft, billowing cloud, faint when thin and denser with more Mass. It replaces the tinted gas faces. | — | |
 | [51 Show gas moving between Cells](51-gas-cloud-motion.md) | Cloud density blends across each Tick, and the billows drift from fuller Cells toward emptier ones. | 46, 50 | |
 | [52 Fog the view in the eye Cell's fluid](52-eye-fluid-fog.md) | With the eyes in a gas, Water or Magma, distance fog takes that fluid's colour, thicker with more Mass, easing over 0.3 s. | 50 | |

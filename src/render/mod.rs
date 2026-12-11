@@ -1,6 +1,7 @@
 //! Drawing the world: every Chunk in [`WorldView`] has its solid Cells drawn as textured
 //! cubes, its resting liquids as filled volumes, its Falling liquids as rain, and its tinted gases
-//! as a faint haze, remeshed off the main thread whenever they change. [`ScenePlugin`] adds the sky and the sun.
+//! as a faint haze, remeshed off the main thread whenever they change. Swirls churn where liquid
+//! spills over an edge and where it lands ([`swirls`]). [`ScenePlugin`] adds the sky and the sun.
 //!
 //! All of it lasts as long as the World: closing it despawns every Chunk's meshes and drops the
 //! meshing under way, so none of it is drawn in the next World.
@@ -15,6 +16,7 @@ mod liquid_material;
 mod mesher;
 mod rain;
 mod scene;
+mod swirls;
 #[cfg(test)]
 pub(crate) mod test_support;
 
@@ -40,6 +42,7 @@ pub(crate) use mesher::{ChunkGeometry, ChunkNeighbourhood, Faces, face_neighbour
 use mesher::{SolidColors, mesh_solids};
 use rain::{RainMaterial, RainStreaks, WIDEST_STREAK_M};
 pub use scene::ScenePlugin;
+use swirls::{SwirlSite, Swirls, draw_swirls, fade_swirls, set_up_swirls, swirl_sites};
 
 /// How many Chunks may start meshing each frame. Render distance fills in about 6 s, at some 200
 /// Chunks a second, and each arrival also sends its loaded neighbours back to be remeshed: on
@@ -61,6 +64,8 @@ pub struct FluidEffects {
     pub rain: bool,
     /// Whether resting liquid surfaces meet at shared corner heights.
     pub slopes: bool,
+    /// Whether swirls churn where liquid spills over an edge and where it lands.
+    pub swirls: bool,
 }
 
 impl Default for FluidEffects {
@@ -69,6 +74,7 @@ impl Default for FluidEffects {
             glide: true,
             rain: true,
             slopes: true,
+            swirls: true,
         }
     }
 }
@@ -85,11 +91,12 @@ impl Plugin for ChunkMeshPlugin {
         .init_resource::<FluidEffects>()
             .add_systems(
                 OnEnter(Session::Open),
-                set_up_chunk_meshes.in_set(SessionSystems::Build),
+                (set_up_chunk_meshes, set_up_swirls).in_set(SessionSystems::Build),
             )
             // Meshing under way is dropped, which cancels it. The entities go by `DespawnOnExit`.
             .add_systems(OnExit(Session::Open), |mut commands: Commands| {
                 commands.remove_resource::<ChunkMeshes>();
+                commands.remove_resource::<Swirls>();
             })
             .add_systems(
                 Update,
@@ -100,6 +107,8 @@ impl Plugin for ChunkMeshPlugin {
                     start_meshing,
                     finish_meshing,
                     follow_focus_round_the_planet.run_if(resource_exists_and_changed::<SimFocus>),
+                    fade_swirls,
+                    draw_swirls,
                 )
                     .chain()
                     .run_if(in_state(Session::Open)),
@@ -159,6 +168,10 @@ pub struct ChunkMesh {
 /// A Chunk's new meshes, by [`ChunkLayer`]: `None` for a layer with nothing to draw.
 type LayerMeshes = [Option<Mesh>; ChunkLayer::ALL.len()];
 
+/// What meshing a Chunk makes: its meshes, where its Magma's lights go, relative to its origin,
+/// and its swirls' sites.
+type Meshed = (LayerMeshes, Vec<Vec3>, Vec<SwirlSite>);
+
 /// What is drawn of each Chunk, and what is being meshed.
 #[derive(Resource)]
 struct ChunkMeshes {
@@ -177,7 +190,7 @@ struct ChunkMeshes {
     /// Chunks in the view whose meshes are out of date and not yet being remade.
     stale: HashSet<ChunkPos>,
     /// Meshing under way. Dropping a task cancels it.
-    tasks: HashMap<ChunkPos, Task<(LayerMeshes, Vec<Vec3>)>>,
+    tasks: HashMap<ChunkPos, Task<Meshed>>,
     /// The entities drawing each Chunk, by [`ChunkLayer`]. A layer with nothing to draw has none.
     entities: HashMap<ChunkPos, [Option<Entity>; ChunkLayer::ALL.len()]>,
 }
@@ -311,17 +324,20 @@ fn use_fluid_effects(
     meshes.stale.extend(view.chunks().map(|(pos, _)| pos));
 }
 
-/// Stops drawing Chunks that left the view this frame. Marks stale every Chunk in the view that
-/// changed, and every one with a neighbour that changed or left, since the faces along its border
-/// depend on its face neighbours, and the shading of their corners on its edge and corner
-/// neighbours too. On a Planet, a neighbour across a seam is marked by its canonical address.
+/// Stops drawing Chunks that left the view this frame, and fades out their swirls. Marks stale
+/// every Chunk in the view that changed, and every one with a neighbour that changed or left,
+/// since the faces along its border depend on its face neighbours, and the shading of their
+/// corners on its edge and corner neighbours too. On a Planet, a neighbour across a seam is marked
+/// by its canonical address.
 fn follow_world_view(
     mut commands: Commands,
     view: Res<WorldView>,
     mut meshes: ResMut<ChunkMeshes>,
+    mut swirls: ResMut<Swirls>,
 ) {
     let meshes = &mut *meshes;
     for pos in view.removed() {
+        swirls.fade_out(*pos);
         meshes.stale.remove(pos);
         meshes.tasks.remove(pos);
         for entity in meshes.entities.remove(pos).into_iter().flatten().flatten() {
@@ -368,6 +384,7 @@ fn start_meshing(view: Res<WorldView>, focus: Res<SimFocus>, mut meshes: ResMut<
             let solid = mesh_solids(&neighbourhood, &colors);
             let fluids = mesh_fluids(&neighbourhood, &before, &looks);
             let lights = magma_lights(&fluids.magma);
+            let sites = swirl_sites(&neighbourhood, &looks);
             let layers = [
                 solid,
                 fluids.liquid,
@@ -377,7 +394,7 @@ fn start_meshing(view: Res<WorldView>, focus: Res<SimFocus>, mut meshes: ResMut<
                 fluids.magma_rain,
             ]
             .map(|geometry| (!geometry.is_empty()).then(|| geometry.into_mesh()));
-            (layers, lights)
+            (layers, lights, sites)
         });
         // This cancels any meshing of the Chunk already under way, which is out of date.
         meshes.tasks.insert(pos, task);
@@ -445,15 +462,16 @@ fn glide_seconds(glide: bool, target_rate: f64) -> f32 {
 
 /// Draws each Chunk whose meshing has finished, at its copy nearest the focus: each layer with
 /// faces gets a new mesh, and each without stops being drawn. Each new liquid mesh starts to
-/// glide from the heights its surfaces had a Tick ago.
+/// glide from the heights its surfaces had a Tick ago, and the Chunk's swirls take up its new
+/// sites.
 fn finish_meshing(
     mut commands: Commands,
     mut meshes: ResMut<ChunkMeshes>,
     (mut mesh_assets, mut liquid_materials): (ResMut<Assets<Mesh>>, ResMut<Assets<LiquidMaterial>>),
     gliding: Query<&MeshMaterial3d<LiquidMaterial>>,
-    view: Res<WorldView>,
-    focus: Res<SimFocus>,
+    (view, focus): (Res<WorldView>, Res<SimFocus>),
     (time, report, effects): (Res<Time>, Res<SimReport>, Res<FluidEffects>),
+    mut swirls: ResMut<Swirls>,
 ) {
     // The glide starts as the mesh is put in place: the shader reads the same clock.
     let glide = Vec4::new(
@@ -474,9 +492,10 @@ fn finish_meshing(
         ..
     } = &mut *meshes;
     tasks.retain(|&pos, task| {
-        let Some((layer_meshes, lights)) = check_ready(task) else {
+        let Some((layer_meshes, lights, sites)) = check_ready(task) else {
             return true;
         };
+        swirls.apply(pos, &sites);
         let drawn = entities.entry(pos).or_default();
         for (layer, mesh) in ChunkLayer::ALL.into_iter().zip(layer_meshes) {
             let entity = &mut drawn[layer.index()];

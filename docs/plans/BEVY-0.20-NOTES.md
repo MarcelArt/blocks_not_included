@@ -208,6 +208,14 @@ The workspace uses **Bevy 0.20.1**, released in October 2026. Most tutorials and
 - **An extension with no fields.** `#[derive(Asset, AsBindGroup, Reflect, Clone, Debug, Default)] struct RainStreaks {}` works as a `MaterialExtension` that only swaps the vertex shader and adds a vertex attribute.
 - **Different wrapping per axis.** `assets.load_builder().with_settings(|s: &mut ImageLoaderSettings| …).load(path)` sets `s.sampler = ImageSampler::Descriptor(…)`, and `ImageSamplerDescriptor { address_mode_u: ClampToEdge, address_mode_v: Repeat, ..ImageSamplerDescriptor::nearest() }` keeps the four density bands of `rain.png` apart across u while the streaks scroll endlessly down v.
 
+## Found in step 49
+
+- **Unlit materials don't glow.** A `StandardMaterial` with `unlit: true` ignores `emissive` and `emissive_texture`, so the glowing swirls use a lit material, as Magma rain does.
+- **Drawing order of Blend meshes.** Bevy sorts them back to front by the view depth of their `Aabb`'s centre, shifted by the material's `depth_bias`: a larger bias draws later, over other translucent meshes.
+- **A mesh with nothing to draw.** Bevy warns about a mesh that "contains no vertices", so take the entity's `Mesh3d` away instead.
+- **Taking `Mesh3d` away loses the material.** The render world forgets the entity's material when its `Mesh3d` goes (`late_sweep_material_instances`). It takes the material up again only when `MeshMaterial3d` or `ViewVisibility` changes, so an entity given its `Mesh3d` back draws nothing. Insert `MeshMaterial3d` again with it.
+- **A mesh rebuilt every frame.** A mesh used only by the render world (`RenderAssetUsages::RENDER_WORLD`) can be replaced each frame with `Assets::insert(&handle, mesh)` on a handle from `Assets::reserve_handle`.
+
 ## Threads and tasks
 
 - On this 8-thread laptop, Bevy's defaults are 4 compute threads, 2 async-compute threads and 2 IO threads. The sim runs on its own thread (ADR 0003) with its own sized pool (step 08), so leave Bevy's pools at their defaults unless you have a measurement that says otherwise.
