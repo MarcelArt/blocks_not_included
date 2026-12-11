@@ -10,9 +10,18 @@
 import bevy_pbr::prepass::io::{Vertex, VertexOutput, decompress_vertex};
 @else
 import bevy_pbr::render::{
-    forward_io::{Vertex, VertexOutput, decompress_vertex},
+    forward_io::{Vertex, VertexOutput, FragmentOutput, decompress_vertex},
     mesh_view_bindings::globals,
+    pbr_fragment::pbr_input_from_standard_material,
+    pbr_functions::{alpha_discard, apply_pbr_lighting, main_pass_post_lighting_processing},
+    pbr_types,
 };
+
+@if(!PREPASS_PIPELINE && VISIBILITY_RANGE_DITHER)
+import bevy_pbr::render::pbr_functions::visibility_range_dither;
+
+@if(!PREPASS_PIPELINE && MATERIAL_OIT_ENABLED)
+import bevy_core_pipeline::oit::draw::oit_draw;
 
 import bevy_pbr::render::{
     mesh_functions,
@@ -128,5 +137,60 @@ fn vertex(vertex_in: Vertex, @location(8) previous_y: f32) -> VertexOutput {
 @if(VISIBILITY_RANGE_DITHER)
     out.visibility_range_dither = mesh_functions::get_visibility_range_dither_level(vertex_in.instance_index, world_from_local[3]);
 
+    return out;
+}
+
+// StandardMaterial's forward shading, with the actual gliding triangle's normal and UVs.
+@if(!PREPASS_PIPELINE)
+@fragment
+fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> FragmentOutput {
+    var shifted = in;
+@if(VERTEX_NORMALS) {
+    // The fan shares five vertices, so recover each triangle's own normal from its positions.
+    let face = cross(dpdx(in.world_position.xyz), dpdy(in.world_position.xyz));
+    if in.world_normal.y > 0.0 {
+        let outward = select(-face, face, dot(face, in.world_normal) > 0.0);
+        shifted.world_normal = normalize(outward);
+    }
+}
+@if(VERTEX_UVS_A && VERTEX_UVS_B) {
+    let row = in.uv.y * ATLAS_ROWS;
+    if row < FLAT_ROW && any(in.uv_b != vec2<f32>(0.0)) {
+        let base = floor(row / 2.0) * 2.0;
+        // Sample upstream so the pattern moves downhill. The sampler repeats u and each
+        // artwork row repeats within its own pair of atlas rows along v.
+        let offset = in.uv_b * globals.time;
+        let v = fract(row - base - offset.y);
+        shifted.uv = vec2(in.uv.x - offset.x, (base + v) / ATLAS_ROWS);
+    }
+}
+@if(VISIBILITY_RANGE_DITHER)
+    visibility_range_dither(in.position, in.visibility_range_dither);
+
+    var pbr_input = pbr_input_from_standard_material(shifted, is_front);
+    pbr_input.material.base_color = alpha_discard(
+        pbr_input.material.flags, pbr_input.material.alpha_cutoff, pbr_input.material.base_color
+    );
+
+    var out: FragmentOutput;
+    if (pbr_input.material.flags & pbr_types::STANDARD_MATERIAL_FLAGS_UNLIT_BIT) == 0u {
+        out.color = apply_pbr_lighting(pbr_input);
+    } else {
+        out.color = pbr_input.material.base_color;
+    }
+    out.color = main_pass_post_lighting_processing(pbr_input, out.color);
+
+@if(MATERIAL_OIT_ENABLED) {
+    let alpha_mode = pbr_input.material.flags & pbr_types::STANDARD_MATERIAL_FLAGS_ALPHA_MODE_RESERVED_BITS;
+    if alpha_mode == pbr_types::STANDARD_MATERIAL_FLAGS_ALPHA_MODE_BLEND {
+        oit_draw(in.position, vec4(out.color.rgb * out.color.a, out.color.a));
+        discard;
+    }
+    if alpha_mode == pbr_types::STANDARD_MATERIAL_FLAGS_ALPHA_MODE_PREMULTIPLIED
+        || alpha_mode == pbr_types::STANDARD_MATERIAL_FLAGS_ALPHA_MODE_ADD {
+        oit_draw(in.position, out.color);
+        discard;
+    }
+}
     return out;
 }

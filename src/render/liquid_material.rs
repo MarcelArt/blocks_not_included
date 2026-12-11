@@ -1,6 +1,6 @@
 //! The material liquid surfaces are drawn with: `StandardMaterial`, lit and textured as before,
-//! with a vertex shader that glides each surface from the height it had a Tick ago to its height
-//! now (ADR 0007).
+//! with a vertex shader that glides each surface between Tick snapshots (ADR 0007) and a
+//! fragment shader that shades each top triangle and drifts its texture downhill.
 //!
 //! Every liquid vertex carries its height a Tick ago in [`ATTRIBUTE_PREVIOUS_Y`]. Each drawn
 //! Chunk has a material of its own, whose [`LiquidSurface::glide`] says when its mesh was put in
@@ -38,6 +38,10 @@ pub struct LiquidSurface {
 
 impl MaterialExtension for LiquidSurface {
     fn vertex_shader() -> ShaderRef {
+        SHADER.into()
+    }
+
+    fn fragment_shader() -> ShaderRef {
         SHADER.into()
     }
 

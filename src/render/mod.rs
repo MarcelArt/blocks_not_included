@@ -59,6 +59,8 @@ pub struct FluidEffects {
     pub glide: bool,
     /// Whether Falling liquid is drawn as rain, rather than as boxes like liquid at rest.
     pub rain: bool,
+    /// Whether resting liquid surfaces meet at shared corner heights.
+    pub slopes: bool,
 }
 
 impl Default for FluidEffects {
@@ -66,6 +68,7 @@ impl Default for FluidEffects {
         Self {
             glide: true,
             rain: true,
+            slopes: true,
         }
     }
 }
@@ -293,18 +296,18 @@ fn use_element_colors(
     meshes.stale.extend(view.chunks().map(|(pos, _)| pos));
 }
 
-/// Takes up rain switched on or off: every Chunk is remeshed with Falling liquid drawn the new
-/// way. Other effects don't change the meshes.
+/// Remeshes every Chunk when rain or slopes changes how liquid is drawn.
 fn use_fluid_effects(
     elements: Res<Elements>,
     effects: Res<FluidEffects>,
     view: Res<WorldView>,
     mut meshes: ResMut<ChunkMeshes>,
 ) {
-    if meshes.looks.rain() == effects.rain {
+    if meshes.looks.matches_geometry(effects.as_ref()) {
         return;
     }
     meshes.looks = Arc::new(FluidLooks::new(&elements, *effects));
+    meshes.tasks.clear();
     meshes.stale.extend(view.chunks().map(|(pos, _)| pos));
 }
 
@@ -386,13 +389,18 @@ fn start_meshing(view: Res<WorldView>, focus: Res<SimFocus>, mut meshes: ResMut<
 fn magma_lights(magma: &ChunkGeometry) -> Vec<Vec3> {
     let mut regions = HashSet::new();
     let mut lights = Vec::new();
-    for (corners, normals) in magma
-        .positions
-        .chunks_exact(4)
-        .zip(magma.normals.chunks_exact(4))
-    {
-        let normal = Vec3::from(normals[0]);
-        let center = (Vec3::from(corners[0]) + Vec3::from(corners[2])) * 0.5;
+    // The triangles of each face start at the same vertex, the centre for a top fan or a
+    // corner for a quad.
+    let (triangles, _) = magma.indices.as_chunks::<3>();
+    for face in triangles.chunk_by(|a, b| a[0] == b[0]) {
+        let first = face[0][0] as usize;
+        let normal = Vec3::from(magma.normals[first]);
+        let point = Vec3::from(magma.positions[first]);
+        let center = if face.len() == 4 {
+            point
+        } else {
+            (point + Vec3::from(magma.positions[face[0][2] as usize])) * 0.5
+        };
         let region = ((center - normal * 0.001) / 8.0).floor().as_ivec3();
         if regions.insert(region) {
             lights.push(center + normal * 0.25);

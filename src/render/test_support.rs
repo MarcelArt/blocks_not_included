@@ -151,6 +151,48 @@ pub fn quads_of(geometry: &ChunkGeometry) -> Vec<Quad> {
     quads
 }
 
+/// One indexed triangle, with its mesh normal and the direction determined by winding.
+#[derive(Debug)]
+pub struct Triangle {
+    pub indices: [usize; 3],
+    pub positions: [[f32; 3]; 3],
+    pub normal: [f32; 3],
+    pub winding: [f32; 3],
+}
+
+/// Reads back triangles and checks that their winding is counter-clockwise seen from outside.
+/// Faces that have closed into a line have no winding.
+pub fn triangles_of(geometry: &ChunkGeometry) -> Vec<Triangle> {
+    use bevy::math::Vec3;
+
+    assert_eq!(geometry.indices.len() % 3, 0);
+    assert_eq!(geometry.normals.len(), geometry.positions.len());
+    assert_eq!(geometry.colors.len(), geometry.positions.len());
+
+    geometry
+        .indices
+        .chunks_exact(3)
+        .map(|triangle| {
+            let indices = [0, 1, 2].map(|i| triangle[i] as usize);
+            let positions = indices.map(|i| geometry.positions[i]);
+            let [a, b, c] = positions.map(Vec3::from_array);
+            let winding = (b - a).cross(c - a);
+            let normal = geometry.normals[indices[0]];
+            assert!(indices.iter().all(|&i| geometry.normals[i] == normal));
+            assert!(
+                winding == Vec3::ZERO || winding.dot(Vec3::from(normal)) > 0.0,
+                "triangle {positions:?} winds wrong: it faces {winding}"
+            );
+            Triangle {
+                indices,
+                positions,
+                normal,
+                winding: winding.normalize_or_zero().to_array(),
+            }
+        })
+        .collect()
+}
+
 /// The quads of `geometry`, sorted. Checks, for every quad, that its four corners share one
 /// normal, that it is flat along that normal, and that both its triangles wind
 /// counter-clockwise seen from where the normal points, as Bevy needs to show them.

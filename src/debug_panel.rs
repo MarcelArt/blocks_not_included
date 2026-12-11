@@ -560,6 +560,15 @@ fn run(
             }
             return state.print(LineKind::Reply, format!("rain {}", u8::from(fluids.rain)));
         }
+        Ok(Command::Fluid(FluidControl::Slopes(value))) => {
+            if let Some(on) = value {
+                fluids.slopes = on;
+            }
+            return state.print(
+                LineKind::Reply,
+                format!("slopes {}", u8::from(fluids.slopes)),
+            );
+        }
         Ok(Command::Worker(control)) => control,
         Ok(clock_command @ (Command::Pause | Command::Resume | Command::Step)) => {
             let action = match clock_command {

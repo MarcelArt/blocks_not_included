@@ -186,8 +186,7 @@ impl ChunkNeighbourhood {
     }
 }
 
-/// A Chunk's solid Cells as triangles, with positions relative to the Chunk's origin. Every four
-/// vertices make one quad, drawn as two triangles.
+/// A Chunk's geometry as indexed triangles, with positions relative to the Chunk's origin.
 #[derive(Debug, Default)]
 pub struct ChunkGeometry {
     pub positions: Vec<[f32; 3]>,
@@ -196,6 +195,8 @@ pub struct ChunkGeometry {
     pub colors: Vec<[f32; 4]>,
     pub indices: Vec<u32>,
     pub(super) uvs: Vec<[f32; 2]>,
+    /// For liquids, how fast the texture drifts along x and z, in m/s.
+    pub(super) drift: Vec<[f32; 2]>,
     /// For liquids, the y each vertex had one Tick ago, which the liquid material glides from.
     /// Empty for everything else.
     pub previous_y: Vec<f32>,
@@ -289,6 +290,9 @@ impl ChunkGeometry {
         if !self.uvs.is_empty() {
             mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, self.uvs);
         }
+        if !self.drift.is_empty() {
+            mesh.insert_attribute(Mesh::ATTRIBUTE_UV_1, self.drift);
+        }
         if !self.previous_y.is_empty() {
             mesh.insert_attribute(ATTRIBUTE_PREVIOUS_Y, self.previous_y);
         }
@@ -313,6 +317,7 @@ impl ChunkGeometry {
             colors: Vec::with_capacity(count * 4),
             indices: Vec::with_capacity(count * 6),
             uvs: Vec::new(),
+            drift: Vec::new(),
             previous_y: Vec::new(),
             rain: Vec::new(),
         };

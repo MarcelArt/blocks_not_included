@@ -1,12 +1,11 @@
 //! Turns a Chunk's liquid Cells, and its gas Cells whose Element has a tint, into textured liquid and gas
 //! meshes.
 //!
-//! Each resting liquid Cell is drawn as a box whose top shows how full it is, as [`liquid_fill`]
-//! says: it reaches Mass / Capacity of the way up the Cell, kept between `MIN_SURFACE` and 1, or
-//! all the way under more of the same liquid at rest. A face is left out where the box meets more
-//! of the same liquid at rest or a solid, except for the part of a side that rises above a lower
-//! neighbour's surface. A tinted gas Cell shows a face wherever it borders a different Element
-//! that isn't solid.
+//! Each resting liquid Cell has a surface whose centre stands at [`liquid_fill`] and whose
+//! corners average the surfaces around them. Sides follow those corners. A face is left out where
+//! it meets more of the same liquid at rest or a solid. With slopes off, the surface is a flat
+//! quad at the centre height. A tinted gas Cell shows a face wherever it borders a different
+//! Element that isn't solid.
 //!
 //! A liquid Cell that is Falling, by [`sim::is_falling`], is drawn as rain instead ([`push_rain`]),
 //! while [`FluidEffects::rain`] is on. Faces don't hide against rain: a resting Cell beside it
@@ -18,10 +17,11 @@
 //!
 //! Every liquid vertex also records how high it stood a Tick ago, by the same rules applied to
 //! the Chunk's previous snapshot, so the liquid material can glide each surface up or down to
-//! where it stands now (ADR 0007). A Cell that held none of the liquid a Tick ago, or that was
-//! Falling then, rises from its floor. A step between two surfaces of one liquid that shows now or a Tick ago is drawn in
-//! both, closed into a line at the Cell's own surface where it doesn't show.
+//! where it stands now (ADR 0007). The centre of a Cell that held none of the liquid a Tick ago,
+//! or that was Falling then, rises from its floor. A side that shows now or a Tick ago is drawn
+//! in both, closed into a line at the upper edge where it doesn't show.
 
+use bevy::math::Vec2;
 use sim::{Cell, ElementId, ElementTable, Phase};
 
 use super::FluidEffects;
@@ -85,6 +85,8 @@ pub struct FluidLooks {
     elements: ElementTable,
     /// [`FluidEffects::rain`].
     rain: bool,
+    /// [`FluidEffects::slopes`].
+    slopes: bool,
 }
 
 impl FluidLooks {
@@ -129,12 +131,13 @@ impl FluidLooks {
             drawn,
             elements: elements.clone(),
             rain: effects.rain,
+            slopes: effects.slopes,
         }
     }
 
-    /// Whether Falling liquid is drawn as rain.
-    pub fn rain(&self) -> bool {
-        self.rain
+    /// Whether the effects still call for the same geometry.
+    pub fn matches_geometry(&self, effects: &FluidEffects) -> bool {
+        self.rain == effects.rain && self.slopes == effects.slopes
     }
 
     /// Whether `cell` is drawn as rain: liquid that is Falling into `below`, while rain is on. An
@@ -245,19 +248,36 @@ struct Around<'a> {
 }
 
 impl Around<'_> {
-    /// The box of liquid in this resting Cell: its faces, except where it meets the same liquid
+    /// Corner offsets in x and z, counter-clockwise seen from above.
+    const CORNERS: [[i32; 2]; 4] = [[0, 0], [0, 1], [1, 1], [1, 0]];
+
+    /// The liquid in this resting Cell: its faces, except where it meets the same liquid
     /// at rest or a solid. Which faces show is decided by the Cells now; how high each reached a
     /// Tick ago, by the same rules applied to the Cells then.
     fn mesh_liquid(&self, color: [f32; 4], capacity_grams: f32, geometry: &mut ChunkGeometry) {
+        let above = Facing::UP.step(self.pos);
+        let covered = self.is_same_at(self.now, above);
+        let covered_before = self.is_same_at(self.before, above);
         let height = self.surface(self.now, self.pos, capacity_grams);
         let height_before = self.surface(self.before, self.pos, capacity_grams);
+        let corners = self.top_corners(self.now, height, capacity_grams);
+        let corners_before = self.top_corners(self.before, height_before, capacity_grams);
         // The whole box, from the Cell's floor to its surface.
         let (whole, whole_before) = ([0.0, height], [0.0, height_before]);
         // A full Cell's top lies flush against a solid above it.
-        if !self.is_same_at(self.now, Facing::UP.step(self.pos))
-            && !(self.is_solid(self.next(Facing::UP)) && height >= 1.0)
+        if !covered
+            && !(self.is_solid(self.next(Facing::UP)) && height == 1.0 && corners == [1.0; 4])
         {
-            self.push_face(geometry, Facing::UP, whole, whole_before, color);
+            if self.looks.slopes {
+                self.push_top(
+                    geometry,
+                    [height, height_before],
+                    [corners, corners_before],
+                    color,
+                );
+            } else {
+                self.push_face(geometry, Facing::UP, whole, whole_before, color);
+            }
         }
         if !self.is_same_at(self.now, Facing::DOWN.step(self.pos))
             && !self.is_solid(self.next(Facing::DOWN))
@@ -269,6 +289,29 @@ impl Around<'_> {
                 continue;
             }
             let beside = facing.step(self.pos);
+            if self.looks.slopes {
+                let edge = facing.edge();
+                let side = |cells, corners: [f32; 4], covered| {
+                    let shared = edge.map(|i| corners[i]);
+                    let upper = if covered { [1.0; 2] } else { shared };
+                    let lower = if !self.is_same_at(cells, beside) {
+                        [0.0; 2]
+                    } else if self.is_same_at(cells, Facing::UP.step(beside)) {
+                        [1.0; 2]
+                    } else {
+                        shared
+                    };
+                    // An edge that doesn't show closes against the upper corners.
+                    let lower = [0, 1].map(|i| lower[i].min(upper[i]));
+                    [lower, upper]
+                };
+                let now = side(self.now, corners, covered);
+                let before = side(self.before, corners_before, covered_before);
+                if now[0] != now[1] || before[0] != before[1] {
+                    self.push_quad(geometry, facing, now, before, color);
+                }
+                continue;
+            }
             if !self.is_same_at(self.now, beside) {
                 self.push_face(geometry, facing, whole, whole_before, color);
                 continue;
@@ -293,6 +336,78 @@ impl Around<'_> {
                 );
             }
         }
+    }
+
+    fn top_corners(
+        &self,
+        cells: &ChunkNeighbourhood,
+        height: f32,
+        capacity_grams: f32,
+    ) -> [f32; 4] {
+        if !self.looks.slopes {
+            return [height; 4];
+        }
+        Self::CORNERS.map(|[x, z]| self.corner_height(cells, x, z, capacity_grams))
+    }
+
+    /// The mean surface of the Cells meeting at the corner, leaving out solids. Visit the
+    /// Cells in the same order from either side of an edge so its heights agree exactly.
+    fn corner_height(
+        &self,
+        cells: &ChunkNeighbourhood,
+        x: i32,
+        z: i32,
+        capacity_grams: f32,
+    ) -> f32 {
+        let [x, y, z] = [self.pos[0] + x, self.pos[1], self.pos[2] + z];
+        let mut sum = 0.0;
+        let mut count = 0;
+        for cx in [x - 1, x] {
+            for cz in [z - 1, z] {
+                let pos = [cx, y, cz];
+                if !self.is_solid(cells.cell(pos)) {
+                    sum += f64::from(self.surface(cells, pos, capacity_grams));
+                    count += 1;
+                }
+            }
+        }
+        // All four Cells can be solid in the previous snapshot, where the surface was at 0.
+        (sum / f64::from(count.max(1))) as f32
+    }
+
+    fn push_top(
+        &self,
+        geometry: &mut ChunkGeometry,
+        [height, height_before]: [f32; 2],
+        [corners, corners_before]: [[f32; 4]; 2],
+        color: [f32; 4],
+    ) {
+        let Look::Liquid { tile, .. } = self.look else {
+            unreachable!("only liquid has a sloped top");
+        };
+        let [x, y, z] = self.pos.map(|c| c as f32);
+        let [nw, sw, se, ne] = corners;
+        let gradient = Vec2::new(((ne + se) - (nw + sw)) * 0.5, ((sw + se) - (nw + ne)) * 0.5);
+        let drift = (-2.0 * gradient).clamp_length_max(0.6).to_array();
+        let first = u32::try_from(geometry.positions.len()).expect("fewer than 2³² vertices");
+        let offsets = Self::CORNERS.map(|offset| offset.map(|c| c as f32));
+        for (([dx, dz], top), before) in offsets
+            .into_iter()
+            .chain([[0.5; 2]])
+            .zip(corners.into_iter().chain([height]))
+            .zip(corners_before.into_iter().chain([height_before]))
+        {
+            geometry.positions.push([x + dx, y + top, z + dz]);
+            geometry.previous_y.push(y + before);
+            geometry.uvs.push(tile.uv(x + dx, dz));
+            geometry.drift.push(drift);
+            // The fragment shader reads the face normal from the gliding world positions.
+            geometry.normals.push([0.0, 1.0, 0.0]);
+            geometry.colors.push(color);
+        }
+        geometry
+            .indices
+            .extend([4, 0, 1, 4, 1, 2, 4, 2, 3, 4, 3, 0].map(|index| first + index));
     }
 
     /// A face on each side of this Cell that borders a different Element that isn't solid.
@@ -354,21 +469,30 @@ impl Around<'_> {
         [low_before, high_before]: [f32; 2],
         color: [f32; 4],
     ) {
+        self.push_quad(
+            geometry,
+            facing,
+            [[low; 2], [high; 2]],
+            [[low_before; 2], [high_before; 2]],
+            color,
+        );
+    }
+
+    /// Each pair is an edge, ordered along the horizontal axis of the face.
+    fn push_quad(
+        &self,
+        geometry: &mut ChunkGeometry,
+        facing: Facing,
+        heights: [[f32; 2]; 2],
+        heights_before: [[f32; 2]; 2],
+        color: [f32; 4],
+    ) {
         let [x, y, z] = self.pos.map(|c| c as f32);
-        let now = ([x, y + low, z], [x + 1.0, y + high, z + 1.0]);
-        let before = ([x, y + low_before, z], [x + 1.0, y + high_before, z + 1.0]);
         // The face lies across `axis`; `u` and `v` follow it in turn, so u × v points along
         // +axis, and corners ordered (0, 0), (1, 0), (1, 1), (0, 1) in (u, v) wind
         // counter-clockwise seen from +axis. The other way round suits a face towards −axis.
         let Facing { axis, positive } = facing;
         let (u, v) = ((axis + 1) % 3, (axis + 2) % 3);
-        let corner = |(min, max): ([f32; 3], [f32; 3]), along_u: bool, along_v: bool| {
-            let mut corner = [0.0; 3];
-            corner[axis] = if positive { max[axis] } else { min[axis] };
-            corner[u] = if along_u { max[u] } else { min[u] };
-            corner[v] = if along_v { max[v] } else { min[v] };
-            corner
-        };
         let corners = if positive {
             [(false, false), (true, false), (true, true), (false, true)]
         } else {
@@ -378,11 +502,18 @@ impl Around<'_> {
         let mut normal = [0.0; 3];
         normal[axis] = if positive { 1.0 } else { -1.0 };
         for (along_u, along_v) in corners {
-            let position = corner(now, along_u, along_v);
+            let mut offset = [0; 3];
+            offset[axis] = usize::from(positive);
+            offset[u] = usize::from(along_u);
+            offset[v] = usize::from(along_v);
+            let end = offset[if axis == 0 { 2 } else { 0 }];
+            let position = [
+                x + offset[0] as f32,
+                y + heights[offset[1]][end],
+                z + offset[2] as f32,
+            ];
             if let Look::Liquid { tile, .. } = self.look {
-                geometry
-                    .previous_y
-                    .push(corner(before, along_u, along_v)[1]);
+                geometry.previous_y.push(y + heights_before[offset[1]][end]);
                 let [px, py, pz] = position;
                 // One repeat per Cell. Vertical faces sample only their visible height.
                 let (u, v) = match axis {
@@ -391,6 +522,7 @@ impl Around<'_> {
                     _ => (px, py - y),
                 };
                 geometry.uvs.push(tile.uv(u, v));
+                geometry.drift.push([0.0; 2]);
             }
             geometry.positions.push(position);
             geometry.normals.push(normal);
@@ -433,6 +565,17 @@ impl Facing {
         Self { axis, positive }
     }
 
+    /// The indices in `Around::CORNERS` for the endpoints of this side's upper edge.
+    fn edge(self) -> [usize; 2] {
+        match (self.axis, self.positive) {
+            (0, false) => [0, 1],
+            (0, true) => [3, 2],
+            (2, false) => [0, 3],
+            (2, true) => [1, 2],
+            _ => unreachable!("only sides have an upper edge"),
+        }
+    }
+
     /// The position one Cell from `pos` this way.
     fn step(self, mut pos: [i32; 3]) -> [i32; 3] {
         pos[self.axis] += if self.positive { 1 } else { -1 };
@@ -447,7 +590,7 @@ mod tests {
     use super::*;
     use crate::render::test_support::{
         GlidingQuad, Quad, Streak, World, elements, expected_quads, origin_neighbourhood,
-        previous_ys, quads_of, streaks, world, world_with_mass,
+        previous_ys, quads_of, streaks, triangles_of, world, world_with_mass,
     };
 
     /// Falling liquid drawn as boxes, as before step 47: the box tests below use it, and their
@@ -455,11 +598,13 @@ mod tests {
     const BOXES: FluidEffects = FluidEffects {
         glide: true,
         rain: false,
+        slopes: false,
     };
-    /// Falling liquid drawn as rain, the default.
+    /// Falling liquid drawn as rain, with the pre-slope geometry.
     const RAIN: FluidEffects = FluidEffects {
         glide: true,
         rain: true,
+        slopes: false,
     };
 
     /// Water's colour at [`LIQUID_ALPHA`].
@@ -498,6 +643,264 @@ mod tests {
             &origin_neighbourhood(before),
             &FluidLooks::new(&elements(), effects),
         )
+    }
+
+    #[test]
+    fn a_lone_half_full_cell_is_a_mound() {
+        let world = world_with_mass(&[
+            (CellPos::new(0, 0, 0), "Granite", 1_000),
+            (CellPos::new(0, 1, 0), "Water", 500_000),
+        ]);
+        let liquid = meshed(&world, &world, FluidEffects::default()).liquid;
+        let tops: Vec<_> = triangles_of(&liquid)
+            .into_iter()
+            .filter(|triangle| triangle.normal[1] > 0.0)
+            .collect();
+        assert_eq!(tops.len(), 4);
+        for top in tops {
+            assert!(top.winding[1] > 0.0 && top.winding[1] < 1.0);
+            assert!(top.positions.contains(&[0.5, 1.5, 0.5]), "{top:?}");
+            for (index, [x, y, z]) in top.indices.into_iter().zip(top.positions) {
+                // 0.5 at the centre, (0.5 + 0 + 0 + 0) / 4 at a corner.
+                assert_eq!(y, if [x, z] == [0.5; 2] { 1.5 } else { 1.125 });
+                assert_eq!(liquid.previous_y[index], y);
+            }
+        }
+    }
+
+    #[test]
+    fn neighbouring_surfaces_meet_at_shared_corners() {
+        let world = world_with_mass(&[
+            (CellPos::new(0, 0, 0), "Granite", 1_000),
+            (CellPos::new(1, 0, 0), "Granite", 1_000),
+            (CellPos::new(0, 1, 0), "Water", 800_000),
+            (CellPos::new(1, 1, 0), "Water", 400_000),
+        ]);
+        let liquid = meshed(&world, &world, FluidEffects::default()).liquid;
+        let mut tops_at_edge = 0;
+        for triangle in triangles_of(&liquid) {
+            assert!(
+                !triangle.positions.iter().all(|p| p[0] == 1.0),
+                "unexpected side between the two Cells: {triangle:?}"
+            );
+            if triangle.normal[1] > 0.0 {
+                for [x, y, _] in triangle.positions {
+                    if x == 1.0 {
+                        // (0.8 + 0.4 + 0 + 0) / 4 above the floor at y = 1.
+                        assert_near(y, 1.3);
+                        tops_at_edge += 1;
+                    }
+                }
+            }
+        }
+        assert_eq!(tops_at_edge, 8);
+    }
+
+    #[test]
+    fn a_side_follows_its_sloped_top_edge() {
+        let world = world_with_mass(&[
+            (CellPos::new(0, 0, 0), "Granite", 1_000),
+            (CellPos::new(0, 1, 0), "Water", 500_000),
+        ]);
+        let liquid = meshed(&world, &world, FluidEffects::default()).liquid;
+        let mut east: Vec<_> = triangles_of(&liquid)
+            .into_iter()
+            .filter(|triangle| triangle.normal == EAST)
+            .flat_map(|triangle| triangle.positions)
+            .collect();
+        east.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        east.dedup();
+        // The floor is y = 1, and both upper corners are 0.5 / 4 above it.
+        assert_eq!(
+            east,
+            [
+                [1.0, 1.0, 0.0],
+                [1.0, 1.0, 1.0],
+                [1.0, 1.125, 0.0],
+                [1.0, 1.125, 1.0]
+            ]
+        );
+    }
+
+    #[test]
+    fn a_side_glides_closed_when_the_two_tops_join() {
+        let mut cells = vec![
+            (CellPos::new(0, 0, 0), "Granite", 1_000),
+            (CellPos::new(1, 0, 0), "Granite", 1_000),
+            (CellPos::new(0, 1, 0), "Water", 1_000_000),
+            (CellPos::new(1, 1, 0), "Water", 400_000),
+        ];
+        let now = world_with_mass(&cells);
+        cells.push((CellPos::new(0, 2, 0), "Water", 500_000));
+        let before = world_with_mass(&cells);
+        let liquid = meshed(&now, &before, FluidEffects::default()).liquid;
+        let side: Vec<_> = triangles_of(&liquid)
+            .into_iter()
+            .filter(|triangle| triangle.normal == EAST && triangle.positions[0][0] == 1.0)
+            .collect();
+        assert_eq!(side.len(), 2);
+        for triangle in &side {
+            assert_eq!(triangle.winding, [0.0; 3]);
+            for [_, y, _] in triangle.positions {
+                // The joined edge stands at (1 + 0.4 + 0 + 0) / 4 above the floor.
+                assert_near(y, 1.35);
+            }
+        }
+        let mut old_edge: Vec<_> = side
+            .iter()
+            .flat_map(|triangle| triangle.indices.map(|i| liquid.previous_y[i]))
+            .collect();
+        old_edge.sort_by(f32::total_cmp);
+        old_edge.dedup();
+        // Before, the lower edge stood at the same mean and the upper edge under the next Cell.
+        assert_eq!(old_edge.len(), 2);
+        assert_near(old_edge[0], 1.35);
+        assert_eq!(old_edge[1], 2.0);
+    }
+
+    #[test]
+    fn a_corner_beside_rain_counts_it_as_empty() {
+        let world = world_with_mass(&[
+            (CellPos::new(0, 0, 0), "Granite", 1_000),
+            (CellPos::new(0, 1, 0), "Water", 500_000),
+            (CellPos::new(1, 1, 0), "Water", 1_000_000),
+        ]);
+        let fluids = meshed(&world, &world, FluidEffects::default());
+        assert_eq!(streaks(&fluids.rain).len(), 2);
+        let tops = top_vertices(&fluids.liquid);
+        // The Falling Cell adds 0, so both +x corners are 0.5 / 4 above y = 1.
+        assert_eq!(tops.len(), 5);
+        assert!(
+            tops.iter()
+                .any(|&i| fluids.liquid.positions[i] == [1.0, 1.125, 0.0])
+        );
+        assert!(
+            tops.iter()
+                .any(|&i| fluids.liquid.positions[i] == [1.0, 1.125, 1.0])
+        );
+    }
+
+    #[test]
+    fn corners_glide_from_heights_worked_out_a_tick_ago() {
+        let cells = |mass| {
+            world_with_mass(&[
+                (CellPos::new(0, 0, 0), "Granite", 1_000),
+                (CellPos::new(0, 1, 0), "Water", mass),
+            ])
+        };
+        let liquid = meshed(&cells(500_000), &cells(250_000), FluidEffects::default()).liquid;
+        let tops = top_vertices(&liquid);
+        assert_eq!(tops.len(), 5);
+        for i in tops {
+            let [x, y, z] = liquid.positions[i];
+            // The centre rose from 0.25 to 0.5 above y = 1, and the corners from 0.25 / 4 to 0.5 / 4.
+            let (now, before) = if [x, z] == [0.5; 2] {
+                (1.5, 1.25)
+            } else {
+                (1.125, 1.0625)
+            };
+            assert_eq!((y, liquid.previous_y[i]), (now, before));
+        }
+    }
+
+    fn top_vertices(geometry: &ChunkGeometry) -> Vec<usize> {
+        let mut tops: Vec<_> = triangles_of(geometry)
+            .into_iter()
+            .filter(|triangle| triangle.normal == UP)
+            .flat_map(|triangle| triangle.indices)
+            .collect();
+        tops.sort_unstable();
+        tops.dedup();
+        tops
+    }
+
+    fn level_pool() -> ChunkGeometry {
+        let mut cells = Vec::new();
+        for x in 0..5 {
+            for z in 0..5 {
+                cells.push((CellPos::new(x, 0, z), "Granite", 1_000));
+                cells.push(if x == 0 || x == 4 || z == 0 || z == 4 {
+                    (CellPos::new(x, 1, z), "Granite", 1_000)
+                } else {
+                    (CellPos::new(x, 1, z), "Water", 600_000)
+                });
+            }
+        }
+        let world = world_with_mass(&cells);
+        meshed(&world, &world, FluidEffects::default()).liquid
+    }
+
+    #[test]
+    fn a_level_pool_is_flat_against_walls_and_inside() {
+        let liquid = level_pool();
+        let tops = top_vertices(&liquid);
+        assert_eq!(tops.len(), 9 * 5);
+        for i in tops {
+            // Granite contributes neither height nor a share of the mean.
+            assert_near(liquid.positions[i][1], 1.6);
+        }
+    }
+
+    #[test]
+    fn drift_points_downhill_and_is_zero_on_a_level_pool() {
+        let mut cells = Vec::new();
+        for x in 0..5 {
+            for z in 0..3 {
+                cells.push((CellPos::new(x, 0, z), "Granite", 1_000));
+                cells.push(if x == 0 || x == 4 || z != 1 {
+                    (CellPos::new(x, 1, z), "Granite", 1_000)
+                } else {
+                    let mass = [900_000, 600_000, 300_000][x as usize - 1];
+                    (CellPos::new(x, 1, z), "Water", mass)
+                });
+            }
+        }
+        let world = world_with_mass(&cells);
+        let liquid = meshed(&world, &world, FluidEffects::default()).liquid;
+        let mid: Vec<_> = triangles_of(&liquid)
+            .into_iter()
+            .filter(|triangle| {
+                triangle.normal == UP && triangle.positions.contains(&[2.5, 1.6, 1.5])
+            })
+            .collect();
+        assert_eq!(mid.len(), 4);
+        assert_eq!(liquid.drift.len(), liquid.positions.len());
+        for triangle in mid {
+            for i in triangle.indices {
+                let [x, y, _] = liquid.positions[i];
+                // The corner means are (0.9 + 0.6) / 2 and (0.6 + 0.3) / 2.
+                assert_near(
+                    y,
+                    if x == 2.0 {
+                        1.75
+                    } else if x == 3.0 {
+                        1.45
+                    } else {
+                        1.6
+                    },
+                );
+                // Downhill in +x: -2 × (0.45 - 0.75) = 0.6 m/s.
+                assert_near(liquid.drift[i][0], 0.6);
+                assert_eq!(liquid.drift[i][1], 0.0);
+            }
+        }
+        let flat = level_pool();
+        assert_eq!(flat.drift, vec![[0.0; 2]; flat.positions.len()]);
+    }
+
+    #[test]
+    fn with_slopes_off_tops_are_flat_quads() {
+        let world = world_with_mass(&[
+            (CellPos::new(0, 0, 0), "Granite", 1_000),
+            (CellPos::new(0, 1, 0), "Water", 500_000),
+        ]);
+        let liquid = raining(&world).liquid;
+        let tops: Vec<_> = quads_of(&liquid)
+            .into_iter()
+            .filter(|quad| quad.normal == UP)
+            .collect();
+        assert_eq!(tops, expected_quads(WATER, &[top([0.0, 1.0, 0.0], 0.5)]));
+        assert_eq!(liquid.drift, vec![[0.0; 2]; liquid.positions.len()]);
     }
 
     /// The face of a Cell on the floor of the Chunk, `(x, 0, z)`, across the plane `y = height`:
