@@ -3,7 +3,8 @@
 // Units: density kg/m³, specific_heat J/(g·K), conductivity W/(m·K), temperature_k kelvin.
 // Colours are linear RGB. `tint`, from 0 to 1 and 0 when left out, is how opaque one metre of a
 // gas is drawn at two atmospheres (2 × density × 1 m³) or more; below that it fades as the square
-// root of Mass. A gas at 0 is invisible outside the Overlays. `viscosity`, from 1 to 100 and 1
+// root of Mass. A gas at 0 is invisible outside the Overlays. For a liquid, `tint` is how opaque
+// one metre of it is to an eye beneath its surface. `viscosity`, from 1 to 100 and 1
 // when left out, makes a liquid spread sideways more slowly and stop in a thicker layer; it never
 // slows falling.
 //
@@ -60,6 +61,8 @@
             density: 1000.0,
             specific_heat: 4.179,
             conductivity: 0.609,
+            // A dense blue underwater.
+            tint: 0.15,
             low: Some((temperature_k: 272.15, into: "Ice")),
             high: Some((temperature_k: 373.15, into: "Steam")),
         ),
@@ -70,6 +73,8 @@
             density: 2600.0,
             specific_heat: 1.0,
             conductivity: 1.0,
+            // Nearly opaque orange to an eye inside it.
+            tint: 0.9,
             // Spreads a tenth as fast as Water, and its edge stops advancing at ten times the depth.
             viscosity: 10.0,
             low: Some((temperature_k: 1400.0, into: "Igneous Rock")),

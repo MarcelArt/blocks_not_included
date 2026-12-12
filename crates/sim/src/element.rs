@@ -130,7 +130,8 @@ pub struct Element {
     /// How opaque one metre of a gas of this Element is drawn, from 0 to 1, at two atmospheres
     /// (2 × Density × 1 m³) or more. Below that, renderers draw it at this tint times the square
     /// root of its share of two atmospheres, so a thin wisp still shows. 0 for a gas that is never
-    /// drawn. Other Phases ignore it.
+    /// drawn. For a liquid, how opaque one metre of it is to an eye beneath its surface. Solids
+    /// and Vacuum ignore it.
     #[serde(default)]
     pub tint: f32,
     /// How slowly a liquid of this Element spreads sideways, and how thick a layer it leaves when
@@ -209,7 +210,8 @@ impl Element {
         self
     }
 
-    /// How strongly a gas of this Element tints the view, from 0 to 1.
+    /// How opaque one metre of a gas or liquid of this Element is drawn, from 0 to 1: see
+    /// [`Element::tint`](struct@Element#structfield.tint).
     pub fn tint(mut self, tint: f32) -> Self {
         self.tint = tint;
         self

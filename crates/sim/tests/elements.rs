@@ -273,20 +273,23 @@ fn a_tint_outside_0_to_1_is_rejected() {
 }
 
 #[test]
-fn every_gas_is_tinted_in_the_shipped_file() {
+fn every_fluid_is_tinted_in_the_shipped_file() {
     let elements = ElementTable::from_ron(SHIPPED_ELEMENTS).expect("the shipped file is valid");
 
-    // Each gas's opacity per metre at two atmospheres (step 50). Nothing else is drawn as a gas.
+    // Each gas's opacity per metre at two atmospheres (step 50), and each liquid's to an eye
+    // beneath its surface (step 52). Solids are 0.
     for (_, element) in elements.iter() {
         let expected = match element.name.as_str() {
             "Oxygen" => 0.005,
             "Hydrogen" => 0.04,
             "Carbon Dioxide" => 0.12,
             "Steam" => 0.25,
+            "Water" => 0.15,
+            "Magma" => 0.9,
             _ => 0.0,
         };
-        if element.phase == Phase::Gas {
-            assert!(expected > 0.0, "{} is a gas the test doesn't know", element.name);
+        if matches!(element.phase, Phase::Gas | Phase::Liquid) {
+            assert!(expected > 0.0, "{} is a fluid the test doesn't know", element.name);
         }
         assert_eq!(element.tint, expected, "{}", element.name);
     }

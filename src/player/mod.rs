@@ -37,6 +37,7 @@ use bevy_egui::PrimaryEguiContext;
 use sim::{Bounds, CHUNK_SIZE, CellPos, ChunkPos, Phase};
 
 use crate::input_policy::{InputPolicy, gameplay_input};
+use crate::render::distance_fog;
 use crate::saves::GameMode;
 use crate::session::{Play, PlayerStart, Session, SessionSystems};
 use crate::settings::{Action, ActionInput, Bindings, Settings};
@@ -158,6 +159,8 @@ fn spawn_player(
         Camera3d::default(),
         // The clouds read it to stop at walls and terrain (`crate::render::CloudPlugin`).
         DepthPrepass,
+        // No fog until the eyes are in a fluid: the view fog only ever changes it.
+        distance_fog(None),
         Projection::from(PerspectiveProjection {
             fov: FIELD_OF_VIEW.to_radians(),
             ..default()

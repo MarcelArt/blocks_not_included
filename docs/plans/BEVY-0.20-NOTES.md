@@ -245,6 +245,14 @@ The workspace uses **Bevy 0.20.1**, released in October 2026. Most tutorials and
 - **Frame times and vsync.** With vsync, every frame takes the display's interval (6.94 ms at 144 Hz), whatever is drawn. Measure with `Window { present_mode: PresentMode::AutoNoVsync, .. }`.
 - **Two checkouts must not share a target folder.** Cargo names a workspace's artifacts by a hash that leaves out the path, so building an older commit's worktree into this `CARGO_TARGET_DIR` overwrote this checkout's game crate, and cargo then called it fresh. Touch the changed sources to rebuild it. A separate target folder, even a copy-on-write clone of this one, rebuilds Bevy from scratch: 19 minutes here.
 
+## Found in step 52
+
+- **Distance fog in a custom material.** A camera with `DistanceFog` makes the mesh pipeline define `DISTANCE_FOG`, even at density 0, and binds the fog at `bevy_pbr::render::mesh_view_bindings::fog`. `apply_fog` lives in `bevy_pbr::pbr_functions`, which also imports `StandardMaterial`'s own bindings. `clouds.wesl` instead calls the formulas in `bevy_pbr::render::fog` (`linear_fog`, `exponential_fog`, …) by `fog.mode` (`mesh_view_types::FOG_MODE_*`), with no scattering, all under `@if(DISTANCE_FOG)`. `StandardMaterial` fogs before tone mapping and premultiplying alpha, so a premultiplied material divides by alpha first.
+- **Fog doesn't reach the clear colour.** The sky behind everything keeps its colour however thick the fog, and the sun disc and stars (`fog_enabled: false`) aren't fogged either.
+- **`DistanceFog` has no `PartialEq`** (nor has `FogFalloff`). Keep the look it was built from, and write the component only when that changes.
+- **Clippy's `approx_constant`** rejects a literal close to a `std` constant, such as 2.3026 for −ln 0.1. Use `std::f32::consts::LN_10`.
+- **Agent checks without touching the player's saves.** With `XDG_DATA_HOME` and `XDG_CONFIG_HOME` set to a scratch folder, a harness that writes `MenuAction::NewGame { mode: GameMode::Sandbox, name, seed: Some(…) }` a few seconds after start opens a throwaway World there. `SimCommand::Pause`, then `SimCommand::Edit(Edit::Place { … })`, stages fluids that stay put. Setting `Player`'s body (in `MoveMode::Fly`) and the camera's `Transform` each frame, before `PlayerSystems`, holds the view.
+
 ## Threads and tasks
 
 - On this 8-thread laptop, Bevy's defaults are 4 compute threads, 2 async-compute threads and 2 IO threads. The sim runs on its own thread (ADR 0003) with its own sized pool (step 08), so leave Bevy's pools at their defaults unless you have a measurement that says otherwise.

@@ -10,6 +10,9 @@
 // density blends from it to now over the glide, as liquid surfaces do (liquid.wesl). The `drift`
 // texture holds which way, and how fast, the gas in each Cell drifts, and carries the billows
 // along with it, as a flow map.
+//
+// The view's fog, of the fluid the eyes are in (step 52), fogs each cloud as it fogs everything
+// else, at the distance of the cloud's nearest sample.
 
 import bevy_pbr::render::{
     forward_io::VertexOutput,
@@ -23,6 +26,15 @@ import bevy_pbr::prepass::utils::prepass_depth;
 
 @if(TONEMAP_IN_SHADER)
 import bevy_core_pipeline::tonemapping::tone_mapping;
+
+@if(DISTANCE_FOG)
+import bevy_pbr::render::{
+    fog::{atmospheric_fog, exponential_fog, exponential_squared_fog, linear_fog},
+    mesh_view_bindings::fog,
+    mesh_view_types::{
+        FOG_MODE_ATMOSPHERIC, FOG_MODE_EXPONENTIAL, FOG_MODE_EXPONENTIAL_SQUARED, FOG_MODE_LINEAR,
+    },
+};
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(0) var density: texture_3d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(1) var density_sampler: sampler;
@@ -131,6 +143,25 @@ fn blended(uvw: vec3<f32>, progress: f32) -> vec4<f32> {
     return vec4(rgb, mix(before.a, now.a, progress));
 }
 
+// `color`, which isn't premultiplied, seen through the view's fog from `distance` metres away:
+// the formula of `apply_fog` in bevy_pbr::pbr_functions, without its glow toward the sun, which
+// the view fog turns off. That module would bring StandardMaterial's own bindings with it.
+@if(DISTANCE_FOG)
+fn fogged(color: vec3<f32>, distance: f32) -> vec3<f32> {
+    let input = vec4(color, 1.0);
+    let no_glow = vec3(0.0);
+    if fog.mode == FOG_MODE_LINEAR {
+        return linear_fog(fog, input, distance, no_glow).rgb;
+    } else if fog.mode == FOG_MODE_EXPONENTIAL {
+        return exponential_fog(fog, input, distance, no_glow).rgb;
+    } else if fog.mode == FOG_MODE_EXPONENTIAL_SQUARED {
+        return exponential_squared_fog(fog, input, distance, no_glow).rgb;
+    } else if fog.mode == FOG_MODE_ATMOSPHERIC {
+        return atmospheric_fog(fog, input, distance, no_glow).rgb;
+    }
+    return color;
+}
+
 // Interleaved gradient noise: a different offset for each pixel, from 0 to 1, to hide banding.
 fn interleaved_gradient_noise(pixel: vec2<f32>) -> f32 {
     return fract(52.9829189 * fract(dot(pixel, vec2(0.06711056, 0.00583715))));
@@ -176,6 +207,8 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let progress = glide_progress(time);
     var transmittance = 1.0;
     var color = vec3(0.0);
+    // How far away the nearest sample that shows is, where the fog is taken.
+    var nearest = t1;
     for (var i = 0; i < MAX_STEPS && t < t1 && transmittance > 0.01; i++) {
         let p = eye + ray * t;
         let local = p - origin + 1.0;
@@ -194,6 +227,9 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
             // Draw distance fade.
             opacity *= 1.0 - smoothstep(params.y - params.z, params.y, t);
             let step_alpha = 1.0 - pow(1.0 - min(opacity, 0.99), STEP);
+            if step_alpha > 0.0 {
+                nearest = min(nearest, t);
+            }
             color += transmittance * step_alpha * texel.rgb * light;
             transmittance *= 1.0 - step_alpha;
         }
@@ -204,10 +240,13 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         discard;
     }
 
-    // Tone mapping works on colour that isn't premultiplied, as for every other material.
-@if(TONEMAP_IN_SHADER) {
-    let mapped = tone_mapping(vec4(color / alpha, 1.0), view.color_grading).rgb;
-    color = mapped * alpha;
+    // Fog and tone mapping work on colour that isn't premultiplied, as for every other material.
+    var straight = color / alpha;
+@if(DISTANCE_FOG) {
+    straight = fogged(straight, nearest);
 }
-    return vec4(color, alpha); // premultiplied
+@if(TONEMAP_IN_SHADER) {
+    straight = tone_mapping(vec4(straight, 1.0), view.color_grading).rgb;
+}
+    return vec4(straight * alpha, alpha); // premultiplied
 }

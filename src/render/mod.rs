@@ -1,8 +1,8 @@
 //! Drawing the world: every Chunk in [`WorldView`] has its solid Cells drawn as textured
 //! cubes, its resting liquids as filled volumes and its Falling liquids as rain, remeshed off the
 //! main thread whenever they change. Swirls churn where liquid spills over an edge and where it
-//! lands ([`swirls`]). Gases near the camera are drawn as clouds ([`clouds`]). [`ScenePlugin`]
-//! adds the sky and the sun.
+//! lands ([`swirls`]). Gases near the camera are drawn as clouds ([`clouds`]), and the view is
+//! fogged in the fluid the eyes are in ([`view_fog`]). [`ScenePlugin`] adds the sky and the sun.
 //!
 //! All of it lasts as long as the World: closing it despawns every Chunk's meshes and drops the
 //! meshing under way, so none of it is drawn in the next World.
@@ -20,6 +20,7 @@ mod mesher;
 mod rain;
 mod scene;
 mod swirls;
+mod view_fog;
 #[cfg(test)]
 pub(crate) mod test_support;
 
@@ -48,6 +49,8 @@ pub use clouds::{CloudPlugin, CloudVolume};
 pub use eye::{EyeFluid, eye_fluid};
 pub use scene::{ScenePlugin, SkyLight};
 use swirls::{SwirlSite, Swirls, draw_swirls, fade_swirls, set_up_swirls, swirl_sites};
+pub(crate) use view_fog::distance_fog;
+use view_fog::ViewFogPlugin;
 
 /// How many Chunks may start meshing each frame. Render distance fills in about 6 s, at some 200
 /// Chunks a second, and each arrival also sends its loaded neighbours back to be remeshed: on
@@ -77,6 +80,8 @@ pub struct FluidEffects {
     /// How far from the camera clouds are drawn, in metres: from 16 to 192. They fade over the
     /// last [`clouds::CLOUD_FADE_M`].
     pub cloud_distance: f32,
+    /// Whether the view fogs in the fluid the eyes are in ([`view_fog`]).
+    pub fog: bool,
 }
 
 impl FluidEffects {
@@ -88,6 +93,7 @@ impl FluidEffects {
         swirls: true,
         clouds: true,
         cloud_distance: 64.0,
+        fog: true,
     };
 }
 
@@ -106,6 +112,7 @@ impl Plugin for ChunkMeshPlugin {
             MaterialPlugin::<LiquidMaterial>::default(),
             MaterialPlugin::<RainMaterial>::default(),
             CloudPlugin,
+            ViewFogPlugin,
         ))
         .init_resource::<FluidEffects>()
             .add_systems(

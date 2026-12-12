@@ -41,7 +41,7 @@ pub(super) const COMMANDS: &[CommandInfo] = &[
         "get",
         "get NAME",
         "Show a variable: health, temperature, gravity, time, rate, glide, rain, slopes, swirls, \
-         clouds or cloud_distance",
+         clouds, cloud_distance or fog",
     ),
     info(
         "set",
@@ -91,10 +91,15 @@ pub(super) const COMMANDS: &[CommandInfo] = &[
         "cloud_distance [16–192]",
         "How far clouds are drawn, in m",
     ),
+    info(
+        "fog",
+        "fog [0|1]",
+        "Whether the view fogs in the fluid the eyes are in",
+    ),
 ];
 
 /// The values that `get`, `set` and the Source form read and write.
-pub(super) const VARIABLES: [&str; 11] = [
+pub(super) const VARIABLES: [&str; 12] = [
     "health",
     "temperature",
     "gravity",
@@ -106,6 +111,7 @@ pub(super) const VARIABLES: [&str; 11] = [
     "swirls",
     "clouds",
     "cloud_distance",
+    "fog",
 ];
 
 /// The commands whose name or description contains `filter`, ignoring case; every command for
@@ -140,6 +146,7 @@ pub(super) enum FluidControl {
     Clouds(Option<bool>),
     /// In metres.
     CloudDistance(Option<f32>),
+    Fog(Option<bool>),
 }
 
 #[derive(Debug, PartialEq)]
@@ -170,6 +177,7 @@ fn wrong_use(name: &str) -> String {
         "swirls" => "swirls takes 0 or 1".into(),
         "clouds" => "clouds takes 0 or 1".into(),
         "cloud_distance" => "cloud_distance takes 16–192 (m)".into(),
+        "fog" => "fog takes 0 or 1".into(),
         _ => match COMMANDS.iter().find(|command| command.name == name) {
             Some(command) => format!("Usage: {}", command.usage),
             None => format!("Unknown command \"{name}\". Type help, or find TEXT"),
@@ -214,6 +222,7 @@ pub(super) fn parse(line: &str) -> Result<Command, String> {
         "cloud_distance" => Fluid(CloudDistance(read(name, value, |v| {
             number(v, 16.0..=192.0)
         })?)),
+        "fog" => Fluid(Fog(read(name, value, switch)?)),
         _ => {
             return Err(format!(
                 "\"{name}\" isn't a variable. The variables are {}",
@@ -506,6 +515,18 @@ mod tests {
         assert_eq!(parse("swirls 1"), Ok(Fluid(Swirls(Some(true)))));
         assert_eq!(parse("set swirls off"), Ok(Fluid(Swirls(Some(false)))));
         assert_eq!(parse("swirls 2"), Err("swirls takes 0 or 1".into()));
+    }
+
+    #[test]
+    fn fog_reads_and_sets_0_or_1() {
+        use Command::Fluid;
+        use FluidControl::Fog;
+        assert_eq!(parse("fog"), Ok(Fluid(Fog(None))));
+        assert_eq!(parse("get fog"), Ok(Fluid(Fog(None))));
+        assert_eq!(parse("fog 0"), Ok(Fluid(Fog(Some(false)))));
+        assert_eq!(parse("fog 1"), Ok(Fluid(Fog(Some(true)))));
+        assert_eq!(parse("set fog off"), Ok(Fluid(Fog(Some(false)))));
+        assert_eq!(parse("fog 2"), Err("fog takes 0 or 1".into()));
     }
 
     #[test]

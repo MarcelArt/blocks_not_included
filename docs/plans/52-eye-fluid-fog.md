@@ -70,6 +70,8 @@ Files to modify:
    - Use a linear approach that reaches the target in exactly 0.3 s from where it started: track the starting value and move by `dt ÷ 0.3` of the gap at the start.
    - When there was no fog, the shown fog starts at the target colour with density 0.
 
+   **Decided while implementing (2026-12-12): the ease is a value with state.** The signature above can't track where an ease started, so it became `FogEase::step(&mut self, target, dt) -> Option<FogLook>`. `FogEase` holds the fog shown when the target last changed, the target, and how far through the 0.3 s it is. A new target, such as a gas's Mass changing each Tick, starts a new 0.3 s ease from the fog shown. Within 1e-4 of its end an ease is taken as over, since frame times add up to 0.3 s only to within `f32` rounding. The test `a_new_target_eases_from_the_fog_shown` pins the restart.
+
 3. **Applying it** (`view_fog.rs`). A system runs in `Update` after `track_eye_fluid`. It takes the target from `fog_for(eye.0, …)`, or `None` when `FluidEffects::fog` is off or an Overlay is shown. It eases the shown fog, then writes the player camera's `DistanceFog`:
    - `color` is the shown colour with alpha 1.
    - `directional_light_color` is `Color::NONE`.

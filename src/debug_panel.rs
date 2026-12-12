@@ -596,6 +596,12 @@ fn run(
                 format!("cloud_distance {} m", fluids.cloud_distance),
             );
         }
+        Ok(Command::Fluid(FluidControl::Fog(value))) => {
+            if let Some(on) = value {
+                fluids.fog = on;
+            }
+            return state.print(LineKind::Reply, format!("fog {}", u8::from(fluids.fog)));
+        }
         Ok(Command::Worker(control)) => control,
         Ok(clock_command @ (Command::Pause | Command::Resume | Command::Step)) => {
             let action = match clock_command {
