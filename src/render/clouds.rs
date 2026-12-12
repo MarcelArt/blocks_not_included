@@ -15,9 +15,15 @@
 //! before its volume goes. And a third texture holds which way the gas drifts ([`drift_texels`]),
 //! from fuller Cells toward emptier ones, which carries the billows along.
 //!
+//! A faint cloud, one whose gas is at most [`FAINT_OPACITY`] opaque per metre now and a Tick ago
+//! (step 54), would hide at most about a tenth of what lies behind it, so its billows can't be
+//! seen. It is marched in long steps without billows or drift ([`march_for`]), which keeps a
+//! view filled with faint Oxygen cheap.
+//!
 //! The gas of the eye Cell ([`EyeFluid`]) is never drawn: step 52 turns it into view fog. When it
 //! changes, every volume is rebuilt without it. Clouds reach [`FluidEffects::cloud_distance`] from
-//! the camera and fade over the last [`CLOUD_FADE_M`] of it. They dim with the camera's daylight
+//! the camera, or less while the view fog hides what lies beyond ([`reach_through_fog`]), and
+//! fade over the last [`CLOUD_FADE_M`] of it. They dim with the camera's daylight
 //! ([`SkyLight`]), and an Overlay hides them ([`NormalLook`]).
 //!
 //! On a Planet whose x and z wrap, each volume is kept by its Chunk's canonical address and drawn
@@ -45,6 +51,7 @@ use sim::{CHUNK_SIZE, Cell, CellPos, ChunkPos, ElementId, ElementTable, Phase};
 use super::eye::{EyeFluid, track_eye_fluid};
 use super::mesher::{ChunkNeighbourhood, neighbours};
 use super::scene::SkyLight;
+use super::view_fog::{FogLook, fog_for};
 use super::{FluidEffects, drawn_at, glide_from_now, take_nearest};
 use crate::overlay::NormalLook;
 use crate::session::{Session, SessionSystems};
@@ -64,6 +71,17 @@ const BUILDS_PER_FRAME: usize = 8;
 /// How far the camera's daylight must move before every volume takes it up: each change uploads
 /// every volume's material again.
 const LIGHT_STEP: f32 = 0.02;
+
+/// How far the clouds' reach must move before every volume takes it up, in metres: the eye's gas
+/// changes Mass every Tick, which moves the reach through its view fog a little, and each change
+/// uploads every volume's material again.
+const REACH_STEP: f32 = 0.5;
+
+/// The share of what lies beyond that the view fog leaves where clouds stop.
+const FOG_LEAVES: f32 = 0.02;
+
+/// The nearest clouds stop, however thick the view fog: as far as they fade over.
+const NEAREST_REACH_M: f32 = CLOUD_FADE_M;
 
 const SHADER: &str = "shaders/clouds.wesl";
 
@@ -226,6 +244,39 @@ fn dilate_colours(texels: &mut [u8]) {
     }
 }
 
+/// The most opaque a faint cloud's gas may be, per metre. Along the longest path through a
+/// volume, its diagonal of 32√3 ≈ 55.4 m, that hides at most 1 − 0.998^55.4 ≈ 10.5%: too
+/// little for billows to show.
+pub const FAINT_OPACITY: f32 = 0.002;
+
+/// Whether every texel of each of `textures` is at most [`FAINT_OPACITY`] opaque. A holds the
+/// cube root of the opacity, so this holds for A ≤ 32: (32 / 255)³ ≈ 0.00198, and (33 / 255)³ ≈
+/// 0.00217.
+pub fn is_faint(textures: &[&[u8]]) -> bool {
+    // The largest A whose cube is at most FAINT_OPACITY: ⌊∛0.002 × 255⌋ = ⌊32.13⌋ = 32.
+    let most = (FAINT_OPACITY.cbrt() * 255.0).floor() as u8;
+    textures
+        .iter()
+        .all(|texels| texels.chunks_exact(4).all(|texel| texel[3] <= most))
+}
+
+/// Metres between a cloud's samples along the ray.
+pub const STEP_M: f32 = 0.5;
+
+/// Metres between a faint cloud's samples: at most 0.2% per metre, a step this long hides at most
+/// 1 − 0.998⁴ ≈ 0.8%.
+pub const FAINT_STEP_M: f32 = 4.0;
+
+/// [`CloudMaterial::march`] for a cloud that is `faint`, or not: a faint one marches in
+/// [`FAINT_STEP_M`] steps without billows or drift.
+pub fn march_for(faint: bool) -> Vec4 {
+    if faint {
+        Vec4::new(FAINT_STEP_M, 0.0, 0.0, 0.0)
+    } else {
+        Vec4::new(STEP_M, 1.0, 0.0, 0.0)
+    }
+}
+
 /// The fastest gas drifts, in m/s, and the most a drift texel holds along each axis.
 pub const MAX_DRIFT: f32 = 1.5;
 
@@ -318,12 +369,17 @@ pub struct CloudBuild {
     /// has just left, so it is all transparent and the volume fades out.
     pub now: Option<Vec<u8>>,
     pub before: Before,
-    /// [`drift_texels`] now: `None` with `now`, when nothing drifts.
+    /// [`drift_texels`] now: `None` with `now`, when nothing drifts, and for a faint cloud,
+    /// which is drawn without drift.
     pub drift: Option<Vec<u8>>,
+    /// Whether every texel now and a Tick ago is faint ([`is_faint`]), so the cloud is marched
+    /// cheaply ([`march_for`]).
+    pub faint: bool,
 }
 
 /// Builds a Chunk's cloud from its neighbourhood `now` and a Tick `before`, leaving out the
-/// `hidden` gas. `None` if neither holds visible gas, so the Chunk needs no volume.
+/// `hidden` gas. `None` if neither holds visible gas, so the Chunk needs no volume. A faint cloud
+/// gets no drift.
 pub fn build_cloud(
     now: &ChunkNeighbourhood,
     before: &ChunkNeighbourhood,
@@ -339,12 +395,38 @@ pub fn build_cloud(
     if texels.is_none() && matches!(before, Before::Same | Before::Texels(None)) {
         return None;
     }
-    let drift = texels.is_some().then(|| drift_texels(now, looks, hidden));
+    // The cloud blends from a Tick ago to now, so both snapshots must be faint.
+    let before_texels = match &before {
+        Before::Same => None,
+        Before::Texels(texels) => texels.as_deref(),
+    };
+    let sides: Vec<&[u8]> = texels.as_deref().into_iter().chain(before_texels).collect();
+    let faint = is_faint(&sides);
+    let drift = (texels.is_some() && !faint).then(|| drift_texels(now, looks, hidden));
     Some(CloudBuild {
         now: texels,
         before,
         drift,
+        faint,
     })
+}
+
+/// How far clouds reach while the eyes see through `fog`: no further than `distance`, nor than the
+/// fog leaves [`FOG_LEAVES`] of what lies beyond, −ln 0.02 ÷ its density, and never less than
+/// 16 m. Without fog, `distance`.
+pub fn reach_through_fog(distance: f32, fog: Option<FogLook>) -> f32 {
+    let Some(fog) = fog.filter(|fog| fog.density > 0.0) else {
+        return distance;
+    };
+    let through_fog = -FOG_LEAVES.ln() / fog.density;
+    distance.min(through_fog.max(NEAREST_REACH_M))
+}
+
+/// How far clouds reach now: [`reach_through_fog`] of the eye's fluid while the view fogs, and
+/// [`FluidEffects::cloud_distance`] otherwise.
+fn cloud_reach(effects: &FluidEffects, eye: EyeFluid, elements: &ElementTable) -> f32 {
+    let fog = effects.fog.then(|| fog_for(eye.0, elements)).flatten();
+    reach_through_fog(effects.cloud_distance, fog)
 }
 
 /// Whether the Chunk at `pos` lies within `distance` of `camera`: whether the nearest point of
@@ -433,6 +515,10 @@ pub struct CloudMaterial {
     /// x: glide start (`Time::elapsed_secs_wrapped`), y: glide seconds, 0 for none.
     #[uniform(7)]
     pub glide: Vec4,
+    /// x: metres between samples, [`STEP_M`] or [`FAINT_STEP_M`]; y: 1 to billow and drift, 0
+    /// for a faint cloud; z, w unused.
+    #[uniform(8)]
+    pub march: Vec4,
 }
 
 impl Material for CloudMaterial {
@@ -542,6 +628,9 @@ struct CloudVolumes {
     still: Handle<Image>,
     /// What every volume's material holds as [`CloudMaterial::params`].
     params: Vec4,
+    /// How far clouds reach, in metres, as [`cloud_reach`] last moved it by more than
+    /// [`REACH_STEP`].
+    reach_m: f32,
 }
 
 impl CloudVolumes {
@@ -581,6 +670,7 @@ fn set_up_clouds(
         clear: images.add(cloud_image(vec![0; texels * 4])),
         still: images.add(cloud_image(STILL.repeat(texels))),
         params: cloud_params(sky.0, effects.cloud_distance),
+        reach_m: effects.cloud_distance,
     });
 }
 
@@ -599,15 +689,16 @@ fn use_cloud_looks(elements: Res<Elements>, mut volumes: ResMut<CloudVolumes>) {
     }
 }
 
-/// Follows the Chunks within reach of the camera. Stops drawing those that left reach or the
-/// view, and marks stale those that came into reach, and every one within reach that changed or
-/// has a neighbour that changed, since its texture holds a Cell of each neighbour around it. When
-/// the eye Cell's gas changes, every cloud within reach is rebuilt without it. While clouds are
-/// off, nothing is drawn or built.
+/// Follows the Chunks within reach of the camera ([`cloud_reach`]). Stops drawing those that left
+/// reach or the view, and marks stale those that came into reach, and every one within reach that
+/// changed or has a neighbour that changed, since its texture holds a Cell of each neighbour
+/// around it. When the eye Cell's gas changes, every cloud within reach is rebuilt without it.
+/// While clouds are off, nothing is drawn or built.
 fn follow_reach(
     mut commands: Commands,
     camera: Single<&GlobalTransform, With<Camera3d>>,
     (view, effects, eye): (Res<WorldView>, Res<FluidEffects>, Res<EyeFluid>),
+    elements: Res<Elements>,
     mut volumes: ResMut<CloudVolumes>,
 ) {
     let volumes = &mut *volumes;
@@ -621,9 +712,14 @@ fn follow_reach(
         volumes.fading.clear();
         return;
     }
+    let reach_m = cloud_reach(&effects, *eye, &elements);
+    // The draw distance itself is taken up exactly; the fog's reach once it has moved enough.
+    if (reach_m - volumes.reach_m).abs() > REACH_STEP || reach_m == effects.cloud_distance {
+        volumes.reach_m = reach_m;
+    }
     let reach = chunks_in_reach(
         camera.translation(),
-        effects.cloud_distance,
+        volumes.reach_m,
         view.bounds(),
         |pos| view.chunk(pos).is_some(),
     );
@@ -739,6 +835,7 @@ fn finish_building(
         } else {
             fading.remove(&pos);
         }
+        let march = march_for(build.faint);
         let [density, previous, drift] = build_textures(build, &mut images, clear, still);
         if let Some((_, material)) = entities.get(&pos) {
             // New textures, rather than ones changed in place, so the material takes them up.
@@ -747,6 +844,7 @@ fn finish_building(
                 material.previous = previous;
                 material.drift = drift;
                 material.glide = glide;
+                material.march = march;
             }
             return false;
         }
@@ -756,6 +854,7 @@ fn finish_building(
             previous,
             drift,
             glide,
+            march,
         });
         let entity = commands
             .spawn((
@@ -814,16 +913,15 @@ fn follow_focus(
     }
 }
 
-/// Passes the camera's daylight and the draw distance to every volume, only when the light has
-/// moved by more than [`LIGHT_STEP`] or the distance has changed, so that materials aren't
-/// uploaded again every frame.
+/// Passes the camera's daylight and the clouds' reach to every volume, only when the light has
+/// moved by more than [`LIGHT_STEP`] or the reach has changed, so that materials aren't uploaded
+/// again every frame. The reach is [`follow_reach`]'s, so the fade ends where the volumes do.
 fn set_cloud_params(
     sky: Res<SkyLight>,
-    effects: Res<FluidEffects>,
     mut volumes: ResMut<CloudVolumes>,
     mut materials: ResMut<Assets<CloudMaterial>>,
 ) {
-    let params = cloud_params(sky.0, effects.cloud_distance);
+    let params = cloud_params(sky.0, volumes.reach_m);
     let old = volumes.params;
     if (params.x - old.x).abs() <= LIGHT_STEP && params.y == old.y {
         return;
@@ -838,6 +936,8 @@ fn set_cloud_params(
 
 #[cfg(test)]
 mod tests {
+    use sim::Element;
+
     use super::*;
     use crate::render::test_support::{World, elements, origin_neighbourhood, world_with_mass};
 
@@ -1204,6 +1304,122 @@ mod tests {
             Some(id("Steam")),
         );
         assert_eq!(hidden, None);
+    }
+
+    /// The origin Chunk filled with `name` at `mass_grams` in every Cell, with `extra` Cells over
+    /// it. Its neighbours aren't loaded, so the padding is transparent.
+    fn filled_with(name: &str, mass_grams: u32, extra: &[(CellPos, &str, u32)]) -> World {
+        let size = CHUNK_SIZE as i32;
+        let mut cells = Vec::with_capacity(CHUNK_SIZE.pow(3) + extra.len());
+        for x in 0..size {
+            for y in 0..size {
+                for z in 0..size {
+                    cells.push((CellPos::new(x, y, z), name, mass_grams));
+                }
+            }
+        }
+        // Later Cells win over earlier ones at the same position.
+        cells.extend_from_slice(extra);
+        world_with_mass(&cells)
+    }
+
+    #[test]
+    fn oxygen_at_the_shipped_tint_is_faint() {
+        let looks = CloudLooks::new(&elements());
+        // One atmosphere: 0.001 × √0.5 ≈ 0.000707 per metre, so A = round(∛0.000707 × 255) =
+        // round(22.7) = 23. Two atmospheres: 0.001, and ∛0.001 × 255 = 25.5, so A is 25 or 26.
+        // Both are at most 32.
+        for grams in [1_430, 2_860] {
+            let world = filled_with("Oxygen", grams, &[]);
+            let texels = cloud_texels(&origin_neighbourhood(&world), &looks, None).unwrap();
+            assert!(is_faint(&[&texels]), "Oxygen at {grams} g");
+        }
+    }
+
+    #[test]
+    fn a_texel_is_faint_up_to_a_of_32() {
+        // (32 / 255)³ ≈ 0.00198 is at most 0.002 per metre, and (33 / 255)³ ≈ 0.00217 is over.
+        assert!(is_faint(&[&[200, 200, 200, 32], &[0, 0, 0, 0]]));
+        assert!(!is_faint(&[&[200, 200, 200, 32], &[0, 0, 0, 33]]));
+        // No texture at all, as for a side without visible gas, leaves nothing to fail.
+        assert!(is_faint(&[]));
+    }
+
+    #[test]
+    fn one_cell_of_steam_makes_a_cloud_not_faint() {
+        let looks = CloudLooks::new(&elements());
+        let world = filled_with("Oxygen", 1_430, &[(CellPos::new(3, 4, 5), "Steam", 600)]);
+
+        let texels = cloud_texels(&origin_neighbourhood(&world), &looks, None).unwrap();
+
+        // That texel's A is about 143, as in `a_steam_texel_holds_its_colour_…`: far above 32.
+        assert!(texel(&texels, [4, 5, 6])[3] > 32);
+        assert!(!is_faint(&[&texels]));
+    }
+
+    #[test]
+    fn a_cloud_is_faint_only_when_both_snapshots_are() {
+        let looks = CloudLooks::new(&elements());
+        let oxygen = filled_with("Oxygen", 1_430, &[]);
+        let steamy = filled_with("Oxygen", 1_430, &[(CellPos::new(3, 4, 5), "Steam", 600)]);
+        let build = |now: &World, before: &World| {
+            build_cloud(
+                &origin_neighbourhood(now),
+                &origin_neighbourhood(before),
+                &looks,
+                None,
+            )
+            .unwrap()
+        };
+
+        // Oxygen now and a Tick ago: faint, and nothing drifts.
+        let still = build(&oxygen, &oxygen);
+        assert!(still.faint);
+        assert_eq!(still.drift, None);
+
+        // Oxygen now, but Steam a Tick ago: the cloud still blends from the Steam.
+        assert!(!build(&oxygen, &steamy).faint);
+
+        // Steam now.
+        let steam = build(&steamy, &oxygen);
+        assert!(!steam.faint);
+        assert!(steam.drift.is_some());
+    }
+
+    #[test]
+    fn a_faint_cloud_marches_in_long_steps_without_billows() {
+        assert_eq!(march_for(true), Vec4::new(4.0, 0.0, 0.0, 0.0));
+        assert_eq!(march_for(false), Vec4::new(0.5, 1.0, 0.0, 0.0));
+    }
+
+    #[test]
+    fn clouds_reach_only_as_far_as_the_view_fog_lets_show() {
+        let mut elements = elements();
+        elements.add(
+            Element::new("Carbon Dioxide")
+                .phase(Phase::Gas)
+                .color([0.1, 0.1, 0.1])
+                .density(1.98)
+                .tint(0.12),
+        );
+        let fog = |name: &str, grams| {
+            let id = elements.id_of(name).expect("a test Element");
+            fog_for(Some((id, grams)), &elements)
+        };
+
+        // One atmosphere of CO₂: opacity 0.12 × √0.5 ≈ 0.08485, density −ln(1 − 0.08485) ≈
+        // 0.08867, so the reach is −ln 0.02 ÷ 0.08867 = 3.9120 ÷ 0.08867 ≈ 44.1 m. Within 0.05 m
+        // for the f32 logarithms.
+        let reach = reach_through_fog(64.0, fog("Carbon Dioxide", 1_980));
+        assert!((reach - 44.1).abs() <= 0.05, "{reach}");
+
+        // Oxygen at one atmosphere would leave 2% at about 5,500 m: the draw distance holds.
+        assert_eq!(reach_through_fog(64.0, fog("Oxygen", 1_430)), 64.0);
+        assert_eq!(reach_through_fog(64.0, None), 64.0);
+
+        // Steam at two atmospheres, density −ln 0.75 ≈ 0.2877: 3.9120 ÷ 0.2877 ≈ 13.6 m, clamped
+        // to 16 m.
+        assert_eq!(reach_through_fog(64.0, fog("Steam", 1_200)), 16.0);
     }
 
     #[test]

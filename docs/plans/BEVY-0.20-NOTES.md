@@ -273,6 +273,16 @@ The workspace uses **Bevy 0.20.1**, released in October 2026. Most tutorials and
 - **Agent checks: frames over 16.7 ms are a noisy count** when the mean sits near 15 ms. The same build gave 73 to 165 per 10 s. Take at least three runs. Drop a run whose median frame is over 2 ms above its configuration's: the whole distribution shifts when something else loads the laptop.
 - **Building an older commit.** Build its worktree with `--target-dir` set to this checkout's target folder, and copy its binary out straight away. Then `find src crates/*/src -name '*.rs' -exec touch {} +` here and rebuild, about a minute in all. While `Cargo.lock` is unchanged both binaries use the same `libbevy_dylib.so`. Run each with `LD_LIBRARY_PATH`, and `BEVY_ASSET_ROOT` pointing at its own checkout, so it reads its own shaders and Element table.
 
+## Found in step 54
+
+- **A gram of another gas keeps a volume on the full march.** Faintness is decided per volume, over every texel now and a Tick ago, padding included. One Cell of Steam at 1 g is 0.0072 opaque per metre, over 3 times the faint limit. With the eyes in CO₂ in step 53's scene, the Steam plume had spread into most volumes above ground, and Hydrogen cave pockets into some below. Only 32 of 76 volumes were faint, and the full ones still march their Oxygen at 0.5 m with billows, never stopping early: 56 ms a frame, down from 72. Without the plume, 22.6 ms.
+- **Clouds beyond the view fog.** Stopping clouds where the eyes' fog leaves 2% (−ln 0.02 ÷ its density, 44 m in one atmosphere of CO₂) cut the volumes in reach from 76 to 42 and saved another 7.7 ms, with no visible change. Lengthening the faint step from 4 to 8 m saved nothing: the faint volumes weren't what cost.
+- **A per-material uniform to branch on.** `#[uniform(8)] march: Vec4` on `CloudMaterial`, set beside `glide` in `finish_building`, is the same for every fragment of a draw. Branching on it in the shader keeps control flow uniform, so the samples inside the branch needed no change.
+- **Agent checks: running a development binary outside `cargo run`.** With Bevy's `dynamic_linking` the binary also needs Rust's own `libstd-*.so`. Put `$(rustc --print sysroot)/lib/rustlib/x86_64-unknown-linux-gnu/lib` on `LD_LIBRARY_PATH` beside `target/debug/deps`.
+- **Agent checks: one binary for two code paths.** A temporary environment variable that switches a path off (here the fog's reach) gives an A/B pair from one build, with no second worktree or rebuild. Remove it with the harness.
+- **Agent checks: a harness outside `render` can't see its private modules.** `render::clouds` isn't public, so counting faint volumes took a temporary system inside `clouds.rs`, logging every 2 s. It reads every Cell of the full volumes, so leave it out of timed runs.
+- **Agent checks: a scene without its plume.** Leaving the hot Water out of step 53's scene isolates what Oxygen alone costs. Comparing the two told the faint path's saving apart from what the Steam-bearing volumes still cost.
+
 ## Threads and tasks
 
 - On this 8-thread laptop, Bevy's defaults are 4 compute threads, 2 async-compute threads and 2 IO threads. The sim runs on its own thread (ADR 0003) with its own sized pool (step 08), so leave Bevy's pools at their defaults unless you have a measurement that says otherwise.

@@ -138,22 +138,46 @@ The shader can't be tested headlessly. The measurement and the look check stand 
 
 ## Results
 
-_To be filled in by the implementer:_
+Measured on 2026-12-12 on the same laptop and in the same way as step 53: GTX 1650 through `prime-run`, development builds, a 1920 × 1080 window, vsync off, `WinitSettings::continuous()`. A new temporary harness rebuilt step 53's scene from its description, from World Seed 53053, with the camera at (−6.5, 5.5, 0.5) from the spawn's feet Cell looking at (12.5, 2, 1.5). It waited 30 s after building the scene and recorded `Time<Real>` deltas for 10 s. The step 53 build (commit 80f93de plus the same harness) and this one ran as separate binaries in alternating rounds, reversed each round: 3 rounds before the fallbacks, 3 more with fallback 1, and 3 with fallback 2.
+
+- **Discarded runs.** By step 53's rule, a run was dropped when its median frame sat over 2 ms above its configuration's median: 8 of 72. Each time, neighbouring runs of both builds shifted together. The laptop was in use meanwhile, with a busy browser and load averages up to 13.
+- **Three builds of this step.** "No fallback" is the design as planned. "Fallback 1" adds the fog's reach (design 6.1); it is what this step leaves in the code. "Fallbacks 1 + 2" also marched faint clouds in 8 m steps; that saved nothing, so it was taken out again.
 
 | Configuration | Step 53 build: mean frame (ms) | This build: mean frame (ms) | This build: frames > 16.7 ms per 10 s |
 |---|---|---|---|
-| Steady play, every effect on | | | |
-| Eyes in the CO₂ pocket | | | |
-| Eyes in the CO₂ pocket, `clouds 0` | | | |
+| Steady play, every effect on | 15.66 (14.72–17.07) | 15.62 (14.85–17.40) | 150 (97–244) |
+| Eyes in the CO₂ pocket, no fallback | 72.43 (71.73–73.31) | 56.45 (56.07–57.50) | every frame (about 178) |
+| Eyes in the CO₂ pocket, fallback 1 | | 48.78 (42.39–52.14) | every frame (about 208) |
+| Eyes in the CO₂ pocket, fallbacks 1 + 2 | | 50.10 (46.90–51.90) | every frame (about 201) |
+| Eyes in the CO₂ pocket, `clouds 0` | 12.66 (12.51–12.96) | 13.56 (11.92–16.53) | 106 (27–227) |
+| Eyes in CO₂, no Steam plume (extra), no fallback | 64.94 (64.80–65.15) | 22.56 (22.02–22.95) | 443 (435–453) |
+| Eyes in CO₂, no Steam plume (extra), fallback 1 | | 18.93 (18.35–19.56) | 429 (349–501) |
 
-Fallbacks applied:
+Means are over runs, with the range of runs in brackets. Steady play and `clouds 0` don't depend on the fallbacks, so all of this step's builds count there.
+
+Fallbacks applied: 1 (clouds reach no further than the view fog lets show), kept. 2 (8 m faint steps) was tried and measured, saved nothing, and was removed. 3: stopped and reported to the human.
+
+- **The target is not met.** With the eyes in the CO₂ pocket, frames take 48.8 ms, 35 ms over `clouds 0` against the 3 ms allowed. This step saves 16 ms of step 53's 72.4, and fallback 1 another 7.7.
+- **Why: most volumes in reach aren't faint.** A temporary count with the eyes in CO₂ found 76 volumes in reach, only 32 of them faint. The other 44 also held Steam spread from the plume (about 2,500 Cells, up to tens of kilograms a Cell) or Hydrogen from cave pockets (about 19,000 Cells). Any visible gas but Oxygen, a gram of it anywhere in a volume or its padding, makes it full: a gram of Steam is 0.25 × √(1 ÷ 1,200) ≈ 0.0072 opaque per metre, over 3 times the faint limit.
+  - A full volume marches its Oxygen in 0.5 m steps with billows, as in step 53. The Oxygen never lets a ray stop early, so the full volumes cost nearly what every volume did before.
+  - With fallback 1, 42 volumes are in reach, 14 of them faint.
+- **The plan's own case nearly fits.** Without the Steam plume, frames take 22.6 ms instead of step 53's 64.9, and 18.9 ms with fallback 1. That is 6 ms over this scene's `clouds 0`, against 3 allowed. Most likely the Hydrogen pockets in caves within reach still keep some volumes full there; this run wasn't counted.
+- **Fallback 2 saves nothing.** The faint volumes aren't where the time goes: 50.10 ms against 50.08 ms for fallback 1 in the same rounds, and 19.8 against 19.1 ms without Steam.
+- **Steady play holds.** 15.62 ms against step 53's 15.66, within the 0.5 ms allowed. In the calmest set of rounds, which ran both builds, it was 15.13 against 15.07. No volume in steady play is faint, and with the eyes in Oxygen fallback 1 reaches the whole `cloud_distance`, so nothing there changed.
+
+### Look check
+
+Screenshots of the same view, 35 s after building the scene, from the step 53 build and this one (fallback 1, 4 m faint steps):
+
+- **Eyes in the CO₂ pocket: holds.** The haze looks the same. Sampled sky pixels differ by at most 3 levels per channel, and almost all by 2 or less. Granite walls, the ledge and the far hills differ by at most 2. The plume differs in shape between any two runs, and flooded floor differs where the water spread differently.
+- **Steady play: holds.** The Steam plume and the CO₂ cup look the same. Sky pixels are identical, and the remaining differences are moving water, rain and the plume.
 
 ## Done when
 
-- [ ] Tests 1–4 pass (and 5, if fallback 1 was applied). `cargo test --workspace` and `cargo clippy --workspace --all-targets` are clean.
-- [ ] With the eyes in the CO₂ pocket, the mean frame time is at most 3 ms above the same view with `clouds 0`, measured by alternating runs against the step 53 build.
-- [ ] Steady play's mean frame time is within 0.5 ms of the step 53 build's.
-- [ ] The look check in design 7 holds.
-- [ ] The measuring harness is removed.
-- [ ] A "Found in step 54" section in `BEVY-0.20-NOTES.md` records anything that surprised you.
-- [ ] The README row for step 54 reads **done**.
+- [x] Tests 1–4 pass (and 5, if fallback 1 was applied). `cargo test --workspace` and `cargo clippy --workspace --all-targets` are clean. _Fallback 1 was applied; test 5 passes. One more test pins the limit at A ≤ 32._
+- [ ] With the eyes in the CO₂ pocket, the mean frame time is at most 3 ms above the same view with `clouds 0`, measured by alternating runs against the step 53 build. _Not met: 48.8 ms against 13.6 ms. Waiting on the human; see Results._
+- [x] Steady play's mean frame time is within 0.5 ms of the step 53 build's.
+- [x] The look check in design 7 holds.
+- [x] The measuring harness is removed.
+- [x] A "Found in step 54" section in `BEVY-0.20-NOTES.md` records anything that surprised you.
+- [ ] The README row for step 54 reads **done**. _It waits on the frame-time target._

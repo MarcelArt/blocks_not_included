@@ -25,7 +25,7 @@ pub fn elements() -> ElementTable {
             .phase(Phase::Gas)
             .color([0.75, 0.85, 1.0])
             .density(1.43)
-            .tint(0.005),
+            .tint(0.001),
     );
     elements.add(
         Element::new("Steam")

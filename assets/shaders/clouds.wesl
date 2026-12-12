@@ -13,6 +13,10 @@
 //
 // The view's fog, of the fluid the eyes are in (step 52), fogs each cloud as it fogs everything
 // else, at the distance of the cloud's nearest sample.
+//
+// A faint cloud (step 54), at most 0.2% opaque per metre now and a Tick ago, is marched in long
+// steps, without billows or drift: in a haze that faint they can't be seen, and a view filled
+// with it would otherwise march every pixel through the whole reach in short steps.
 
 import bevy_pbr::render::{
     forward_io::VertexOutput,
@@ -48,13 +52,15 @@ import bevy_pbr::render::{
 @group(constants::MATERIAL_BIND_GROUP) @binding(6) var drift_sampler: sampler;
 // x: `globals.time` when these textures were put in place; y: seconds to blend over, 0 for none.
 @group(constants::MATERIAL_BIND_GROUP) @binding(7) var<uniform> glide: vec4<f32>;
+// x: metres between samples, 0.5, or 4 for a faint cloud; y: 1 to billow and drift, 0 for a faint
+// cloud; z, w unused. `march_for` in src/render/clouds.rs.
+@group(constants::MATERIAL_BIND_GROUP) @binding(8) var<uniform> march: vec4<f32>;
 
 // One Chunk across, and the texture's edge: the Chunk and one Cell around it.
 const CHUNK: f32 = 32.0;
 const TEXELS: f32 = 34.0;
-// How far apart samples are along the ray, in metres.
-const STEP: f32 = 0.5;
-// Enough steps for the box's longest diagonal, 32√3 ≈ 55.4 m.
+// Enough steps of 0.5 m for the box's longest diagonal, 32√3 ≈ 55.4 m. A faint cloud's 4 m steps
+// need at most 14.
 const MAX_STEPS: i32 = 112;
 // How many billows there are per metre.
 const BILLOW_SCALE: f32 = 0.35;
@@ -198,10 +204,15 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         discard;
     }
 
-    // Samples lie at the same distances along the ray in every volume, so no sample is doubled or
-    // missed where two boxes meet.
+    // How far apart samples are along the ray, in metres. `march` is the same for every fragment
+    // of a draw, so every branch on it is uniform.
+    let step = march.x;
+    let billowing = march.y > 0.5;
+    // Samples lie on a lattice fixed along the ray, so no sample is doubled or missed where two
+    // boxes that step alike meet. Where a faint box meets a full one, each counts at most one
+    // step more or less of its own segment: at 4 m and 0.2% per metre, at most 0.8% opacity.
     let jitter = interleaved_gradient_noise(in.position.xy);
-    var t = (ceil(t0 / STEP - jitter) + jitter) * STEP;
+    var t = (ceil(t0 / step - jitter) + jitter) * step;
     let time = globals.time;
     let light = params.x;
     let progress = glide_progress(time);
@@ -215,25 +226,27 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         let uvw = local / TEXELS;
         let texel = blended(uvw, progress);
         if texel.a > 0.0 {
-            // The Cell the sample is in, unfiltered: where filtering has thinned it, near an
-            // edge, the billows erode harder.
-            // A sample in a transparent Cell, lit only by its neighbour, is all edge.
-            let cell = vec3<i32>(clamp(floor(local), vec3(0.0), vec3(TEXELS - 1.0)));
-            let own = mix(textureLoad(previous, cell, 0).a, textureLoad(density, cell, 0).a, progress);
-            let thin = select(1.0 - clamp(texel.a / own, 0.0, 1.0), 1.0, own <= 0.0);
             var opacity = texel.a * texel.a * texel.a; // per metre
-            let v = (textureSampleLevel(drift, drift_sampler, uvw, 0.0).xyz * 2.0 - 1.0) * MAX_DRIFT;
-            opacity *= drifting_billows(p, v, time, thin);
+            if billowing {
+                // The Cell the sample is in, unfiltered: where filtering has thinned it, near an
+                // edge, the billows erode harder.
+                // A sample in a transparent Cell, lit only by its neighbour, is all edge.
+                let cell = vec3<i32>(clamp(floor(local), vec3(0.0), vec3(TEXELS - 1.0)));
+                let own = mix(textureLoad(previous, cell, 0).a, textureLoad(density, cell, 0).a, progress);
+                let thin = select(1.0 - clamp(texel.a / own, 0.0, 1.0), 1.0, own <= 0.0);
+                let v = (textureSampleLevel(drift, drift_sampler, uvw, 0.0).xyz * 2.0 - 1.0) * MAX_DRIFT;
+                opacity *= drifting_billows(p, v, time, thin);
+            }
             // Draw distance fade.
             opacity *= 1.0 - smoothstep(params.y - params.z, params.y, t);
-            let step_alpha = 1.0 - pow(1.0 - min(opacity, 0.99), STEP);
+            let step_alpha = 1.0 - pow(1.0 - min(opacity, 0.99), step);
             if step_alpha > 0.0 {
                 nearest = min(nearest, t);
             }
             color += transmittance * step_alpha * texel.rgb * light;
             transmittance *= 1.0 - step_alpha;
         }
-        t += STEP;
+        t += step;
     }
     let alpha = 1.0 - transmittance;
     if alpha < 1.0 / 512.0 {
