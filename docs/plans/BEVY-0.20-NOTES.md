@@ -280,7 +280,7 @@ The workspace uses **Bevy 0.20.1**, released in October 2026. Most tutorials and
 - **A per-material uniform to branch on.** `#[uniform(8)] march: Vec4` on `CloudMaterial`, set beside `glide` in `finish_building`, is the same for every fragment of a draw. Branching on it in the shader keeps control flow uniform, so the samples inside the branch needed no change.
 - **Agent checks: running a development binary outside `cargo run`.** With Bevy's `dynamic_linking` the binary also needs Rust's own `libstd-*.so`. Put `$(rustc --print sysroot)/lib/rustlib/x86_64-unknown-linux-gnu/lib` on `LD_LIBRARY_PATH` beside `target/debug/deps`.
 - **Agent checks: one binary for two code paths.** A temporary environment variable that switches a path off (here the fog's reach) gives an A/B pair from one build, with no second worktree or rebuild. Remove it with the harness.
-- **Agent checks: a harness outside `render` can't see its private modules.** `render::clouds` isn't public, so counting faint volumes took a temporary system inside `clouds.rs`, logging every 2 s. It reads every Cell of the full volumes, so leave it out of timed runs.
+- **Agent checks: a harness outside `render` can't see its private modules.** `render::clouds` isn't public. `render` re-exports `CloudVolume`, which is enough to count volumes, but whether a volume is faint lives in its private material. Counting those took a temporary system inside `clouds.rs`, logging every 2 s. It reads every Cell of the full volumes, so leave it out of timed runs.
 - **Agent checks: a scene without its plume.** Leaving the hot Water out of step 53's scene isolates what Oxygen alone costs. Comparing the two told the faint path's saving apart from what the Steam-bearing volumes still cost.
 
 ## Threads and tasks

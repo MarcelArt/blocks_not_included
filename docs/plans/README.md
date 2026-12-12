@@ -96,7 +96,7 @@ Shared decisions:
 
 ## Phase 5 · Fluid visuals and Viscosity
 
-Agreed in conversation from a chat request with reference screenshots in the style of Oxygen Not Included. Its requirements are carried into the steps below. Liquids and gases should look less blocky. Falling liquid should show as rain, with swirls where it spills over an edge and where it lands. Gases should show as clouds whose opacity follows Mass and which visibly move. Magma should flow slowly. Step 45 changes `crates/sim`. Steps 46–54 are game-side, except that step 47 also exports one rule from `crates/sim`.
+Agreed in conversation from a chat request with reference screenshots in the style of Oxygen Not Included. Its requirements are carried into the steps below. Liquids and gases should look less blocky. Falling liquid should show as rain, with swirls where it spills over an edge and where it lands. Gases should show as clouds whose opacity follows Mass and which visibly move. Magma should flow slowly. Step 45 changes `crates/sim`. Steps 46–55 are game-side, except that step 47 also exports one rule from `crates/sim`, and step 55 exports the Atmosphere's gas from `crates/worldgen`.
 
 Shared decisions:
 
@@ -121,4 +121,5 @@ Shared decisions:
 | [51 Show gas moving between Cells](51-gas-cloud-motion.md) | Cloud density blends across each Tick, and the billows drift from fuller Cells toward emptier ones. | 46, 50 | done |
 | [52 Fog the view in the eye Cell's fluid](52-eye-fluid-fog.md) | With the eyes in a gas, Water or Magma, distance fog takes that fluid's colour, thicker with more Mass, easing over 0.3 s. | 50 | done |
 | [53 Hold fluid visuals to the frame budget](53-fluid-visuals-frame-budget.md) | Measured A/B frame times with every effect on and off, within the 2 ms budget, with results recorded. | 45–52 | within budget · Oxygen tint retuned · CO₂ look check open |
-| [54 March faint gas cheaply](54-faint-gas-clouds.md) | With the eyes in Carbon Dioxide, frames take at most 3 ms longer than with `clouds 0` (55 ms longer in step 53), and the faint Oxygen haze looks the same. | 53 | faint path and fog reach in · CO₂ case 48.8 ms against 13.6 ms with `clouds 0`, target not met · waiting on the human |
+| [54 March faint gas cheaply](54-faint-gas-clouds.md) | With the eyes in Carbon Dioxide, frames take at most 3 ms longer than with `clouds 0` (55 ms longer in step 53), and the faint Oxygen haze looks the same. | 53 | faint path and fog reach in · CO₂ case 48.8 ms against 13.6 ms with `clouds 0`, target not met · carried to step 55 |
+| [55 Draw the Atmosphere as haze, not cloud](55-atmosphere-haze.md) | The Atmosphere's gas is never drawn as cloud, only as a haze from inside it, so with the eyes in Carbon Dioxide frames take at most 3 ms longer than with `clouds 0`. Oxygen's tint rises to 0.04, so a pocket of it shows where it isn't the Atmosphere. | 54 | |

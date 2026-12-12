@@ -175,9 +175,9 @@ Screenshots of the same view, 35 s after building the scene, from the step 53 bu
 ## Done when
 
 - [x] Tests 1–4 pass (and 5, if fallback 1 was applied). `cargo test --workspace` and `cargo clippy --workspace --all-targets` are clean. _Fallback 1 was applied; test 5 passes. One more test pins the limit at A ≤ 32._
-- [ ] With the eyes in the CO₂ pocket, the mean frame time is at most 3 ms above the same view with `clouds 0`, measured by alternating runs against the step 53 build. _Not met: 48.8 ms against 13.6 ms. Waiting on the human; see Results._
+- [ ] With the eyes in the CO₂ pocket, the mean frame time is at most 3 ms above the same view with `clouds 0`, measured by alternating runs against the step 53 build. _Not met: 48.8 ms against 13.6 ms; see Results. The human chose to carry the target to [step 55](55-atmosphere-haze.md), which stops drawing the Atmosphere's gas as cloud._
 - [x] Steady play's mean frame time is within 0.5 ms of the step 53 build's.
 - [x] The look check in design 7 holds.
 - [x] The measuring harness is removed.
 - [x] A "Found in step 54" section in `BEVY-0.20-NOTES.md` records anything that surprised you.
-- [ ] The README row for step 54 reads **done**. _It waits on the frame-time target._
+- [ ] The README row for step 54 reads **done**. _It says the target is carried to step 55._
