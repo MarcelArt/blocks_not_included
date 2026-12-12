@@ -96,13 +96,13 @@ Shared decisions:
 
 ## Phase 5 · Fluid visuals and Viscosity
 
-Agreed in conversation from a chat request with reference screenshots in the style of Oxygen Not Included. Its requirements are carried into the steps below. Liquids and gases should look less blocky. Falling liquid should show as rain, with swirls where it spills over an edge and where it lands. Gases should show as clouds whose opacity follows Mass and which visibly move. Magma should flow slowly. Step 45 changes `crates/sim`. Steps 46–53 are game-side, except that step 47 also exports one rule from `crates/sim`.
+Agreed in conversation from a chat request with reference screenshots in the style of Oxygen Not Included. Its requirements are carried into the steps below. Liquids and gases should look less blocky. Falling liquid should show as rain, with swirls where it spills over an edge and where it lands. Gases should show as clouds whose opacity follows Mass and which visibly move. Magma should flow slowly. Step 45 changes `crates/sim`. Steps 46–54 are game-side, except that step 47 also exports one rule from `crates/sim`.
 
 Shared decisions:
 
 - **Viscosity** and **Falling** are defined in [CONTEXT.md](../../CONTEXT.md).
 - **Snapshots only.** Every effect is derived on the game side from the latest Cell snapshot and the one before it. The simulation exports no flow data ([ADR 0007](../adr/0007-fluid-visuals-from-cell-snapshots.md)). Swimming and every other physics rule keep the per-Cell surface from `liquid_fill`. Only the drawing changes.
-- **Every gas is visible**, except the one in the eye Cell (the camera's Cell), which is shown as view fog instead. `tint` becomes opacity per metre at two atmospheres (2 × Density × 1 m³). Starting tints: Oxygen 0.005, Hydrogen 0.04, Carbon Dioxide 0.12, Steam 0.25. Clouds are drawn out to 64 m and fade over the last 16 m.
+- **Every gas is visible**, except the one in the eye Cell (the camera's Cell), which is shown as view fog instead. `tint` becomes opacity per metre at two atmospheres (2 × Density × 1 m³). Starting tints: Oxygen 0.005, Hydrogen 0.04, Carbon Dioxide 0.12, Steam 0.25. Step 53 lowered Oxygen to 0.001, since its view fog outdoors read as a fog bank. Clouds are drawn out to 64 m and fade over the last 16 m.
 - **Art.** Made with the `aseprite:studio` skill at 32 px per metre, in white and greys so each liquid's colour tints it. Sources go in `art/fluids/` and exports in `assets/textures/`. `liquids.png` and `solids.png` keep their 16 px.
 - **Overlays.** While an Overlay is shown, liquid effects, swirls, clouds and view fog are all hidden.
 - **Console.** Each effect gets a game-side console variable when its step lands: `glide`, `rain`, `slopes`, `swirls`, `clouds`, `cloud_distance` and `fog`.
@@ -120,4 +120,5 @@ Shared decisions:
 | [50 Draw gases as clouds](50-gas-clouds.md) | Every gas except the eye Cell's shows as a soft, billowing cloud, faint when thin and denser with more Mass. It replaces the tinted gas faces. | — | done |
 | [51 Show gas moving between Cells](51-gas-cloud-motion.md) | Cloud density blends across each Tick, and the billows drift from fuller Cells toward emptier ones. | 46, 50 | done |
 | [52 Fog the view in the eye Cell's fluid](52-eye-fluid-fog.md) | With the eyes in a gas, Water or Magma, distance fog takes that fluid's colour, thicker with more Mass, easing over 0.3 s. | 50 | done |
-| [53 Hold fluid visuals to the frame budget](53-fluid-visuals-frame-budget.md) | Measured A/B frame times with every effect on and off, within the 2 ms budget, with results recorded. | 45–52 | |
+| [53 Hold fluid visuals to the frame budget](53-fluid-visuals-frame-budget.md) | Measured A/B frame times with every effect on and off, within the 2 ms budget, with results recorded. | 45–52 | within budget · Oxygen tint retuned · CO₂ look check open |
+| [54 March faint gas cheaply](54-faint-gas-clouds.md) | With the eyes in Carbon Dioxide, frames take at most 3 ms longer than with `clouds 0` (55 ms longer in step 53), and the faint Oxygen haze looks the same. | 53 | |

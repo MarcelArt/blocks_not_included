@@ -253,6 +253,26 @@ The workspace uses **Bevy 0.20.1**, released in October 2026. Most tutorials and
 - **Clippy's `approx_constant`** rejects a literal close to a `std` constant, such as 2.3026 for −ln 0.1. Use `std::f32::consts::LN_10`.
 - **Agent checks without touching the player's saves.** With `XDG_DATA_HOME` and `XDG_CONFIG_HOME` set to a scratch folder, a harness that writes `MenuAction::NewGame { mode: GameMode::Sandbox, name, seed: Some(…) }` a few seconds after start opens a throwaway World there. `SimCommand::Pause`, then `SimCommand::Edit(Edit::Place { … })`, stages fluids that stay put. Setting `Player`'s body (in `MoveMode::Fly`) and the camera's `Transform` each frame, before `PlayerSystems`, holds the view.
 
+## Found in step 53
+
+- **What dominated the cost: the cloud raymarch, on the GPU.**
+  - The setup: 1920 × 1080 on the GTX 1650, with a waterfall, a Steam plume and a CO₂ pocket in view. With every effect on, the mean frame (15.4 ms) was 0.1 ms below the step 44 build's.
+  - `clouds 0` saves 2.5 ms, and `cloud_distance 32` 2.3 ms. Both scale with the volumes in reach: 46 at 64 m, 12 at 32 m.
+  - Glide, rain, slopes, swirls and view fog each move the mean by 0.4 ms or less, within the spread between runs. `DepthPrepass` costs about 0.1 ms.
+  - Step 44's tinted Steam faces, meshed every Tick, cost about what the clouds cost now, and made frames over 16.7 ms twice as common.
+- **The worst case is a faint gas filling the reach.** With the eyes in any gas but Oxygen, Oxygen fills every volume in reach. At tint 0.005 or 0.001, transmittance never falls to 0.01, so no ray ends early: every pixel marches the whole reach.
+  - That makes frames 68 ms at 64 m and 47 ms at 32 m, against 13.6 ms with clouds off.
+  - The listed cuts can't fix this. Breaking off a march once the view fog has hidden what lies beyond, or once a gas is too faint to show, could.
+- **Judge fog density by eye, not by its fraction.** The exponential fog of 1.58 kg of Oxygen at tint 0.005 should hide about 17% of a hillside 50 m away. It took the hillside from (58, 52, 47) to (142, 149, 157), close to the fully fogged colour. The sky behind isn't fogged, so the hills read as a pale wall. Oxygen now ships at 0.001.
+- **An unlit cloud can't darken shade.** Clouds draw in the gas's colour × daylight, unlit. CO₂'s 0.1 grey is brighter than shaded Granite, so a CO₂ pocket in shade lightens it slightly. A higher tint only adds more of that grey; only a darker colour reads as dark.
+- **Agent checks: measuring frame time.**
+  - `Window { present_mode: PresentMode::AutoNoVsync, focused: false, .. }`: bevy_winit passes `focused` to `with_active`, so the window asks not to take focus when it opens.
+  - Should it get focus anyway, a `PostUpdate` system that puts `CursorOptions` back to `CursorGrabMode::None` and `visible: true` keeps the input policy from capturing the mouse.
+  - `WinitSettings::continuous()` keeps an unfocused window at full rate. `WinitSettings::game()` drops it to 60 Hz.
+- **Agent checks: a busy scene loads slowly.** A scene that overloads the simulation (Ticks of 175–425 ms) fills render distance at about 4 Chunks a second, and is still filling 40 s after spawn. Compare screenshots taken at the same time after the scene is built: an early one lacks the far hills.
+- **Agent checks: frames over 16.7 ms are a noisy count** when the mean sits near 15 ms. The same build gave 73 to 165 per 10 s. Take at least three runs. Drop a run whose median frame is over 2 ms above its configuration's: the whole distribution shifts when something else loads the laptop.
+- **Building an older commit.** Build its worktree with `--target-dir` set to this checkout's target folder, and copy its binary out straight away. Then `find src crates/*/src -name '*.rs' -exec touch {} +` here and rebuild, about a minute in all. While `Cargo.lock` is unchanged both binaries use the same `libbevy_dylib.so`. Run each with `LD_LIBRARY_PATH`, and `BEVY_ASSET_ROOT` pointing at its own checkout, so it reads its own shaders and Element table.
+
 ## Threads and tasks
 
 - On this 8-thread laptop, Bevy's defaults are 4 compute threads, 2 async-compute threads and 2 IO threads. The sim runs on its own thread (ADR 0003) with its own sized pool (step 08), so leave Bevy's pools at their defaults unless you have a measurement that says otherwise.

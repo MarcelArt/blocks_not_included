@@ -23,7 +23,8 @@
             density: 1.43,
             specific_heat: 1.005,
             conductivity: 0.024,
-            tint: 0.005,
+            // Faint: the view fog it gives outdoors is a light haze, not a fog bank (step 53).
+            tint: 0.001,
         ),
         (
             name: "Carbon Dioxide",

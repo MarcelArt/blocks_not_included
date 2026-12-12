@@ -277,10 +277,11 @@ fn every_fluid_is_tinted_in_the_shipped_file() {
     let elements = ElementTable::from_ron(SHIPPED_ELEMENTS).expect("the shipped file is valid");
 
     // Each gas's opacity per metre at two atmospheres (step 50), and each liquid's to an eye
-    // beneath its surface (step 52). Solids are 0.
+    // beneath its surface (step 52). Solids are 0. Step 53 lowered Oxygen from 0.005, whose view
+    // fog outdoors read as a fog bank.
     for (_, element) in elements.iter() {
         let expected = match element.name.as_str() {
-            "Oxygen" => 0.005,
+            "Oxygen" => 0.001,
             "Hydrogen" => 0.04,
             "Carbon Dioxide" => 0.12,
             "Steam" => 0.25,

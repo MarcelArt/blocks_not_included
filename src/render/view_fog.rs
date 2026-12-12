@@ -210,7 +210,7 @@ mod tests {
                 .density(density)
                 .tint(tint)
         };
-        elements.add(gas("Oxygen", [0.75, 0.85, 1.0], 1.43, 0.005));
+        elements.add(gas("Oxygen", [0.75, 0.85, 1.0], 1.43, 0.001));
         elements.add(gas("Carbon Dioxide", [0.1, 0.1, 0.1], 1.98, 0.12));
         elements.add(gas("Steam", [0.95, 0.95, 0.95], 0.6, 0.25));
         elements.add(gas("Hydrogen", [1.0, 0.75, 0.85], 0.0899, 0.0));
