@@ -35,6 +35,9 @@ use transitions::Transitions;
 /// generate the same Cells, such as speeding the generator up, keep saves compatible.
 pub const RULES_REVISION: u32 = 2;
 
+/// The gas that fills the Atmosphere of every generated world, by name.
+pub const ATMOSPHERE_GAS: &str = OXYGEN;
+
 /// The Elements the layout uses, by name.
 const OXYGEN: &str = "Oxygen";
 const DIRT: &str = "Dirt";

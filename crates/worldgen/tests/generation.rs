@@ -956,3 +956,9 @@ fn hills_caves_and_pockets_fill_a_planet_halfway_round_as_beside_its_seams() {
         );
     }
 }
+
+#[test]
+fn every_generated_world_has_an_oxygen_atmosphere() {
+    assert_eq!(worldgen::ATMOSPHERE_GAS, "Oxygen");
+    assert!(shipped_elements().id_of(worldgen::ATMOSPHERE_GAS).is_some());
+}

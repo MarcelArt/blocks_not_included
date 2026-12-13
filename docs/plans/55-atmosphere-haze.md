@@ -154,25 +154,39 @@ The shader doesn't change. The measurement and the look check stand in for the d
 
 ## Results
 
-_To be filled in by the implementer:_
+Measured on 2026-12-13 on this laptop (GTX 1650 through `prime-run`), development builds, in a 1920 × 1080 window with vsync off and `WinitSettings::continuous()`. A temporary harness rebuilt step 53's scene from World Seed 53053, held the camera at (−6.5, 5.5, 0.5) from the spawn's feet Cell looking at (12.5, 2, 1.5), waited 30 s after building the scene, and recorded `Time<Real>` deltas for 10 s. The step 54 build (commit `3310467` plus the same harness) and this build ran as separate binaries across 3 alternating rounds, reversed each round (18 runs in all, 0 discarded).
 
 | Configuration | Step 54 build: mean frame (ms) | This build: mean frame (ms) | This build: frames > 16.7 ms per 10 s |
 |---|---|---|---|
-| Steady play, every effect on | | | |
-| Eyes in the CO₂ pocket | | | |
-| Eyes in the CO₂ pocket, `clouds 0` | | | |
+| Steady play, every effect on | 14.96 (14.84–15.18) | 15.03 (14.78–15.37) | 156 (139–171) |
+| Eyes in the CO₂ pocket | 50.84 (50.52–51.21) | 14.88 (14.59–15.41) | 133 (110–154) |
+| Eyes in the CO₂ pocket, `clouds 0` | 13.41 (12.48–14.12) | 12.61 (11.95–13.16) | 58 (29–88) |
 
-Cloud volumes in reach with the eyes in CO₂, and the gases that keep them:
+Means are over runs, with the range of runs in brackets.
 
-Oxygen's tint after the look check:
+- **CO₂ target met.** With the eyes in the CO₂ pocket, frames take 14.88 ms — 35.96 ms faster than step 54's 50.84 ms, and **2.27 ms** above this build's `clouds 0` (12.61 ms), well within the 3 ms target (and 1.47 ms above step 54's `clouds 0`, 13.41 ms).
+- **Steady play unchanged.** 15.03 ms against step 54's 14.96 ms (+0.07 ms, within the 0.5 ms target), with 46 cloud volumes in both builds and nearly identical frames over 16.7 ms (156 vs 155 per 10 s).
+
+**Cloud volumes in reach with the eyes in CO₂, and the gases that keep them:** 24 volumes (down from 42 in step 54; all 18 Oxygen-only volumes are gone). They are kept solely by **Hydrogen** from underground cave pockets (22 volumes: 20 Hydrogen-only and 2 Hydrogen+Steam, ~7,194 Cells) and **Steam** from the plume (4 volumes: 2 Steam-only and 2 Hydrogen+Steam, ~2,382 Cells).
+
+**Oxygen's tint after the look check:** **0.04** (unchanged; reads clearly as a pale blue cloud against Granite without feeling opaque).
+
+### Look check
+
+Screenshots of the same view, 35 s after building the scene (and 12 s after building the pretend Planet):
+
+- **Steady play: holds.** View fog, the Steam plume and the CO₂ cup look the same as in step 54. Sampled sky pixels differ by 0 levels per channel across a 700 × 350 patch, terrain and Granite pixels by 0–1, and the CO₂ cup interior by at most 2 (billow phase), all within 3 levels per channel.
+- **Eyes in the CO₂ pocket: holds.** Away from the Steam plume, sky pixels differ by 0 levels and terrain pixels by 0–1 from step 54 with `clouds 0` (within 3 levels per channel), while the Steam plume draws cleanly.
+- **Pretend Planet whose Atmosphere is Carbon Dioxide: holds.** With `AtmosphereLook { gas: Some("Carbon Dioxide"), haze: 0.001 }`, the eyes in 1,980 g CO₂ see through a light 0.001 haze rather than CO₂'s heavy 0.12 fog, and CO₂ is not drawn as cloud. A 4 × 4 × 4 pocket of Oxygen at 1,430 g about 10 m in front of the camera against the Granite ledge reads clearly as a pale blue cloud.
+  - Note on `cloud_distance`: at `cloud_distance 16` (`CLOUD_FADE_M` is also 16 m), the draw-distance fade (`1 − smoothstep(0, 16, t)`) starts right at the camera and attenuates a pocket at 9.5–13.5 m by about 80% (+3 RGB levels). Checked at `cloud_distance 32` (fade from 16 to 32 m, unattenuated at 10–14 m), bare Granite beside the pocket and the same spot without the pocket both average RGB (87.3, 91.0, 105.2), while through the pocket it rises to (102.5, 107.0, 119.9) (+15 R, +16 G, +15 B on average, up to +23 on denser billows — about 11–13% blend, matching 1 − 0.972⁴ ≈ 11%).
 
 ## Done when
 
-- [ ] Tests 1–5 pass, with step 54's faint tests moved to the test gas. `cargo test --workspace` and `cargo clippy --workspace --all-targets` are clean.
-- [ ] With the eyes in the CO₂ pocket, the mean frame time is at most 3 ms above the same view with `clouds 0`, measured by alternating runs against the step 54 build.
-- [ ] Steady play's mean frame time is within 0.5 ms of the step 54 build's.
-- [ ] The look check in design 7 holds, the pretend Planet included.
-- [ ] Phase 5's shared decision "Every gas is visible" in `README.md` reads: every gas but the Atmosphere's is drawn as cloud, and the Atmosphere is a haze.
-- [ ] The measuring harness is removed.
-- [ ] A "Found in step 55" section in `BEVY-0.20-NOTES.md` records anything that surprised you.
-- [ ] The README row for step 55 reads **done**.
+- [x] Tests 1–5 pass, with step 54's faint tests moved to the test gas. `cargo test --workspace` and `cargo clippy --workspace --all-targets` are clean.
+- [x] With the eyes in the CO₂ pocket, the mean frame time is at most 3 ms above the same view with `clouds 0`, measured by alternating runs against the step 54 build.
+- [x] Steady play's mean frame time is within 0.5 ms of the step 54 build's.
+- [x] The look check in design 7 holds, the pretend Planet included.
+- [x] Phase 5's shared decision "Every gas is visible" in `README.md` reads: every gas but the Atmosphere's is drawn as cloud, and the Atmosphere is a haze.
+- [x] The measuring harness is removed.
+- [x] A "Found in step 55" section in `BEVY-0.20-NOTES.md` records anything that surprised you.
+- [x] The README row for step 55 reads **done**.

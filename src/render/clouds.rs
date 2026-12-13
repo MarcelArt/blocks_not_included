@@ -1,4 +1,4 @@
-//! Every gas drawn as a soft, billowing cloud (step 50).
+//! Every gas but the Atmosphere's is drawn as a soft, billowing cloud (step 50).
 //!
 //! Each Chunk within reach of the camera that holds a visible gas gets a volume: a 32 m box with
 //! a 3D texture of its gas, one texel per Cell plus one Cell around it ([`cloud_texels`]), built
@@ -17,14 +17,20 @@
 //!
 //! A faint cloud, one whose gas is at most [`FAINT_OPACITY`] opaque per metre now and a Tick ago
 //! (step 54), would hide at most about a tenth of what lies behind it, so its billows can't be
-//! seen. It is marched in long steps without billows or drift ([`march_for`]), which keeps a
-//! view filled with faint Oxygen cheap.
+//! seen. It is marched in long steps without billows or drift ([`march_for`]). With the shipped
+//! table only traces are faint: at most about 7 g of Oxygen in a Cell, or 1 g of Carbon Dioxide.
 //!
-//! The gas of the eye Cell ([`EyeFluid`]) is never drawn: step 52 turns it into view fog. When it
-//! changes, every volume is rebuilt without it. Clouds reach [`FluidEffects::cloud_distance`] from
-//! the camera, or less while the view fog hides what lies beyond ([`reach_through_fog`]), and
-//! fade over the last [`CLOUD_FADE_M`] of it. They dim with the camera's daylight
-//! ([`SkyLight`]), and an Overlay hides them ([`NormalLook`]).
+//! Two gases are never drawn. The gas of the eye Cell ([`EyeFluid`]) is view fog instead (step
+//! 52), and when it changes every volume is rebuilt without it. The Atmosphere's gas
+//! ([`AtmosphereLook`]) is nobody's cloud, whoever's eyes look at it (step 55): it fills every
+//! volume within reach, and seen from inside it is a haze ([`super::view_fog`]), with a strength
+//! of the Atmosphere's own rather than its tint. Drawing it cost far over the frame budget
+//! whenever the eyes were in another gas, for a cloud too faint to see. On a Planet whose
+//! Atmosphere is something else, a pocket of Oxygen is drawn like any other gas.
+//! Clouds reach [`FluidEffects::cloud_distance`] from the camera, or less while the view fog
+//! hides what lies beyond ([`reach_through_fog`]), and fade over the last [`CLOUD_FADE_M`] of it.
+//! They dim with the camera's daylight ([`SkyLight`]), and an Overlay hides them
+//! ([`NormalLook`]).
 //!
 //! On a Planet whose x and z wrap, each volume is kept by its Chunk's canonical address and drawn
 //! at the copy nearest the focus, as Chunk meshes are ([`drawn_at`]).
@@ -52,7 +58,7 @@ use super::eye::{EyeFluid, track_eye_fluid};
 use super::mesher::{ChunkNeighbourhood, neighbours};
 use super::scene::SkyLight;
 use super::view_fog::{FogLook, fog_for};
-use super::{FluidEffects, drawn_at, glide_from_now, take_nearest};
+use super::{AtmosphereLook, FluidEffects, drawn_at, glide_from_now, take_nearest};
 use crate::overlay::NormalLook;
 use crate::session::{Session, SessionSystems};
 use crate::sim_bridge::{Elements, SimFocus, SimReport};
@@ -99,7 +105,8 @@ struct CloudLook {
 /// How each gas is drawn as cloud, and which Elements carry gas, by [`ElementId::index`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct CloudLooks {
-    /// `None` for every Element that isn't a gas with a tint, which is never drawn.
+    /// `None` for every Element that isn't drawn as cloud: the Atmosphere's gas, and every other
+    /// Element that isn't a gas with a tint.
     looks: Vec<Option<CloudLook>>,
     /// Whether gas can flow into and out of a Cell of the Element: a gas or Vacuum, but not a
     /// solid or a liquid.
@@ -107,15 +114,23 @@ pub struct CloudLooks {
 }
 
 impl CloudLooks {
-    pub fn new(elements: &ElementTable) -> Self {
+    /// How each Element of `elements` is drawn as cloud. The Atmosphere's gas, `atmosphere`, is
+    /// never drawn, nor is a gas with tint 0.
+    pub fn new(elements: &ElementTable, atmosphere: Option<ElementId>) -> Self {
         let looks = elements
             .iter()
-            .map(|(_, element)| {
-                (element.phase == Phase::Gas && element.tint > 0.0).then(|| CloudLook {
-                    rgb: element.color.map(unit_to_byte),
-                    tint: element.tint,
-                    atmosphere_grams: element.full_cell_grams(),
-                })
+            .map(|(id, element)| {
+                (
+                    // The Atmosphere's gas is never drawn as cloud (step 55).
+                    Some(id) != atmosphere
+                        && element.phase == Phase::Gas
+                        && element.tint > 0.0
+                )
+                    .then(|| CloudLook {
+                        rgb: element.color.map(unit_to_byte),
+                        tint: element.tint,
+                        atmosphere_grams: element.full_cell_grams(),
+                    })
             })
             .collect();
         let open = elements
@@ -125,7 +140,8 @@ impl CloudLooks {
         Self { looks, open }
     }
 
-    /// How `cell` is drawn, if it is a gas with a tint other than the `hidden` one.
+    /// How `cell` is drawn, if it is a gas with a tint other than the `hidden` one and the
+    /// Atmosphere's.
     fn look(&self, cell: Cell, hidden: Option<ElementId>) -> Option<CloudLook> {
         if Some(cell.element) == hidden {
             return None;
@@ -137,8 +153,8 @@ impl CloudLooks {
     }
 
     /// The texel `cell` is drawn as: its gas's colour, and the cube root of its opacity per
-    /// metre. `None` for a Cell that isn't drawn: anything but a gas with a tint, and the
-    /// `hidden` gas.
+    /// metre. `None` for a Cell that isn't drawn: anything but a gas with a tint, the `hidden`
+    /// gas, and the Atmosphere's.
     fn texel(&self, cell: Cell, hidden: Option<ElementId>) -> Option<[u8; 4]> {
         let look = self.look(cell, hidden)?;
         let opacity = opacity_at(cell.mass_grams, look.tint, look.atmosphere_grams);
@@ -170,9 +186,10 @@ fn texel_index(i: usize, j: usize, k: usize) -> usize {
 /// is the cube root of `gas_opacity`, so faint gases keep precision. `None` if the Chunk holds
 /// no visible gas.
 ///
-/// Vacuum, solids, liquids, a gas with tint 0, the `hidden` gas, and Cells in an unloaded
-/// neighbour are transparent (A = 0). A transparent texel takes the mean RGB of its visible face
-/// neighbours, if it has any, so that filtering between the two doesn't darken a cloud's edge.
+/// Vacuum, solids, liquids, a gas with tint 0, the `hidden` gas, the Atmosphere's gas, and Cells
+/// in an unloaded neighbour are transparent (A = 0). A transparent texel takes the mean RGB of its
+/// visible face neighbours, if it has any, so that filtering between the two doesn't darken a
+/// cloud's edge.
 pub fn cloud_texels(
     neighbourhood: &ChunkNeighbourhood,
     looks: &CloudLooks,
@@ -424,8 +441,16 @@ pub fn reach_through_fog(distance: f32, fog: Option<FogLook>) -> f32 {
 
 /// How far clouds reach now: [`reach_through_fog`] of the eye's fluid while the view fogs, and
 /// [`FluidEffects::cloud_distance`] otherwise.
-fn cloud_reach(effects: &FluidEffects, eye: EyeFluid, elements: &ElementTable) -> f32 {
-    let fog = effects.fog.then(|| fog_for(eye.0, elements)).flatten();
+fn cloud_reach(
+    effects: &FluidEffects,
+    eye: EyeFluid,
+    elements: &ElementTable,
+    atmosphere: &AtmosphereLook,
+) -> f32 {
+    let fog = effects
+        .fog
+        .then(|| fog_for(eye.0, elements, atmosphere))
+        .flatten();
     reach_through_fog(effects.cloud_distance, fog)
 }
 
@@ -561,8 +586,8 @@ pub struct CloudVolume {
     pub pos: ChunkPos,
 }
 
-/// Draws every gas but the eye Cell's as cloud, near the camera, while a World is open. Needs the
-/// session, the sim bridge and the player's camera.
+/// Draws every gas but the Atmosphere's and the eye Cell's as cloud, near the camera, while a
+/// World is open. Needs the session, the sim bridge, [`AtmosphereLook`] and the player's camera.
 pub struct CloudPlugin;
 
 impl Plugin for CloudPlugin {
@@ -587,7 +612,10 @@ impl Plugin for CloudPlugin {
                 Update,
                 (
                     track_eye_fluid.after(crate::player::PlayerSystems),
-                    use_cloud_looks.run_if(resource_exists_and_changed::<Elements>),
+                    use_cloud_looks.run_if(
+                        resource_exists_and_changed::<Elements>
+                            .or_else(resource_changed::<AtmosphereLook>),
+                    ),
                     follow_reach,
                     start_building,
                     finish_building,
@@ -654,13 +682,21 @@ impl CloudVolumes {
 fn set_up_clouds(
     mut commands: Commands,
     (mut meshes, mut images): (ResMut<Assets<Mesh>>, ResMut<Assets<Image>>),
-    (elements, effects, sky): (Res<Elements>, Res<FluidEffects>, Res<SkyLight>),
+    (elements, atmosphere, effects, sky): (
+        Res<Elements>,
+        Res<AtmosphereLook>,
+        Res<FluidEffects>,
+        Res<SkyLight>,
+    ),
 ) {
     let size = CHUNK_SIZE as f32;
     let texels = CLOUD_TEXELS.pow(3);
     commands.insert_resource(CloudVolumes {
         mesh: meshes.add(Cuboid::new(size, size, size)),
-        looks: Arc::new(CloudLooks::new(&elements)),
+        looks: Arc::new(CloudLooks::new(
+            &elements,
+            atmosphere.gas_id(&elements),
+        )),
         hidden: None,
         reach: HashSet::new(),
         stale: HashSet::new(),
@@ -680,9 +716,13 @@ fn cloud_params(light: f32, distance: f32) -> Vec4 {
     Vec4::new(light, distance, CLOUD_FADE_M, 0.0)
 }
 
-/// Takes up a changed Element table: every cloud within reach is rebuilt in its colours.
-fn use_cloud_looks(elements: Res<Elements>, mut volumes: ResMut<CloudVolumes>) {
-    let looks = CloudLooks::new(&elements);
+/// Takes up a changed Element table or Atmosphere: every cloud within reach is rebuilt in its
+/// colours, unless it would be drawn the same as before.
+fn use_cloud_looks(
+    (elements, atmosphere): (Res<Elements>, Res<AtmosphereLook>),
+    mut volumes: ResMut<CloudVolumes>,
+) {
+    let looks = CloudLooks::new(&elements, atmosphere.gas_id(&elements));
     if *volumes.looks != looks {
         volumes.looks = Arc::new(looks);
         volumes.rebuild_all();
@@ -698,7 +738,7 @@ fn follow_reach(
     mut commands: Commands,
     camera: Single<&GlobalTransform, With<Camera3d>>,
     (view, effects, eye): (Res<WorldView>, Res<FluidEffects>, Res<EyeFluid>),
-    elements: Res<Elements>,
+    (elements, atmosphere): (Res<Elements>, Res<AtmosphereLook>),
     mut volumes: ResMut<CloudVolumes>,
 ) {
     let volumes = &mut *volumes;
@@ -712,7 +752,7 @@ fn follow_reach(
         volumes.fading.clear();
         return;
     }
-    let reach_m = cloud_reach(&effects, *eye, &elements);
+    let reach_m = cloud_reach(&effects, *eye, &elements, &atmosphere);
     // The draw distance itself is taken up exactly; the fog's reach once it has moved enough.
     if (reach_m - volumes.reach_m).abs() > REACH_STEP || reach_m == effects.cloud_distance {
         volumes.reach_m = reach_m;
@@ -953,7 +993,7 @@ mod tests {
 
     #[test]
     fn a_chunk_without_visible_gas_has_no_cloud() {
-        let looks = CloudLooks::new(&elements());
+        let looks = CloudLooks::new(&elements(), None);
         let world = world_with_mass(&[
             (CellPos::new(3, 4, 5), "Granite", 2_700_000),
             (CellPos::new(4, 4, 5), "Water", 1_000_000),
@@ -976,7 +1016,7 @@ mod tests {
 
     #[test]
     fn a_steam_texel_holds_its_colour_and_the_cube_root_of_its_opacity() {
-        let looks = CloudLooks::new(&elements());
+        let looks = CloudLooks::new(&elements(), None);
         let world = world_with_mass(&[(CellPos::new(3, 4, 5), "Steam", 600)]);
 
         let texels = cloud_texels(&origin_neighbourhood(&world), &looks, None).unwrap();
@@ -992,7 +1032,7 @@ mod tests {
 
     #[test]
     fn hidden_and_solid_cells_are_transparent_and_take_a_neighbours_colour() {
-        let looks = CloudLooks::new(&elements());
+        let looks = CloudLooks::new(&elements(), None);
         let world = world_with_mass(&[
             (CellPos::new(3, 4, 5), "Steam", 600),
             (CellPos::new(4, 4, 5), "Oxygen", 1_430),
@@ -1012,7 +1052,7 @@ mod tests {
 
     #[test]
     fn the_padding_holds_the_neighbour_chunks_cells() {
-        let looks = CloudLooks::new(&elements());
+        let looks = CloudLooks::new(&elements(), None);
         let world = world_with_mass(&[
             (CellPos::new(3, 4, 5), "Steam", 600),
             (CellPos::new(32, 4, 5), "Steam", 600),
@@ -1061,7 +1101,7 @@ mod tests {
 
     #[test]
     fn gas_drifts_from_a_fuller_cell_toward_an_emptier_one() {
-        let looks = CloudLooks::new(&elements());
+        let looks = CloudLooks::new(&elements(), None);
         // Steam at 2 and 1 atmospheres (600 g each), then Vacuum at x = 5, along y = z = 5.
         // Each Steam Cell has the same Mass above and below it, so y is level.
         let mut cells = Vec::new();
@@ -1082,7 +1122,7 @@ mod tests {
 
     #[test]
     fn level_gas_does_not_drift() {
-        let looks = CloudLooks::new(&elements());
+        let looks = CloudLooks::new(&elements(), None);
         let mut cells = Vec::new();
         for x in 4..=6 {
             for y in 4..=6 {
@@ -1101,7 +1141,7 @@ mod tests {
 
     #[test]
     fn gas_beside_a_wall_never_drifts_into_it() {
-        let looks = CloudLooks::new(&elements());
+        let looks = CloudLooks::new(&elements(), None);
         let steam = CellPos::new(5, 5, 5);
         let world = world_with_mass(&[
             (CellPos::new(4, 5, 5), "Granite", 2_700_000),
@@ -1134,7 +1174,7 @@ mod tests {
 
     #[test]
     fn gas_drifts_into_another_gas_by_the_grams_either_side() {
-        let looks = CloudLooks::new(&elements());
+        let looks = CloudLooks::new(&elements(), None);
         // Steam with Steam behind it along −x and Oxygen ahead along +x, holding equal grams:
         // the simulation moves nothing between them, so a settled boundary like this is still.
         let steam = CellPos::new(5, 5, 5);
@@ -1163,7 +1203,7 @@ mod tests {
 
     #[test]
     fn gas_beside_an_unloaded_chunk_drifts_as_beside_a_wall() {
-        let looks = CloudLooks::new(&elements());
+        let looks = CloudLooks::new(&elements(), None);
         // Steam at 1 atmosphere in the Chunk's last Cell along x, with Vacuum before it. The +x
         // neighbour isn't loaded.
         let world = world_with_mass(&[(CellPos::new(31, 5, 5), "Steam", 600)]);
@@ -1176,7 +1216,7 @@ mod tests {
 
     #[test]
     fn hidden_and_non_gas_cells_have_no_drift() {
-        let looks = CloudLooks::new(&elements());
+        let looks = CloudLooks::new(&elements(), None);
         let world = world_with_mass(&[
             // Oxygen at 2 then 1 atmospheres, beside Vacuum.
             (CellPos::new(5, 5, 5), "Oxygen", 2_860),
@@ -1210,7 +1250,7 @@ mod tests {
 
     #[test]
     fn a_still_chunk_builds_one_texture_for_both_snapshots() {
-        let looks = CloudLooks::new(&elements());
+        let looks = CloudLooks::new(&elements(), None);
         let world = world_with_mass(&[
             (CellPos::new(3, 4, 5), "Steam", 600),
             (CellPos::new(32, 4, 5), "Steam", 600),
@@ -1237,7 +1277,7 @@ mod tests {
 
     #[test]
     fn a_new_puff_blends_in_from_transparent() {
-        let looks = CloudLooks::new(&elements());
+        let looks = CloudLooks::new(&elements(), None);
         let puff = CellPos::new(3, 4, 5);
         let elsewhere = (CellPos::new(20, 20, 20), "Steam", 600);
         let before = world_with_mass(&[elsewhere]);
@@ -1271,8 +1311,50 @@ mod tests {
     }
 
     #[test]
+    fn the_atmospheres_gas_is_not_drawn_as_cloud() {
+        let elements = elements();
+        let oxygen = elements.id_of("Oxygen").expect("Oxygen");
+        let looks = CloudLooks::new(&elements, Some(oxygen));
+
+        let all_oxygen = filled_with(&elements, "Oxygen", 1_430, &[]);
+        assert_eq!(
+            cloud_texels(&origin_neighbourhood(&all_oxygen), &looks, None),
+            None
+        );
+
+        let with_steam = filled_with(
+            &elements,
+            "Oxygen",
+            1_430,
+            &[(CellPos::new(3, 4, 5), "Steam", 600)],
+        );
+        let texels = cloud_texels(&origin_neighbourhood(&with_steam), &looks, None).unwrap();
+        // Steam at one atmosphere: 0.25 × √0.5 ≈ 0.1768, ∛0.1768 × 255 ≈ 143.1. Within 1 for f32
+        // roots.
+        let a = texel(&texels, [4, 5, 6])[3];
+        assert!(a.abs_diff(143) <= 1, "{a}");
+        // The Atmosphere's Oxygen beside the Steam is transparent and takes Steam's colour,
+        // 0.95 × 255 = 242.25.
+        assert_eq!(texel(&texels, [5, 5, 6]), [242, 242, 242, 0]);
+    }
+
+    #[test]
+    fn without_an_atmosphere_every_gas_is_drawn() {
+        let elements = elements();
+        let looks = CloudLooks::new(&elements, None);
+        let world = filled_with(&elements, "Oxygen", 1_430, &[]);
+
+        let texels = cloud_texels(&origin_neighbourhood(&world), &looks, None).unwrap();
+
+        // Oxygen's tint is 0.04: at one atmosphere, 0.04 × √0.5 ≈ 0.02828 opaque per metre, and
+        // ∛0.02828 × 255 ≈ 77.7. Within 1 for the f32 roots.
+        let a = texel(&texels, [4, 5, 6])[3];
+        assert!(a.abs_diff(78) <= 1, "{a}");
+    }
+
+    #[test]
     fn a_volume_lasts_while_either_snapshot_holds_visible_gas() {
-        let looks = CloudLooks::new(&elements());
+        let looks = CloudLooks::new(&elements(), None);
         let gas = world_with_mass(&[(CellPos::new(3, 4, 5), "Steam", 600)]);
         let empty = world_with_mass(&[]);
 
@@ -1307,32 +1389,51 @@ mod tests {
     }
 
     /// The origin Chunk filled with `name` at `mass_grams` in every Cell, with `extra` Cells over
-    /// it. Its neighbours aren't loaded, so the padding is transparent.
-    fn filled_with(name: &str, mass_grams: u32, extra: &[(CellPos, &str, u32)]) -> World {
-        let size = CHUNK_SIZE as i32;
-        let mut cells = Vec::with_capacity(CHUNK_SIZE.pow(3) + extra.len());
-        for x in 0..size {
-            for y in 0..size {
-                for z in 0..size {
-                    cells.push((CellPos::new(x, y, z), name, mass_grams));
-                }
-            }
+    /// it, using `elements`. Its neighbours aren't loaded, so the padding is transparent.
+    fn filled_with(
+        elements: &ElementTable,
+        name: &str,
+        mass_grams: u32,
+        extra: &[(CellPos, &str, u32)],
+    ) -> World {
+        let cell = |name, mass_grams| Cell {
+            element: elements.id_of(name).expect("a test Element"),
+            mass_grams,
+            temperature_k: 293.15,
+        };
+        let mut cells = vec![cell(name, mass_grams); CHUNK_SIZE.pow(3)];
+        for &(pos, name, mass_grams) in extra {
+            let (chunk, index) = crate::world::locate(pos);
+            assert_eq!(chunk, ChunkPos::new(0, 0, 0));
+            cells[index] = cell(name, mass_grams);
         }
-        // Later Cells win over earlier ones at the same position.
-        cells.extend_from_slice(extra);
-        world_with_mass(&cells)
+        HashMap::from([(ChunkPos::new(0, 0, 0), Arc::from(cells))])
+    }
+
+    /// The test Elements plus a gas faint at every Mass, for the faint-cloud tests.
+    fn elements_with_thin_gas() -> ElementTable {
+        let mut elements = elements();
+        elements.add(
+            Element::new("Thin Gas")
+                .phase(Phase::Gas)
+                .color([0.75, 0.85, 1.0])
+                .density(1.43)
+                .tint(0.001),
+        );
+        elements
     }
 
     #[test]
-    fn oxygen_at_the_shipped_tint_is_faint() {
-        let looks = CloudLooks::new(&elements());
+    fn a_gas_at_tint_0_001_is_faint_at_any_mass() {
+        let elements = elements_with_thin_gas();
+        let looks = CloudLooks::new(&elements, None);
         // One atmosphere: 0.001 × √0.5 ≈ 0.000707 per metre, so A = round(∛0.000707 × 255) =
         // round(22.7) = 23. Two atmospheres: 0.001, and ∛0.001 × 255 = 25.5, so A is 25 or 26.
         // Both are at most 32.
         for grams in [1_430, 2_860] {
-            let world = filled_with("Oxygen", grams, &[]);
+            let world = filled_with(&elements, "Thin Gas", grams, &[]);
             let texels = cloud_texels(&origin_neighbourhood(&world), &looks, None).unwrap();
-            assert!(is_faint(&[&texels]), "Oxygen at {grams} g");
+            assert!(is_faint(&[&texels]), "Thin Gas at {grams} g");
         }
     }
 
@@ -1347,8 +1448,14 @@ mod tests {
 
     #[test]
     fn one_cell_of_steam_makes_a_cloud_not_faint() {
-        let looks = CloudLooks::new(&elements());
-        let world = filled_with("Oxygen", 1_430, &[(CellPos::new(3, 4, 5), "Steam", 600)]);
+        let elements = elements_with_thin_gas();
+        let looks = CloudLooks::new(&elements, None);
+        let world = filled_with(
+            &elements,
+            "Thin Gas",
+            1_430,
+            &[(CellPos::new(3, 4, 5), "Steam", 600)],
+        );
 
         let texels = cloud_texels(&origin_neighbourhood(&world), &looks, None).unwrap();
 
@@ -1359,9 +1466,15 @@ mod tests {
 
     #[test]
     fn a_cloud_is_faint_only_when_both_snapshots_are() {
-        let looks = CloudLooks::new(&elements());
-        let oxygen = filled_with("Oxygen", 1_430, &[]);
-        let steamy = filled_with("Oxygen", 1_430, &[(CellPos::new(3, 4, 5), "Steam", 600)]);
+        let elements = elements_with_thin_gas();
+        let looks = CloudLooks::new(&elements, None);
+        let thin = filled_with(&elements, "Thin Gas", 1_430, &[]);
+        let steamy = filled_with(
+            &elements,
+            "Thin Gas",
+            1_430,
+            &[(CellPos::new(3, 4, 5), "Steam", 600)],
+        );
         let build = |now: &World, before: &World| {
             build_cloud(
                 &origin_neighbourhood(now),
@@ -1372,16 +1485,16 @@ mod tests {
             .unwrap()
         };
 
-        // Oxygen now and a Tick ago: faint, and nothing drifts.
-        let still = build(&oxygen, &oxygen);
+        // Thin Gas now and a Tick ago: faint, and nothing drifts.
+        let still = build(&thin, &thin);
         assert!(still.faint);
         assert_eq!(still.drift, None);
 
-        // Oxygen now, but Steam a Tick ago: the cloud still blends from the Steam.
-        assert!(!build(&oxygen, &steamy).faint);
+        // Thin Gas now, but Steam a Tick ago: the cloud still blends from the Steam.
+        assert!(!build(&thin, &steamy).faint);
 
         // Steam now.
-        let steam = build(&steamy, &oxygen);
+        let steam = build(&steamy, &thin);
         assert!(!steam.faint);
         assert!(steam.drift.is_some());
     }
@@ -1402,9 +1515,13 @@ mod tests {
                 .density(1.98)
                 .tint(0.12),
         );
+        let oxygen_atmosphere = AtmosphereLook {
+            gas: Some("Oxygen".into()),
+            haze: 0.001,
+        };
         let fog = |name: &str, grams| {
             let id = elements.id_of(name).expect("a test Element");
-            fog_for(Some((id, grams)), &elements)
+            fog_for(Some((id, grams)), &elements, &oxygen_atmosphere)
         };
 
         // One atmosphere of CO₂: opacity 0.12 × √0.5 ≈ 0.08485, density −ln(1 − 0.08485) ≈
@@ -1413,8 +1530,16 @@ mod tests {
         let reach = reach_through_fog(64.0, fog("Carbon Dioxide", 1_980));
         assert!((reach - 44.1).abs() <= 0.05, "{reach}");
 
-        // Oxygen at one atmosphere would leave 2% at about 5,500 m: the draw distance holds.
+        // Oxygen is the Atmosphere, with a haze of 0.001: one atmosphere leaves 2% at about
+        // 5,500 m, so the draw distance holds.
         assert_eq!(reach_through_fog(64.0, fog("Oxygen", 1_430)), 64.0);
+        // Where Oxygen isn't the Atmosphere, its fog is its tint's: density ≈ 0.02869 leaves 2% at
+        // 3.9120 ÷ 0.02869 ≈ 136 m. Beyond the 64 m clouds reach, but short of 192 m.
+        let oxygen = elements.id_of("Oxygen").expect("a test Element");
+        let tinted = fog_for(Some((oxygen, 1_430)), &elements, &AtmosphereLook { gas: None, haze: 0.0 });
+        assert_eq!(reach_through_fog(64.0, tinted), 64.0);
+        let reach = reach_through_fog(192.0, tinted);
+        assert!((reach - 136.3).abs() <= 0.05, "{reach}");
         assert_eq!(reach_through_fog(64.0, None), 64.0);
 
         // Steam at two atmospheres, density −ln 0.75 ≈ 0.2877: 3.9120 ÷ 0.2877 ≈ 13.6 m, clamped

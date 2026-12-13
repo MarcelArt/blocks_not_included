@@ -283,6 +283,12 @@ The workspace uses **Bevy 0.20.1**, released in October 2026. Most tutorials and
 - **Agent checks: a harness outside `render` can't see its private modules.** `render::clouds` isn't public. `render` re-exports `CloudVolume`, which is enough to count volumes, but whether a volume is faint lives in its private material. Counting those took a temporary system inside `clouds.rs`, logging every 2 s. It reads every Cell of the full volumes, so leave it out of timed runs.
 - **Agent checks: a scene without its plume.** Leaving the hot Water out of step 53's scene isolates what Oxygen alone costs. Comparing the two told the faint path's saving apart from what the Steam-bearing volumes still cost.
 
+## Found in step 55
+
+- **`cloud_distance 16` fades clouds right from the camera.** `clouds.wesl` fades clouds over the last `CLOUD_FADE_M` (16 m) via `1 − smoothstep(params.y - params.z, params.y, t)`. When `cloud_distance` is at its minimum of 16 m, `params.y - params.z == 0`, so clouds start fading immediately from `t = 0` and a pocket 10–14 m away loses about 80% of its opacity (+3 RGB levels instead of +15). Use `cloud_distance 32` (fade from 16 to 32 m) when checking a close-up cloud at full strength.
+- **Hybrid graphics and browser load during frame-time runs.** Under `prime-run`, frames rendered on the GTX 1650 still present through the Intel iGPU (`i915` / `kwin_wayland`). A busy browser tab on the iGPU/CPU doubled even `clouds 0` frame times (from 13–14 ms to 24–30 ms) while leaving GTX 1650 utilization near 30%. Watching `clouds 0` medians and load average catches this immediately; re-running on an idle machine gave 18/18 clean runs with 0 discarded.
+- **Rebuilding on either `Elements` or `AtmosphereLook`.** `resource_exists_and_changed::<Elements>.or_else(resource_changed::<AtmosphereLook>)` triggers `use_cloud_looks` on both hot-reloaded tables and Atmosphere changes; comparing `*volumes.looks != looks` avoids redundant rebuilds when the resolved looks match (for instance on the first frame after `set_up_clouds`).
+
 ## Threads and tasks
 
 - On this 8-thread laptop, Bevy's defaults are 4 compute threads, 2 async-compute threads and 2 IO threads. The sim runs on its own thread (ADR 0003) with its own sized pool (step 08), so leave Bevy's pools at their defaults unless you have a measurement that says otherwise.

@@ -34,7 +34,7 @@ use bevy::light::NotShadowCaster;
 use bevy::prelude::*;
 use bevy::tasks::futures::check_ready;
 use bevy::tasks::{AsyncComputeTaskPool, Task};
-use sim::{Bounds, CellPos, ChunkPos};
+use sim::{Bounds, CellPos, ChunkPos, ElementId, ElementTable};
 
 use crate::session::{Session, SessionSystems};
 use crate::sim_bridge::{Elements, SimFocus, SimReport, distance_squared};
@@ -103,6 +103,42 @@ impl Default for FluidEffects {
     }
 }
 
+/// The haze of the Oxygen Atmosphere: Oxygen's tint from step 53 to step 54, at which its view
+/// fog outdoors is a light haze rather than a fog bank.
+const OXYGEN_HAZE: f32 = 0.001;
+
+/// How the World's Atmosphere is drawn. Its gas is never drawn as cloud. Seen from inside it,
+/// it is a haze, in place of the view fog its tint would give.
+#[derive(Resource, Clone, Debug, PartialEq)]
+pub struct AtmosphereLook {
+    /// The name of the Atmosphere's gas. `None`, or a name the Element table lacks, draws
+    /// every gas as cloud, as before step 55.
+    pub gas: Option<String>,
+    /// The view fog's opacity per metre at two atmospheres while the eyes are in the
+    /// Atmosphere's gas, by the same rule as `Element::tint`.
+    pub haze: f32,
+}
+
+impl Default for AtmosphereLook {
+    /// Every World so far has an Oxygen Atmosphere ([`worldgen::ATMOSPHERE_GAS`]). The
+    /// multi-planetary step will insert each Planet's own.
+    fn default() -> Self {
+        Self {
+            gas: Some(worldgen::ATMOSPHERE_GAS.into()),
+            haze: OXYGEN_HAZE,
+        }
+    }
+}
+
+impl AtmosphereLook {
+    /// The Atmosphere's gas in `elements`: `None` without an Atmosphere, or when the table lacks
+    /// its gas. Resolved each time it is needed, so a hot-reloaded table or a changed
+    /// `AtmosphereLook` is always taken up.
+    fn gas_id(&self, elements: &ElementTable) -> Option<ElementId> {
+        self.gas.as_deref().and_then(|gas| elements.id_of(gas))
+    }
+}
+
 /// How brightly Magma glows, at its surface and as rain.
 const MAGMA_EMISSIVE: LinearRgba = LinearRgba::rgb(4.0, 0.65, 0.025);
 
@@ -115,6 +151,7 @@ impl Plugin for ChunkMeshPlugin {
             ViewFogPlugin,
         ))
         .init_resource::<FluidEffects>()
+        .init_resource::<AtmosphereLook>()
             .add_systems(
                 OnEnter(Session::Open),
                 (set_up_chunk_meshes, set_up_swirls).in_set(SessionSystems::Build),
@@ -747,5 +784,33 @@ mod tests {
         let nearest = take_nearest(&mut stale, CellPos::new(5, 0, 5), PLANET, 1);
         assert_eq!(nearest, [ChunkPos::new(15, 0, 0)]);
         assert_eq!(stale.len(), 1);
+    }
+
+    #[test]
+    fn the_atmosphere_is_whose_gas_the_table_knows_how_to_find() {
+        let elements = crate::render::test_support::elements();
+        let oxygen = elements.id_of("Oxygen");
+        // The default is the generated worlds' Atmosphere, with Oxygen's haze.
+        let default = AtmosphereLook::default();
+        assert_eq!(
+            default,
+            AtmosphereLook {
+                gas: Some(worldgen::ATMOSPHERE_GAS.into()),
+                haze: 0.001,
+            }
+        );
+        assert_eq!(default.gas_id(&elements), oxygen);
+        // A gas the table lacks is no Atmosphere, and neither is none at all: every gas is drawn.
+        let unfound = AtmosphereLook {
+            gas: Some("Carbon Dioxide".into()),
+            haze: 0.001,
+        };
+        assert_eq!(unfound.gas_id(&elements), None);
+        assert_eq!(default.gas_id(&ElementTable::new()), None);
+        let none = AtmosphereLook {
+            gas: None,
+            haze: 0.001,
+        };
+        assert_eq!(none.gas_id(&elements), None);
     }
 }

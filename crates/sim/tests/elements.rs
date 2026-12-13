@@ -278,10 +278,11 @@ fn every_fluid_is_tinted_in_the_shipped_file() {
 
     // Each gas's opacity per metre at two atmospheres (step 50), and each liquid's to an eye
     // beneath its surface (step 52). Solids are 0. Step 53 lowered Oxygen from 0.005, whose view
-    // fog outdoors read as a fog bank.
+    // fog outdoors read as a fog bank; step 55 raised it to 0.04, Hydrogen's, since where Oxygen
+    // is the Atmosphere the game draws its haze by a setting of its own, not by this tint.
     for (_, element) in elements.iter() {
         let expected = match element.name.as_str() {
-            "Oxygen" => 0.001,
+            "Oxygen" => 0.04,
             "Hydrogen" => 0.04,
             "Carbon Dioxide" => 0.12,
             "Steam" => 0.25,

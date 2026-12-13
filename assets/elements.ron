@@ -23,8 +23,11 @@
             density: 1.43,
             specific_heat: 1.005,
             conductivity: 0.024,
-            // Faint: the view fog it gives outdoors is a light haze, not a fog bank (step 53).
-            tint: 0.001,
+            // How a pocket of Oxygen looks where Oxygen isn't the Atmosphere: at one atmosphere,
+            // 0.04 × √0.5 ≈ 0.028 opaque per metre, so 4 m of it hides about 11% of what lies
+            // behind it. Where Oxygen is the Atmosphere it is never drawn as cloud, and its haze
+            // sets the view fog instead of this tint (step 55).
+            tint: 0.04,
         ),
         (
             name: "Carbon Dioxide",
