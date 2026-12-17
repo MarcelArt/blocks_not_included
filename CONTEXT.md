@@ -38,8 +38,12 @@ _Avoid_: max mass, volume
 A fixed property of each liquid Element that decides how slowly it spreads sideways and how thick a layer it leaves when it stops. It never changes how fast a liquid falls.
 _Avoid_: thickness, flow rate
 
+**Loose**:
+A property of some solid Elements, such as Sand: a Cell of a Loose Element is not held in place, so it falls whenever the Cell below it holds gas, Vacuum or a liquid less dense than it. It never slides sideways.
+_Avoid_: granular, unstable, gravity block
+
 **Falling**:
-A liquid Cell is Falling when its Mass can move into, or sink through, the Cell directly below it.
+A liquid Cell, or a Cell of a Loose solid, is Falling when its matter can move into, or sink through, the Cell directly below it.
 _Avoid_: dropping, pouring
 
 **Phase Transition**:
@@ -102,8 +106,12 @@ A Chunk inside the Active Region in which nothing changed during the last Tick. 
 _Avoid_: quiet chunk, idle chunk
 
 **Atmosphere**:
-The gas above the terrain. It is made of ordinary gas Cells and simulated like any other. Gas that rises past the top of the world is lost.
+The gas above the terrain. It is made of ordinary gas Cells and simulated like any other. Gas that rises to the top of the world gathers under its sealed ceiling: none leaves the world.
 _Avoid_: air, sky, ambient
+
+**Biome**:
+A region of a Planet's surface with its own ground Elements and starting temperatures, e.g. Temperate grassland, hot Desert or frozen Tundra. Neighbouring Biomes blend into each other at their borders.
+_Avoid_: zone, climate, area
 
 ### Simulation
 

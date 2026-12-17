@@ -123,3 +123,45 @@ Shared decisions:
 | [53 Hold fluid visuals to the frame budget](53-fluid-visuals-frame-budget.md) | Measured A/B frame times with every effect on and off, within the 2 ms budget, with results recorded. | 45–52 | within budget · Oxygen tint retuned · CO₂ look check open |
 | [54 March faint gas cheaply](54-faint-gas-clouds.md) | With the eyes in Carbon Dioxide, frames take at most 3 ms longer than with `clouds 0` (55 ms longer in step 53), and the faint Oxygen haze looks the same. | 53 | faint path and fog reach in · CO₂ case 48.8 ms against 13.6 ms with `clouds 0`, target not met · carried to step 55 |
 | [55 Draw the Atmosphere as haze, not cloud](55-atmosphere-haze.md) | The Atmosphere's gas is never drawn as cloud, only as a haze from inside it, so with the eyes in Carbon Dioxide frames take at most 3 ms longer than with `clouds 0`. Oxygen's tint rises to 0.04, so a pocket of it shows where it isn't the Atmosphere. | 54 | done |
+
+## Phase 6 · A livelier Planet
+
+Agreed in conversation from a chat request: Grass on Dirt, ores and Sand, a shallower floor, gas that stays under the ceiling, and Biomes with their own starting temperatures. Its requirements are carried into the steps below. Steps 56–58 change `crates/sim`, steps 59–61 `crates/worldgen`, and steps 62–65 the game. Land step 56 first: its in-game check uses a World saved before step 59, which stops older saves opening.
+
+Shared decisions:
+
+- **Loose**, **Falling** (now covering Loose solids), **Biome** and the sealed-ceiling **Atmosphere** are defined in [CONTEXT.md](../../CONTEXT.md).
+- **Mass.** Gas no longer leaves the world (step 56). God-tool Edits are the only exception left to Mass conservation, and [CONVENTIONS.md](CONVENTIONS.md) is updated to say so.
+- **Elements.** Fourteen are appended to `assets/elements.ron` (step 57): Grass, Sand, Sandstone, Coal Ore, Copper Ore, Iron Ore, Gold Ore, Molten Copper, Molten Iron, Molten Gold, Copper, Iron, Gold and Perlite.
+  - Ores melt into their molten metal, which freezes into the refined metal. Coal never changes.
+  - Dig time becomes the `dig_ticks` field.
+  - A Phase Transition may lead into the same Phase, so Grass withers into Dirt above 333.15 K.
+  - The Element table is saved as RON text, so the save `FORMAT` stays 8.
+- **World.** The world runs from y = −128 to 256 for the sandbox and the Planet alike: a Bedrock floor, an 8-Cell Magma band at 1600 K, a 3-Cell Perlite shell, and ground that warms 2 K per Cell (step 59).
+  - Ores replace Granite by height (step 60).
+  - Temperate, Desert and Tundra Biomes set the surface Elements and temperatures, blend over about 32 Cells, and always put spawn in Temperate (step 61).
+- **Existing Worlds.** Steps 59, 60 and 61 bump `worldgen::RULES_REVISION` to 3, 4 and 5. Worlds saved earlier show as incompatible, and that is accepted.
+- **Art.** The 13 new solid tiles are drawn with the `aseprite:studio` skill at 16 px, in full colour (step 64). Sources go in `art/solids/`, and `art/solids/pack.py` packs them into `assets/textures/solids.png`.
+  - The four existing tiles stay greyscale and tinted.
+  - Grass is Minecraft style: green top, fringed sides, Dirt bottom (step 63).
+  - Molten metals reuse Magma's liquid texture and glow (step 65).
+- **Deferred:**
+  - Grass spreading, or dying when covered.
+  - Drawing Sand falling smoothly between Ticks, and Sand sliding into piles.
+  - Coal burning, and slag from melting ore.
+  - Snow, ores that depend on the Biome, Perlite walls at Biome borders, and surface lakes.
+  - Air that cools with height, and a taller Active Region (it stays 4 × 2 × 4).
+  - Keeping pre-step-59 Worlds loadable, new liquid art for molten metals, a glow colour per molten metal, and hotbar icons for the new solids.
+
+| Step | Observable result | Needs | Status |
+|---|---|---|---|
+| [56 Seal the world's ceiling and find the rising Steam](56-seal-the-ceiling.md) | Steam that rises to y = 255 stays there with every gram, and nothing is ever shown above it. The reproduction of the user's "Steam at y ≈ 400" is recorded and any fault it found is fixed. | — | |
+| [57 Add Grass, ores, Sand, metals and Perlite](57-new-elements.md) | Fourteen new Elements place from the palette. Copper Ore heated past 1358 K becomes Molten Copper, which cools into Copper. Dig times come from `elements.ron`. | — | |
+| [58 Make Loose solids fall](58-loose-sand-falls.md) | Digging out the block under a stack of Sand drops the whole stack one Cell per Tick. Sand sinks through Water and rests on Magma. | 57 | |
+| [59 Raise the floor to y = −128 over a hot Magma band](59-shallow-floor.md) | A new World has Bedrock at −128, Magma at 1600 K above it and a Perlite shell over that. Older Worlds show as incompatible. | 57, after 56 | |
+| [60 Generate ore veins](60-ore-veins.md) | Coal near the surface, Copper and Iron deeper, and rare Gold near the shell, in blobs a few Cells across. | 57, 59 | |
+| [61 Generate Temperate, Desert and Tundra Biomes](61-biomes.md) | You spawn on Grass. A few hundred metres away lie Sand dunes over Sandstone at 45 °C and an Ice sheet at −20 °C, with temperatures blending at their borders. | 57, 58, 59, 60 | |
+| [62 Show the Biome in the readout](62-biome-readout.md) | The top-right readout shows "Biome · Desert" for the column you stand in. | 61 | |
+| [63 Give solids per-face, full-colour tiles](63-per-face-solid-tiles.md) | Grass has its own top and side tiles over Dirt. Side tiles stand upright, and the atlas holds 17 bands within the GPU's texture limit. | 57 | |
+| [64 Draw the new solid tiles](64-solid-tile-art.md) | All 13 new solids have finished, seamless pixel-art tiles, identifiable in a greyscale capture. | 63 | |
+| [65 Make molten metals glow like Magma](65-molten-metal-glow.md) | Pools and rain of Molten Copper, Iron and Gold glow and light their surroundings, each in its own tint. | 57 | |
