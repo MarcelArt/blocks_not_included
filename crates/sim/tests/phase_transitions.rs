@@ -201,8 +201,9 @@ fn total_mass_is_unchanged_across_every_phase_transition_in_the_shipped_elements
         }
     }
     // Water's low and high, Steam's low, Magma's low, and the high of Ice, Granite and Igneous
-    // Rock.
-    assert_eq!(scenarios.len(), 7);
+    // Rock: 7. Step 57 adds the high of Grass, Sand, Sandstone, Perlite, the three ores and the
+    // three metals, and the low of the three molten metals: 13 more.
+    assert_eq!(scenarios.len(), 20);
     let mut sim = Simulation::new(elements);
     // Each stands at the bottom of its own sealed column three Cells tall, so gas has room to
     // spread and liquid over capacity has room to shed.
@@ -233,6 +234,56 @@ fn total_mass_is_unchanged_across_every_phase_transition_in_the_shipped_elements
     // The new matter goes on flowing by the rules of its new Phase, and `run_ticks` checks after
     // every Tick that total Mass hasn't changed.
     run_ticks(&mut sim, 50, &invariants);
+}
+
+#[test]
+fn copper_ore_melts_into_molten_copper_that_freezes_into_copper() {
+    let elements = shipped_elements();
+    let [wall, copper_ore, molten_copper, copper] = ids(
+        &elements,
+        ["TestWall", "Copper Ore", "Molten Copper", "Copper"],
+    );
+    let mut sim = Simulation::new(elements);
+    let pos = CellPos::new(0, 0, 0);
+    let sealed = SealedBox::build(&mut sim, wall, pos, pos);
+    // A full Cell of Copper Ore: 4200 kg/m³ × 1 m³ = 4,200,000 g.
+    sim.set(pos, cell(copper_ore, 4_200_000, 1_400.0));
+    let invariants = Invariants::record(&sim, sealed.all()).allowing_phase_transitions();
+
+    run_ticks(&mut sim, 1, &invariants);
+
+    // Above 1358 K the ore melts, keeping all its Mass: there is no slag.
+    assert_eq!(sim.get(pos), cell(molten_copper, 4_200_000, 1_400.0));
+
+    sim.set(pos, cell(molten_copper, 4_200_000, 1_300.0));
+    run_ticks(&mut sim, 1, &invariants);
+
+    // Below 1357 K it freezes into refined Copper, not back into the ore.
+    assert_eq!(sim.get(pos), cell(copper, 4_200_000, 1_300.0));
+}
+
+#[test]
+fn grass_withers_into_dirt_when_scorched() {
+    let elements = shipped_elements();
+    let [wall, grass, dirt] = ids(&elements, ["TestWall", "Grass", "Dirt"]);
+    let mut sim = Simulation::new(elements);
+    // Each in its own sealed box, so neither warms or cools the other.
+    let [scorched, mild] = [CellPos::new(0, 0, 0), CellPos::new(5, 0, 0)];
+    let scorched_box = SealedBox::build(&mut sim, wall, scorched, scorched);
+    let mild_box = SealedBox::build(&mut sim, wall, mild, mild);
+    // A full Cell of Grass: 1400 kg/m³ × 1 m³ = 1,400,000 g.
+    sim.set(scorched, cell(grass, 1_400_000, 340.0));
+    sim.set(mild, cell(grass, 1_400_000, 330.0));
+    let invariants = Invariants::record(&sim, [scorched_box.all(), mild_box.all()].concat())
+        .allowing_phase_transitions();
+
+    run_ticks(&mut sim, 1, &invariants);
+
+    // Above 333.15 K (60 °C) Grass becomes the Dirt it grows on, a solid into a solid.
+    assert_eq!(sim.get(scorched), cell(dirt, 1_400_000, 340.0));
+    // 330 K is below the threshold, so this Grass stays Grass.
+    assert_at_rest(&mut sim, 20, &[scorched, mild], &invariants);
+    assert_eq!(sim.get(mild), cell(grass, 1_400_000, 330.0));
 }
 
 // Cases the implementation revealed, beyond the eight tests in the plan.

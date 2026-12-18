@@ -49,10 +49,281 @@ fn the_shipped_elements_file_loads_with_all_ten_starter_elements() {
     for name in STARTER_NAMES {
         assert!(elements.id_of(name).is_some(), "{name} is missing");
     }
-    // The ten starter Elements, the prototype Planet's floor (step 27), appended after them, and
-    // the built-in Vacuum.
+    // The ten starter Elements, the prototype Planet's floor (step 27), appended after them, the
+    // fourteen Elements of step 57 after that, and the built-in Vacuum.
     assert_eq!(elements.id_of("Bedrock").map(|id| id.index()), Some(11));
-    assert_eq!(elements.iter().count(), 12);
+    assert_eq!(elements.iter().count(), 26);
+}
+
+/// The Elements step 57 appends, in file order: name, Phase, `low` and `high` thresholds, and
+/// Ticks to dig.
+type PhaseSixElement = (
+    &'static str,
+    Phase,
+    Option<(f32, &'static str)>,
+    Option<(f32, &'static str)>,
+    Option<u32>,
+);
+
+const PHASE_SIX_ELEMENTS: [PhaseSixElement; 14] = [
+    (
+        "Grass",
+        Phase::Solid,
+        None,
+        Some((333.15, "Dirt")),
+        Some(10),
+    ),
+    ("Sand", Phase::Solid, None, Some((1500.0, "Magma")), Some(5)),
+    (
+        "Sandstone",
+        Phase::Solid,
+        None,
+        Some((1500.0, "Magma")),
+        Some(15),
+    ),
+    ("Coal Ore", Phase::Solid, None, None, Some(15)),
+    (
+        "Copper Ore",
+        Phase::Solid,
+        None,
+        Some((1358.0, "Molten Copper")),
+        Some(30),
+    ),
+    (
+        "Iron Ore",
+        Phase::Solid,
+        None,
+        Some((1811.0, "Molten Iron")),
+        Some(30),
+    ),
+    (
+        "Gold Ore",
+        Phase::Solid,
+        None,
+        Some((1337.0, "Molten Gold")),
+        Some(30),
+    ),
+    (
+        "Molten Copper",
+        Phase::Liquid,
+        Some((1357.0, "Copper")),
+        None,
+        None,
+    ),
+    (
+        "Molten Iron",
+        Phase::Liquid,
+        Some((1810.0, "Iron")),
+        None,
+        None,
+    ),
+    (
+        "Molten Gold",
+        Phase::Liquid,
+        Some((1336.0, "Gold")),
+        None,
+        None,
+    ),
+    (
+        "Copper",
+        Phase::Solid,
+        None,
+        Some((1358.0, "Molten Copper")),
+        Some(30),
+    ),
+    (
+        "Iron",
+        Phase::Solid,
+        None,
+        Some((1811.0, "Molten Iron")),
+        Some(30),
+    ),
+    (
+        "Gold",
+        Phase::Solid,
+        None,
+        Some((1337.0, "Molten Gold")),
+        Some(30),
+    ),
+    (
+        "Perlite",
+        Phase::Solid,
+        None,
+        Some((3000.0, "Magma")),
+        Some(100),
+    ),
+];
+
+#[test]
+fn the_shipped_file_holds_the_phase_six_elements() {
+    let elements = ElementTable::from_ron(SHIPPED_ELEMENTS).expect("the shipped file is valid");
+    let names: Vec<&str> = elements
+        .iter()
+        .skip(1)
+        .map(|(_, element)| element.name.as_str())
+        .collect();
+
+    // Saves store a Cell's Element by position, so the eleven older Elements keep theirs and the
+    // new ones follow them in order.
+    let mut older = STARTER_NAMES.to_vec();
+    older.push("Bedrock");
+    assert_eq!(names[..11], older[..]);
+    let appended: Vec<&str> = PHASE_SIX_ELEMENTS.iter().map(|entry| entry.0).collect();
+    assert_eq!(names[11..], appended[..]);
+
+    let threshold = |transition: &Option<sim::Transition>| {
+        transition
+            .as_ref()
+            .map(|t| (t.temperature_k, t.into.clone()))
+    };
+    let expected = |threshold: Option<(f32, &str)>| threshold.map(|(k, into)| (k, into.to_owned()));
+    for (name, phase, low, high, ticks_to_dig) in PHASE_SIX_ELEMENTS {
+        let element = elements.get(elements.id_of(name).expect("listed above"));
+        assert_eq!(element.phase, phase, "{name}");
+        assert_eq!(threshold(&element.low), expected(low), "{name}'s low");
+        assert_eq!(threshold(&element.high), expected(high), "{name}'s high");
+        assert_eq!(element.ticks_to_dig(), ticks_to_dig, "{name}");
+    }
+}
+
+#[test]
+fn the_older_shipped_solids_keep_their_dig_times() {
+    let elements = ElementTable::from_ron(SHIPPED_ELEMENTS).expect("the shipped file is valid");
+
+    for (name, ticks_to_dig) in [
+        ("Ice", Some(5)),
+        ("Dirt", Some(10)),
+        ("Granite", Some(20)),
+        ("Igneous Rock", Some(20)),
+        ("Bedrock", None),
+        ("Water", None),
+        ("Oxygen", None),
+    ] {
+        let element = elements.get(elements.id_of(name).expect("listed"));
+        assert_eq!(element.ticks_to_dig(), ticks_to_dig, "{name}");
+    }
+}
+
+#[test]
+fn dig_ticks_is_20_when_left_out() {
+    let elements =
+        ElementTable::from_ron(&file(&[element("Rock", "Solid", "")])).expect("the file is valid");
+
+    let rock = elements.get(elements.id_of("Rock").expect("Rock is listed"));
+
+    assert_eq!(rock.dig_ticks, 20);
+    assert_eq!(rock.ticks_to_dig(), Some(20));
+}
+
+#[test]
+fn dig_ticks_outside_1_to_1000_is_rejected() {
+    for dig_ticks in [0, 1001] {
+        let text = file(&[element("Rock", "Solid", &format!("dig_ticks: {dig_ticks}"))]);
+
+        let error = rejection_naming("Rock", &text);
+
+        assert!(
+            matches!(
+                error,
+                ElementError::InvalidProperty {
+                    property: "dig_ticks",
+                    ..
+                }
+            ),
+            "dig_ticks {dig_ticks}: {error:?}"
+        );
+        assert!(error.to_string().contains("from 1 to 1000"), "{error}");
+    }
+
+    // The builder sets the same field, and both ends of the range are allowed.
+    for dig_ticks in [1, 1000] {
+        let text = file(&[element("Rock", "Solid", &format!("dig_ticks: {dig_ticks}"))]);
+        assert!(
+            ElementTable::from_ron(&text).is_ok(),
+            "dig_ticks {dig_ticks}"
+        );
+    }
+    let rock = |dig_ticks| {
+        let mut elements = ElementTable::new();
+        elements.add(
+            Element::new("Rock")
+                .density(2_700.0)
+                .specific_heat(1.0)
+                .dig_ticks(dig_ticks),
+        );
+        elements.validate()
+    };
+    assert_eq!(rock(1), Ok(()));
+    assert_eq!(rock(1000), Ok(()));
+    assert!(matches!(
+        rock(0),
+        Err(ElementError::InvalidProperty {
+            property: "dig_ticks",
+            ..
+        })
+    ));
+}
+
+#[test]
+fn only_diggable_solids_have_ticks_to_dig() {
+    let granite = Element::new("Granite")
+        .density(2_700.0)
+        .specific_heat(0.79)
+        .dig_ticks(7);
+    let tar = Element::new("Tar")
+        .phase(Phase::Liquid)
+        .density(1_000.0)
+        .specific_heat(1.0)
+        .dig_ticks(7);
+    // A Bedrock that passes the Planet floor's check, which no dig time changes.
+    let bedrock = Element::new("Bedrock")
+        .density(3_000.0)
+        .specific_heat(1.0)
+        .dig_ticks(7);
+    let mut elements = ElementTable::new();
+    elements.add(bedrock.clone());
+    assert_eq!(elements.check_bedrock(), Ok(()));
+
+    assert_eq!(granite.ticks_to_dig(), Some(7));
+    assert_eq!(tar.ticks_to_dig(), None);
+    assert_eq!(bedrock.ticks_to_dig(), None);
+}
+
+#[test]
+fn a_threshold_may_lead_into_the_same_phase() {
+    // Turf withers into the Soil it grows on: solid into solid.
+    let same_phase = file(&[
+        element(
+            "TestTurf",
+            "Solid",
+            r#"high: Some((temperature_k: 330.0, into: "TestSoil"))"#,
+        ),
+        element("TestSoil", "Solid", ""),
+    ]);
+    // Cooling still never melts: a solid's low threshold can't lead into a liquid.
+    let melting_on_cooling = file(&[
+        element(
+            "TestTurf",
+            "Solid",
+            r#"low: Some((temperature_k: 200.0, into: "TestMud"))"#,
+        ),
+        element("TestMud", "Liquid", ""),
+    ]);
+
+    assert!(
+        ElementTable::from_ron(&same_phase).is_ok(),
+        "{:?}",
+        ElementTable::from_ron(&same_phase)
+    );
+    let error = rejection_naming("TestTurf", &melting_on_cooling);
+    assert!(
+        matches!(error, ElementError::WrongDirection { .. }),
+        "{error:?}"
+    );
+    assert!(
+        error.to_string().contains("same or a more condensed Phase"),
+        "{error}"
+    );
 }
 
 #[test]
@@ -288,10 +559,16 @@ fn every_fluid_is_tinted_in_the_shipped_file() {
             "Steam" => 0.25,
             "Water" => 0.15,
             "Magma" => 0.9,
+            // Nearly opaque, like Magma (step 57).
+            "Molten Copper" | "Molten Iron" | "Molten Gold" => 0.95,
             _ => 0.0,
         };
         if matches!(element.phase, Phase::Gas | Phase::Liquid) {
-            assert!(expected > 0.0, "{} is a fluid the test doesn't know", element.name);
+            assert!(
+                expected > 0.0,
+                "{} is a fluid the test doesn't know",
+                element.name
+            );
         }
         assert_eq!(element.tint, expected, "{}", element.name);
     }
@@ -350,11 +627,16 @@ fn viscosity_is_1_when_left_out() {
 }
 
 #[test]
-fn magma_is_ten_times_as_viscous_as_every_other_shipped_element() {
+fn shipped_viscosities() {
     let elements = ElementTable::from_ron(SHIPPED_ELEMENTS).expect("the shipped file is valid");
 
     for (_, element) in elements.iter() {
-        let expected = if element.name == "Magma" { 10.0 } else { 1.0 };
+        let expected = match element.name.as_str() {
+            "Magma" => 10.0,
+            "Molten Iron" => 5.0,
+            "Molten Copper" | "Molten Gold" => 3.0,
+            _ => 1.0,
+        };
         assert_eq!(element.viscosity, expected, "{}", element.name);
     }
 }
@@ -363,7 +645,7 @@ fn magma_is_ten_times_as_viscous_as_every_other_shipped_element() {
 fn a_table_written_as_an_elements_file_reads_back_identical() {
     let shipped = ElementTable::from_ron(SHIPPED_ELEMENTS).expect("the shipped file is valid");
     // The shipped Elements, then one with a Density whose shortest decimal form needs all nine
-    // digits, a tint, a Viscosity, and both Transitions, so every field is written.
+    // digits, a tint, a Viscosity, a dig time, and both Transitions, so every field is written.
     let mut table = ElementTable::new();
     for (_, element) in shipped.iter().skip(1) {
         table.add(element.clone());
@@ -377,6 +659,7 @@ fn a_table_written_as_an_elements_file_reads_back_identical() {
             .conductivity(0.6)
             .tint(0.3)
             .viscosity(3.5)
+            .dig_ticks(12)
             .low(252.15, "Ice")
             .high(380.15, "Steam"),
     );
@@ -412,8 +695,12 @@ fn an_element_id_is_found_by_its_index_only_within_its_table() {
     for (id, _) in elements.iter() {
         assert_eq!(elements.id_at(id.index()), Some(id));
     }
-    // Vacuum, the ten starter Elements and Bedrock take indices 0 to 11.
-    assert_eq!(elements.id_at(12), None);
+    // Vacuum, the ten starter Elements, Bedrock and the fourteen of step 57 take indices 0 to 25.
+    assert_eq!(
+        elements.id_at(25).map(|id| elements.get(id).name.as_str()),
+        Some("Perlite")
+    );
+    assert_eq!(elements.id_at(26), None);
     assert_eq!(elements.id_at(u16::MAX), None);
 }
 

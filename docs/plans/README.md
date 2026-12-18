@@ -156,7 +156,7 @@ Shared decisions:
 | Step | Observable result | Needs | Status |
 |---|---|---|---|
 | [56 Seal the world's ceiling and find the rising Steam](56-seal-the-ceiling.md) | Steam that rises to y = 255 stays there with every gram, and nothing is ever shown above it. The reproduction of the user's "Steam at y ≈ 400" is recorded and any fault it found is fixed. | — | done |
-| [57 Add Grass, ores, Sand, metals and Perlite](57-new-elements.md) | Fourteen new Elements place from the palette. Copper Ore heated past 1358 K becomes Molten Copper, which cools into Copper. Dig times come from `elements.ron`. | — | |
+| [57 Add Grass, ores, Sand, metals and Perlite](57-new-elements.md) | Fourteen new Elements place from the palette. Copper Ore heated past 1358 K becomes Molten Copper, which cools into Copper. Dig times come from `elements.ron`. | — | in-game check pending |
 | [58 Make Loose solids fall](58-loose-sand-falls.md) | Digging out the block under a stack of Sand drops the whole stack one Cell per Tick. Sand sinks through Water and rests on Magma. | 57 | |
 | [59 Raise the floor to y = −128 over a hot Magma band](59-shallow-floor.md) | A new World has Bedrock at −128, Magma at 1600 K above it and a Perlite shell over that. Older Worlds show as incompatible. | 57, after 56 | |
 | [60 Generate ore veins](60-ore-veins.md) | Coal near the surface, Copper and Iron deeper, and rare Gold near the shell, in blobs a few Cells across. | 57, 59 | |

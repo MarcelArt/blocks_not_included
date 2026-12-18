@@ -49,7 +49,8 @@ impl Phase {
     }
 }
 
-/// A Phase Transition threshold: crossing `temperature_k` turns an Element into `into`.
+/// A Phase Transition threshold: crossing `temperature_k` turns an Element into `into`, which
+/// may be in the same Phase, as Grass withers into Dirt.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Transition {
@@ -81,13 +82,13 @@ impl Side {
     }
 
     /// Whether a Transition on this side may turn a `from` Element into a `to` Element: `low`
-    /// must lead to a more condensed Phase and `high` to a less condensed one. Vacuum is neither,
-    /// so no Transition leads into or out of it.
+    /// must lead to the same or a more condensed Phase and `high` to the same or a less condensed
+    /// one. Vacuum is neither, so no Transition leads into or out of it.
     fn allows(self, from: Phase, to: Phase) -> bool {
         match (from.condensation(), to.condensation()) {
             (Some(from), Some(to)) => match self {
-                Side::Low => to > from,
-                Side::High => to < from,
+                Side::Low => to >= from,
+                Side::High => to <= from,
             },
             _ => false,
         }
@@ -139,6 +140,10 @@ pub struct Element {
     /// liquid falls. Other Phases ignore it.
     #[serde(default = "default_viscosity")]
     pub viscosity: f32,
+    /// How many Ticks a Survival player digs to take a whole Cell of this solid: from 1 to 1000,
+    /// 20 when left out. Other Phases, and Bedrock, are never dug, whatever it says.
+    #[serde(default = "default_dig_ticks")]
+    pub dig_ticks: u32,
     /// Below `low.temperature_k` this Element becomes `low.into`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub low: Option<Transition>,
@@ -152,16 +157,15 @@ fn default_viscosity() -> f32 {
     1.0
 }
 
+/// The dig time of an Element whose file entry leaves it out, in Ticks.
+fn default_dig_ticks() -> u32 {
+    20
+}
+
 impl Element {
-    pub fn dig_ticks(&self) -> Option<u32> {
-        if self.phase != Phase::Solid || self.name == "Bedrock" {
-            return None;
-        }
-        Some(match self.name.as_str() {
-            "Ice" => 5,
-            "Dirt" => 10,
-            _ => 20,
-        })
+    /// How many Ticks digging a Cell of this Element takes, or `None` if it can't be dug.
+    pub fn ticks_to_dig(&self) -> Option<u32> {
+        (self.phase == Phase::Solid && self.name != "Bedrock").then_some(self.dig_ticks)
     }
 
     pub fn full_cell_grams(&self) -> u32 {
@@ -169,7 +173,8 @@ impl Element {
     }
 
     /// A new grey, untinted solid with no Density, heat capacity, conductivity or Phase
-    /// Transitions, and a Viscosity of 1; set those with the builder methods.
+    /// Transitions, a Viscosity of 1 and a dig time of 20 Ticks; set those with the builder
+    /// methods.
     pub fn new(name: impl Into<String>) -> Self {
         Self {
             name: name.into(),
@@ -180,6 +185,7 @@ impl Element {
             conductivity: 0.0,
             tint: 0.0,
             viscosity: 1.0,
+            dig_ticks: default_dig_ticks(),
             low: None,
             high: None,
         }
@@ -221,6 +227,12 @@ impl Element {
     /// 1 to 100.
     pub fn viscosity(mut self, viscosity: f32) -> Self {
         self.viscosity = viscosity;
+        self
+    }
+
+    /// How many Ticks a Survival player digs to take a whole Cell of this solid, from 1 to 1000.
+    pub fn dig_ticks(mut self, ticks: u32) -> Self {
+        self.dig_ticks = ticks;
         self
     }
 
@@ -266,8 +278,9 @@ pub enum ElementError {
         side: Side,
         into: String,
     },
-    /// Rule 3: a `low` Transition doesn't lead to a more condensed Phase, or a `high` one doesn't
-    /// lead to a less condensed Phase. Vacuum is never a valid target.
+    /// Rule 3: a `low` Transition leads to a less condensed Phase, or a `high` one to a more
+    /// condensed Phase. Leading into the same Phase is allowed (step 57). Vacuum is never a valid
+    /// target.
     WrongDirection {
         element: String,
         phase: Phase,
@@ -291,11 +304,12 @@ pub enum ElementError {
         high_k: f32,
     },
     /// Rule 5: a property is out of range. Density and specific heat must be above zero,
-    /// conductivity must not be negative, tint must be from 0 to 1 (step 13), and Viscosity must
-    /// be from 1 to 100 (step 45).
+    /// conductivity must not be negative, tint must be from 0 to 1 (step 13), Viscosity must be
+    /// from 1 to 100 (step 45), and the dig time from 1 to 1000 Ticks (step 57).
     InvalidProperty {
         element: String,
-        /// `"density"`, `"specific_heat"`, `"conductivity"`, `"tint"` or `"viscosity"`.
+        /// `"density"`, `"specific_heat"`, `"conductivity"`, `"tint"`, `"viscosity"` or
+        /// `"dig_ticks"`.
         property: &'static str,
         value: f32,
     },
@@ -350,7 +364,7 @@ impl fmt::Display for ElementError {
                 write!(
                     f,
                     "{element:?} ({phase:?}) has a {side} Transition into {into:?} ({into_phase:?}), \
-                     but a {side} Transition must lead to a {needed} condensed Phase"
+                     but a {side} Transition must lead into the same or a {needed} condensed Phase"
                 )
             }
             Self::NoHysteresisGap {
@@ -388,6 +402,7 @@ impl fmt::Display for ElementError {
                     "conductivity" => "at least 0",
                     "tint" => "from 0 to 1",
                     "viscosity" => "from 1 to 100",
+                    "dig_ticks" => "from 1 to 1000",
                     _ => "above 0",
                 };
                 write!(
@@ -425,6 +440,7 @@ static SEALED_EDGE: Element = Element {
     conductivity: 0.0,
     tint: 0.0,
     viscosity: 1.0,
+    dig_ticks: 20,
     low: None,
     high: None,
 };
@@ -537,7 +553,8 @@ impl ElementTable {
         Ok(())
     }
 
-    /// Rules 1 and 5, the ranges of tint and Viscosity, and the vacuum Phase rule, for one listed Element.
+    /// Rules 1 and 5, the ranges of tint, Viscosity and dig time, and the vacuum Phase rule, for one
+    /// listed Element.
     fn validate_properties<'a>(
         &self,
         id: ElementId,
@@ -575,6 +592,11 @@ impl ElementTable {
                 "viscosity",
                 element.viscosity,
                 (1.0..=100.0).contains(&element.viscosity),
+            ),
+            (
+                "dig_ticks",
+                element.dig_ticks as f32,
+                (1..=1000).contains(&element.dig_ticks),
             ),
         ] {
             if !in_range {

@@ -6,11 +6,14 @@
 // root of Mass. A gas at 0 is invisible outside the Overlays. For a liquid, `tint` is how opaque
 // one metre of it is to an eye beneath its surface. `viscosity`, from 1 to 100 and 1
 // when left out, makes a liquid spread sideways more slowly and stop in a thicker layer; it never
-// slows falling.
+// slows falling. `dig_ticks`, from 1 to 1000 and 20 when left out, is how many Ticks a Survival
+// player digs to take a whole Cell of a solid. Other Phases, and Bedrock, are never dug.
 //
 // Below `low.temperature_k` an Element becomes `low.into`; above `high.temperature_k` it becomes
-// `high.into`. Leave a gap between a pair of opposite thresholds (e.g. Water boils at 373.15 K,
-// Steam condenses at 372.15 K) so Cells don't flip every Tick.
+// `high.into`. A `low` target is in the same or a more condensed Phase, a `high` target in the
+// same or a less condensed one (e.g. Grass withers into Dirt). Leave a gap between a pair of
+// opposite thresholds (e.g. Water boils at 373.15 K, Steam condenses at 372.15 K) so Cells don't
+// flip every Tick.
 //
 // Order matters: a Cell stores its Element by position in this list, so append new Elements at
 // the end rather than inserting, reordering or renaming.
@@ -90,6 +93,7 @@
             density: 917.0,
             specific_heat: 2.05,
             conductivity: 2.18,
+            dig_ticks: 5,
             high: Some((temperature_k: 273.15, into: "Water")),
         ),
         (
@@ -108,6 +112,7 @@
             density: 1500.0,
             specific_heat: 0.8,
             conductivity: 0.5,
+            dig_ticks: 10,
         ),
         (
             name: "Igneous Rock",
@@ -128,6 +133,155 @@
             density: 3000.0,
             specific_heat: 1.0,
             conductivity: 0.0,
+        ),
+        // Step 57. Nothing generates these yet. Values are tuning proposals from real minerals
+        // and metals.
+        (
+            name: "Grass",
+            phase: Solid,
+            color: (0.30, 0.55, 0.18),
+            density: 1400.0,
+            specific_heat: 0.9,
+            conductivity: 0.4,
+            dig_ticks: 10,
+            // Withers into the Dirt it grows on when scorched.
+            high: Some((temperature_k: 333.15, into: "Dirt")),
+        ),
+        (
+            name: "Sand",
+            phase: Solid,
+            color: (0.86, 0.78, 0.55),
+            density: 1600.0,
+            specific_heat: 0.83,
+            conductivity: 0.27,
+            dig_ticks: 5,
+            high: Some((temperature_k: 1500.0, into: "Magma")),
+        ),
+        (
+            name: "Sandstone",
+            phase: Solid,
+            color: (0.80, 0.66, 0.44),
+            density: 2300.0,
+            specific_heat: 0.92,
+            conductivity: 1.7,
+            dig_ticks: 15,
+            high: Some((temperature_k: 1500.0, into: "Magma")),
+        ),
+        (
+            name: "Coal Ore",
+            phase: Solid,
+            color: (0.16, 0.15, 0.15),
+            density: 1350.0,
+            specific_heat: 1.26,
+            conductivity: 0.26,
+            dig_ticks: 15,
+        ),
+        (
+            // An ore keeps all its Mass when it melts: there is no slag.
+            name: "Copper Ore",
+            phase: Solid,
+            color: (0.62, 0.42, 0.30),
+            density: 4200.0,
+            specific_heat: 0.54,
+            conductivity: 4.5,
+            dig_ticks: 30,
+            high: Some((temperature_k: 1358.0, into: "Molten Copper")),
+        ),
+        (
+            name: "Iron Ore",
+            phase: Solid,
+            color: (0.52, 0.30, 0.24),
+            density: 5200.0,
+            specific_heat: 0.65,
+            conductivity: 6.0,
+            dig_ticks: 30,
+            high: Some((temperature_k: 1811.0, into: "Molten Iron")),
+        ),
+        (
+            name: "Gold Ore",
+            phase: Solid,
+            color: (0.70, 0.62, 0.40),
+            density: 3200.0,
+            specific_heat: 0.40,
+            conductivity: 2.0,
+            dig_ticks: 30,
+            high: Some((temperature_k: 1337.0, into: "Molten Gold")),
+        ),
+        (
+            // Freezes into refined Copper, not back into the ore.
+            name: "Molten Copper",
+            phase: Liquid,
+            color: (1.0, 0.45, 0.20),
+            density: 8000.0,
+            specific_heat: 0.53,
+            conductivity: 160.0,
+            tint: 0.95,
+            viscosity: 3.0,
+            low: Some((temperature_k: 1357.0, into: "Copper")),
+        ),
+        (
+            name: "Molten Iron",
+            phase: Liquid,
+            color: (1.0, 0.55, 0.25),
+            density: 7000.0,
+            specific_heat: 0.82,
+            conductivity: 40.0,
+            tint: 0.95,
+            viscosity: 5.0,
+            low: Some((temperature_k: 1810.0, into: "Iron")),
+        ),
+        (
+            name: "Molten Gold",
+            phase: Liquid,
+            color: (1.0, 0.75, 0.25),
+            density: 17300.0,
+            specific_heat: 0.13,
+            conductivity: 100.0,
+            tint: 0.95,
+            viscosity: 3.0,
+            low: Some((temperature_k: 1336.0, into: "Gold")),
+        ),
+        (
+            name: "Copper",
+            phase: Solid,
+            color: (0.85, 0.50, 0.30),
+            density: 8960.0,
+            specific_heat: 0.385,
+            conductivity: 400.0,
+            dig_ticks: 30,
+            high: Some((temperature_k: 1358.0, into: "Molten Copper")),
+        ),
+        (
+            name: "Iron",
+            phase: Solid,
+            color: (0.60, 0.60, 0.62),
+            density: 7870.0,
+            specific_heat: 0.449,
+            conductivity: 80.0,
+            dig_ticks: 30,
+            high: Some((temperature_k: 1811.0, into: "Molten Iron")),
+        ),
+        (
+            name: "Gold",
+            phase: Solid,
+            color: (1.0, 0.82, 0.30),
+            density: 19300.0,
+            specific_heat: 0.129,
+            conductivity: 318.0,
+            dig_ticks: 30,
+            high: Some((temperature_k: 1337.0, into: "Molten Gold")),
+        ),
+        (
+            name: "Perlite",
+            phase: Solid,
+            color: (0.72, 0.70, 0.76),
+            density: 2300.0,
+            specific_heat: 1.0,
+            conductivity: 0.00001,
+            dig_ticks: 100,
+            // Insulates: practically no heat crosses it, and it melts only far beyond any heat the
+            // world holds.
+            high: Some((temperature_k: 3000.0, into: "Magma")),
         ),
     ],
 )

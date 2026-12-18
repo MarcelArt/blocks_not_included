@@ -168,15 +168,19 @@ fn fresh_save(seed: u64) -> WorldSave {
 
 /// [`fresh_save`] as a World saved before step 45 holds it: Magma had no Viscosity yet, so both
 /// of its Element tables read Magma back at 1, and Steam was the only gas with a tint, 0.15,
-/// until step 50. Development builds restore those tables (`RulesPolicy::AsSaved`), so older
-/// Worlds keep runny Magma and their old tints.
+/// until step 50. The tables end at Bedrock, since step 57 appended fourteen Elements after it,
+/// and they list no dig times, so every Element reads back the default 20 Ticks: Ice and Dirt
+/// included, which the shipped file now sets to 5 and 10. Development builds restore those tables
+/// (`RulesPolicy::AsSaved`), so older Worlds keep runny Magma, their old tints and 20-Tick digs.
 fn fresh_save_before_viscosity(seed: u64) -> WorldSave {
     let mut save = fresh_save(seed);
     let mut elements = ElementTable::new();
-    for (_, element) in save.capture.elements.iter().skip(1) {
+    // Oxygen to Bedrock.
+    for (_, element) in save.capture.elements.iter().skip(1).take(11) {
         let tint = if element.name == "Steam" { 0.15 } else { 0.0 };
-        elements.add(element.clone().viscosity(1.0).tint(tint));
+        elements.add(element.clone().viscosity(1.0).tint(tint).dig_ticks(20));
     }
+    save.capture.checkpoint.element_names = names(&elements);
     save.capture
         .generation
         .as_mut()
@@ -582,8 +586,8 @@ fn a_saved_simulation_restores_from_its_loaded_save() {
     assert!(restored.checkpoint() == sim.checkpoint());
 }
 
-/// The shipped Elements as a hot reload might leave them: Oxygen denser, and a new Element
-/// appended at the end.
+/// The shipped Elements as a hot reload might leave them: Oxygen denser, and a new Element, one
+/// the shipped file doesn't hold, appended at the end.
 fn reloaded_elements() -> ElementTable {
     let mut reloaded = ElementTable::new();
     for (_, element) in shipped_elements().iter().skip(1) {
@@ -594,7 +598,7 @@ fn reloaded_elements() -> ElementTable {
         reloaded.add(element);
     }
     reloaded.add(
-        Element::new("Sand")
+        Element::new("Clay")
             .density(1_600.0)
             .specific_heat(0.83)
             .conductivity(0.25)

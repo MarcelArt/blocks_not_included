@@ -26,7 +26,7 @@ fn dig_mix_and_place_preserve_mass_and_temperature() {
 #[test]
 fn only_uninterrupted_ticks_on_the_same_solid_complete_a_dig() {
     let mut elements = ElementTable::new();
-    let ice = elements.add(Element::new("Ice"));
+    let ice = elements.add(Element::new("Ice").dig_ticks(5));
     let mut sim = Simulation::new(elements);
     let a = CellPos::new(0, 0, 0);
     let b = CellPos::new(1, 0, 0);
@@ -55,6 +55,38 @@ fn only_uninterrupted_ticks_on_the_same_solid_complete_a_dig() {
     assert_eq!(sim.get(b), Cell::VACUUM);
     assert_eq!(sim.total_mass_grams(), 100);
     assert_eq!(inventory.slots[0], Some(cell(ice, 100, 260.0)));
+}
+
+#[test]
+fn digging_takes_each_elements_own_ticks() {
+    let mut elements = ElementTable::new();
+    let sand = elements.add(Element::new("Sand").density(1_600.0).dig_ticks(5));
+    // Left at the default of 20.
+    let granite = elements.add(Element::new("Granite").density(2_700.0));
+    let perlite = elements.add(Element::new("Perlite").density(2_300.0).dig_ticks(100));
+    let mut sim = Simulation::new(elements);
+    let pos = CellPos::new(0, 0, 0);
+
+    for (element, ticks) in [(sand, 5), (granite, 20), (perlite, 100)] {
+        sim.set(pos, cell(element, 1_000, 290.0));
+        let mut inventory = Inventory::default();
+        let mut hold = sim::DigHold::default();
+        hold.target(&sim, Some(pos));
+        assert_eq!(hold.progress(&sim), Some((0, ticks)));
+
+        for elapsed in 1..ticks {
+            assert_eq!(
+                hold.advance(&mut sim, &mut inventory),
+                None,
+                "{element:?} was dug after {elapsed} of {ticks} Ticks"
+            );
+            assert_eq!(hold.progress(&sim), Some((elapsed, ticks)));
+        }
+        assert_eq!(hold.advance(&mut sim, &mut inventory), Some(true));
+
+        assert_eq!(sim.get(pos), Cell::VACUUM);
+        assert_eq!(inventory.slots[0], Some(cell(element, 1_000, 290.0)));
+    }
 }
 
 #[test]

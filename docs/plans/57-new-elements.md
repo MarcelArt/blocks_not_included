@@ -160,12 +160,41 @@ Run `cargo test -p sim --test elements --test inventory --test phase_transitions
 
 ## Done when
 
-- [ ] `assets/elements.ron` appends the fourteen Elements in the order above, documents `dig_ticks` and same-Phase thresholds, and the game loads it without errors, including after hot reload.
-- [ ] `Element::ticks_to_dig` replaces the name list. Ice 5, Dirt 10, Granite 20, Igneous Rock 20 and Bedrock `None` are unchanged.
-- [ ] Tests 1–11 pass, `cargo test --workspace` passes, and `cargo clippy --workspace --all-targets` is clean.
+- [x] `assets/elements.ron` appends the fourteen Elements in the order above, documents `dig_ticks` and same-Phase thresholds, and the game loads it without errors, including after hot reload.
+- [x] `Element::ticks_to_dig` replaces the name list. Ice 5, Dirt 10, Granite 20, Igneous Rock 20 and Bedrock `None` are unchanged.
+- [x] Tests 1–11 pass, `cargo test --workspace` passes, and `cargo clippy --workspace --all-targets` is clean.
 - [ ] **In game** (new Sandbox World):
   - Every new Element appears in the palette and places.
   - The heat brush turns Copper Ore into Molten Copper, which flows more slowly than Water, and back into Copper when cooled.
   - Grass heated past 60 °C becomes Dirt.
   - In a Survival World, digging Sand is visibly faster than Granite, and Perlite much slower.
 - [ ] The README row for step 57 reads **done**.
+
+## Implementation notes
+
+### What was checked, and how
+
+- **Tests.** Tests 1–11 pass, plus one the plan didn't list, `the_older_shipped_solids_keep_their_dig_times` (`elements.rs`), for the second **Done when** item. `cargo test --workspace` passes and `cargo clippy --workspace --all-targets` is clean.
+- **Loading the file.** The game was started with `cargo run` and left on the main menu. It logged no error for `elements.ron`. Rewriting the file with identical bytes while it ran logged `Reloaded elements.ron`, with no rejection from the loader, which validates the table. No World was open, so the simulation never took the reloaded table up. Appending Elements to a running table is covered by `an_element_appended_at_the_end_is_accepted_and_cells_can_hold_it`.
+- **Not checked.** This session couldn't drive the game window, so the palette, the heat brush, Grass withering and Survival dig speeds were not tried in game.
+
+### Deviations from the plan
+
+- **The tinted test** is called `every_fluid_is_tinted_in_the_shipped_file`, not `steam_is_the_only_tinted_element_in_the_shipped_file`. It now expects 0.95 for the three molten metals.
+- **Other tests pinned the eleven-Element file** and were updated:
+  - `the_shipped_elements_file_loads_with_all_ten_starter_elements` and the game's `sim_files::tests::the_elements_loader_parses_the_shipped_file` count 26 Elements with Vacuum, not 12.
+  - `an_element_id_is_found_by_its_index_only_within_its_table` ends at index 25, Perlite.
+  - `total_mass_is_unchanged_across_every_phase_transition_in_the_shipped_elements` runs 20 thresholds, not 7: the 13 new ones are the high of Grass, Sand, Sandstone, Perlite, the three ores and the three metals, and the low of the three molten metals.
+- **A test relied on the name list.** `only_uninterrupted_ticks_on_the_same_solid_complete_a_dig` (`inventory.rs`) built a bare `Element::new("Ice")` and expected 5 Ticks. It now sets `.dig_ticks(5)`.
+- **Save tests** (`tests/world_store.rs`):
+  - `reloaded_elements` appended an Element called "Sand" to stand for a hot reload. The shipped file now holds Sand, so the table was refused as a duplicate. The appended Element is now "Clay".
+  - `fresh_save_before_viscosity` describes Worlds saved before step 45, and the fixtures hold eleven Elements. It now builds that table: Oxygen to Bedrock, with the checkpoint's eleven names.
+
+### Surprises
+
+- **Older Worlds dig Ice and Dirt more slowly in a development build.** A save stores its Element table as RON text without `dig_ticks`, so every Element reads back the default of 20 Ticks. Ice and Dirt used to get 5 and 10 from the name list. A development build restores a World with its own table (`RulesPolicy::AsSaved`), so a World saved before this step digs Ice and Dirt in 20 Ticks. A release build refuses such a save anyway, since its table differs from the shipped one, and step 59 makes older Worlds incompatible. `fresh_save_before_viscosity` pins this with `.dig_ticks(20)`.
+
+### Still to do
+
+- The in-game check in **Done when** needs someone at the game.
+- The README row stays open until that check passes.

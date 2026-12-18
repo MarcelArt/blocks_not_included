@@ -144,7 +144,7 @@ impl Inventory {
             return false;
         }
         let cell = sim.get(pos);
-        if sim.elements().get(cell.element).dig_ticks().is_none() || cell.mass_grams == 0 {
+        if sim.elements().get(cell.element).ticks_to_dig().is_none() || cell.mass_grams == 0 {
             return false;
         }
         let index = self
@@ -173,7 +173,7 @@ impl Inventory {
             return false;
         };
         let rule = sim.elements().get(stack.element);
-        if rule.dig_ticks().is_none()
+        if rule.ticks_to_dig().is_none()
             || !(1..=stack.mass_grams.min(rule.full_cell_grams())).contains(&self.grams)
         {
             return false;
@@ -205,14 +205,14 @@ pub struct DigHold {
 impl DigHold {
     pub fn progress(&self, sim: &Simulation) -> Option<(u32, u32)> {
         let (_, element) = self.target?;
-        Some((self.elapsed, sim.elements().get(element).dig_ticks()?))
+        Some((self.elapsed, sim.elements().get(element).ticks_to_dig()?))
     }
 
     pub fn target(&mut self, sim: &Simulation, pos: Option<CellPos>) {
         let next = pos.and_then(|p| {
             let pos = sim.bounds().canonical_cell(p);
             let id = sim.get(pos).element;
-            sim.elements().get(id).dig_ticks()?;
+            sim.elements().get(id).ticks_to_dig()?;
             Some((pos, id))
         });
         if next != self.target {
@@ -232,7 +232,7 @@ impl DigHold {
         if sim
             .elements()
             .get(id)
-            .dig_ticks()
+            .ticks_to_dig()
             .is_none_or(|ticks| self.elapsed >= ticks)
         {
             *self = Self::default();
