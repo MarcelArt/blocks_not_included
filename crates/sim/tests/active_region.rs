@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 use common::*;
 use sim::{
     CHUNK_SIZE, Cell, CellPos, ChunkPos, ChunkSource, Edit, Element, ElementId, ElementTable,
-    SimSettings, Simulation, WORLD_BOTTOM_Y, WORLD_TOP_Y,
+    Simulation, WORLD_BOTTOM_Y, WORLD_TOP_Y,
 };
 
 const CHUNK_VOLUME: usize = CHUNK_SIZE * CHUNK_SIZE * CHUNK_SIZE;
@@ -263,83 +263,6 @@ fn moving_the_focus_back_and_forth_across_a_chunk_border_keeps_the_same_active_r
 }
 
 #[test]
-fn gas_in_the_top_layer_of_the_world_escapes_and_stats_report_exactly_the_mass_lost() {
-    let mut elements = ElementTable::new();
-    let wall = elements.add(test_wall());
-    let gas = elements.add(test_gas("TestGas", 1.0));
-    let mut sim = Simulation::new(elements);
-    sim.set_settings(SimSettings {
-        gas_escape_fraction: 0.01,
-        ..SimSettings::default()
-    })
-    .expect("valid settings");
-    // The world's top layer is y = 255, in Chunk layer 7 (y = 224..=255). Focused near it, the
-    // Active Region reaches the top of the world, and the layer above is never loaded.
-    sim.focus_on(CellPos::new(0, 250, 0));
-    assert_eq!(sim.active_region().max().y, 7);
-    // A walled-in column of gas up to the top layer. The wall Cells at y = 256 would lie outside
-    // the world, so `set` ignores them: above the column there is only the ceiling.
-    let column: Vec<CellPos> = (250..=255).map(|y| CellPos::new(0, y, 0)).collect();
-    let sealed = SealedBox::build(&mut sim, wall, column[0], column[5]);
-    for &pos in &column {
-        sim.set(pos, cell(gas, 10_000, 300.0));
-    }
-    assert_eq!(sim.get(CellPos::new(0, 256, 0)), Cell::VACUUM);
-    let walls: Vec<Cell> = sealed.walls().iter().map(|&pos| sim.get(pos)).collect();
-    let start_grams = sim.total_mass_grams();
-
-    sim.tick();
-    // Every gas Cell holds the same, so no gas flows. Only the top one loses Mass to space:
-    // 10,000 g × 0.01 = 100 g.
-    let grams = |sim: &Simulation| -> Vec<u32> {
-        column.iter().map(|&pos| sim.get(pos).mass_grams).collect()
-    };
-    assert_eq!(
-        grams(&sim),
-        vec![10_000, 10_000, 10_000, 10_000, 10_000, 9_900]
-    );
-    assert_eq!(sim.stats().mass_lost_to_space_grams, 100);
-
-    sim.tick();
-    // y = 254 has 2 open faces and y = 255 has 1, since the ceiling is closed to gas flow, so
-    // (10,000 − 9,900) × 0.25 / 2 = 12.5 → 12 g flow up. Then 9,912 g × 0.01 = 99.12 → 99 g
-    // escape, leaving 9,813 g. Altogether 100 + 99 = 199 g have escaped.
-    assert_eq!(
-        grams(&sim),
-        vec![10_000, 10_000, 10_000, 10_000, 9_988, 9_813]
-    );
-    assert_eq!(sim.stats().mass_lost_to_space_grams, 199);
-
-    for tick in 2..300 {
-        let (lost_before, top_before) = (
-            sim.stats().mass_lost_to_space_grams,
-            sim.get(column[5]).mass_grams,
-        );
-        sim.tick();
-        let stats = sim.stats();
-        // All the Mass that didn't escape is still here.
-        assert_eq!(
-            stats.total_mass_grams + stats.mass_lost_to_space_grams,
-            start_grams,
-            "tick {tick}"
-        );
-        let now: Vec<Cell> = sealed.walls().iter().map(|&pos| sim.get(pos)).collect();
-        assert_eq!(now, walls, "tick {tick}: a wall changed");
-        for &pos in &column {
-            assert!(sim.get(pos).mass_grams >= 1, "tick {tick}: {pos:?} emptied");
-        }
-        // 1 % of the top Cell rounds down to at least 1 g whenever it holds 100 g or more. Gas
-        // flows up into it before it loses Mass, so it holds at least what it held before.
-        if top_before >= 100 {
-            assert!(
-                stats.mass_lost_to_space_grams > lost_before,
-                "tick {tick}: nothing escaped"
-            );
-        }
-    }
-}
-
-#[test]
 fn chunks_below_the_world_bottom_or_at_or_above_its_top_never_load_even_with_the_focus_near_the_limit()
  {
     let mut elements = ElementTable::new();
@@ -392,7 +315,8 @@ fn chunks_below_the_world_bottom_or_at_or_above_its_top_never_load_even_with_the
     );
 }
 
-// Cases the implementation revealed, beyond the seven tests in the plan.
+// Cases the implementation revealed, beyond the tests in the plan. The plan's test of gas in the
+// world's top layer moved to `ceiling.rs` in step 56, when the ceiling was sealed.
 
 #[test]
 fn gas_on_the_world_floor_never_leaves_through_it() {
@@ -413,7 +337,6 @@ fn gas_on_the_world_floor_never_leaves_through_it() {
 
     run_ticks(&mut sim, 100, &invariants);
 
-    assert_eq!(sim.stats().mass_lost_to_space_grams, 0);
     // The gas spread up the column, so it was free to move, and all 1,000,000 g are still in it.
     assert!(column.iter().all(|&pos| sim.get(pos).element == gas));
 }

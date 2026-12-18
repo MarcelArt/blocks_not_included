@@ -298,10 +298,6 @@ fn stats_grid(
             format!("{:.1} ms", report.tick_duration.as_secs_f64() * 1_000.0),
         ),
         ("Total Mass", format_kilograms(stats.total_mass_grams)),
-        (
-            "Lost to space",
-            format_kilograms(stats.mass_lost_to_space_grams),
-        ),
         ("Active Chunks", stats.active_chunks.to_string()),
         ("Settled Chunks", stats.settled_chunks.to_string()),
         ("Dormant Chunks", stats.dormant_chunks.to_string()),

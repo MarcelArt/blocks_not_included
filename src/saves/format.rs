@@ -499,6 +499,7 @@ impl Writer {
             self.u32(*value);
         }
         self.u64(*tick_count);
+        // Retired in step 56, but kept so the layout doesn't change: the simulation writes 0.
         self.u64(*mass_lost_to_space_grams);
         self.len(chunks.len());
         for (&pos, chunk) in chunks {
@@ -671,6 +672,7 @@ impl<'a> Reader<'a> {
         let placement_min = self.chunk_pos()?;
         let placement_chunks = [self.u32()?, self.u32()?, self.u32()?];
         let tick_count = self.u64()?;
+        // Retired in step 56: an older save's value is read, and restoring ignores it.
         let mass_lost_to_space_grams = self.u64()?;
         // Position, Settled flag and kind of contents: 14 bytes.
         let count = self.len(14)?;

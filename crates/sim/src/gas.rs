@@ -1,5 +1,4 @@
-//! Gas flow: rules 1–6 of `docs/plans/02-gas-flow.md`, and gas escaping through the world's
-//! ceiling ([`escape_to_space`]).
+//! Gas flow: rules 1–6 of `docs/plans/02-gas-flow.md`.
 //!
 //! Each Tick runs three passes, in this order: layering (rule 4), Displacement (rule 5), then
 //! spreading into Vacuum and evening out (rules 2 and 3). Every pass plans all of its moves from
@@ -7,6 +6,10 @@
 //! mixes its heat into whatever it joins (rule 1). Only gas and Vacuum Cells take part, so gas
 //! never enters a solid or a liquid (rule 6). Liquids push gas aside in liquid flow instead
 //! (`liquid.rs`).
+//!
+//! The world's ceiling is sealed (step 56). Above the top layer lies nothing the Active Region
+//! holds, so flow reads it as [`Cell::SEALED_EDGE`], as at any other edge of the Active Region:
+//! gas that rises to the top layer gathers there, and keeps every gram.
 //!
 //! # Ordering and bias
 //!
@@ -35,13 +38,11 @@
 //! it never empties. Flows are truncated to whole grams, which
 //! is how gas comes to rest (ADR 0004).
 
-use rayon::prelude::*;
-
 use crate::cell::{Cell, CellPos};
-use crate::chunk::{ActiveChunks, CHUNK_SIZE, index};
+use crate::chunk::ActiveChunks;
 use crate::displacement::displace;
 use crate::element::{ElementId, ElementTable, Phase};
-use crate::grid::{Cells, Grid, Layout, chunks_mut};
+use crate::grid::{Cells, Grid};
 use crate::settings::SimSettings;
 use crate::transfer::{
     FACES, Transfer, UP, apply_batches, settle_vacuum_claims, share, split_off_vacuum_claims,
@@ -74,52 +75,6 @@ pub(crate) fn flow(
     };
     displace(chunks, tick, pushes);
     spread(chunks, elements, fraction, tick);
-}
-
-/// Gas escaping through the world's ceiling: every gas Cell in the top layer of the world, by its
-/// own vertical limits (`bounds.rs`), loses `fraction` of its Mass to space, rounded down to whole
-/// grams (ADR 0004). Returns how many grams escaped.
-///
-/// This is the second named exception to Mass conservation, after Edits. Settled Chunks are
-/// skipped: a gas Cell that lost nothing last Tick, and gained nothing since, loses nothing now.
-pub(crate) fn escape_to_space(
-    chunks: &mut ActiveChunks,
-    elements: &ElementTable,
-    fraction: f64,
-) -> u64 {
-    let top = CHUNK_SIZE - 1;
-    let layout = Layout::new(chunks);
-    let top_chunk_y = *layout.bounds().chunk_layers().end();
-    let in_top_layer = |slot: &usize| layout.key(*slot).y == top_chunk_y;
-    chunks_mut(chunks, &layout)
-        .into_par_iter()
-        .enumerate()
-        .filter(|(slot, chunk)| in_top_layer(slot) && chunk.is_awake())
-        .map(|(_, chunk)| {
-            let mut escaped = 0;
-            for (x, z) in (0..CHUNK_SIZE).flat_map(|x| (0..CHUNK_SIZE).map(move |z| (x, z))) {
-                let index = index((x, top, z));
-                let cell = chunk.cells[index];
-                // Truncation rounds any loss below 1 g to zero (ADR 0004).
-                let grams = (f64::from(cell.mass_grams) * fraction) as u32;
-                if grams == 0 || !is_gas(cell, elements) {
-                    continue;
-                }
-                escaped += u64::from(grams);
-                let left = cell.mass_grams - grams;
-                let cell = if left == 0 {
-                    Cell::VACUUM
-                } else {
-                    Cell {
-                        mass_grams: left,
-                        ..cell
-                    }
-                };
-                chunk.write(index, cell);
-            }
-            escaped
-        })
-        .sum()
 }
 
 /// Whether gas `above` sinks through gas `below`: they are different gases, and `above` is

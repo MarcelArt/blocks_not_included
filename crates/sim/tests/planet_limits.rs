@@ -119,11 +119,11 @@ fn a_planet_loads_only_the_chunks_within_its_own_vertical_limits() {
 }
 
 #[test]
-fn gas_escapes_through_a_planets_own_ceiling_and_is_counted_as_lost() {
+fn gas_stays_under_a_planets_own_ceiling_and_keeps_every_gram() {
     // The same box of gas, just under y = 64, on a Planet whose ceiling is there and on one whose
-    // ceiling is the sandbox's, y = 256.
+    // ceiling is the sandbox's, y = 256. Both ceilings are sealed (step 56).
     let low_ceiling = Bounds::wrapped(16, 16).with_vertical_limits(-32, 64);
-    for (bounds, escapes) in [(low_ceiling, true), (Bounds::wrapped(16, 16), false)] {
+    for bounds in [low_ceiling, Bounds::wrapped(16, 16)] {
         let mut elements = ElementTable::new();
         let wall = elements.add(test_wall());
         let gas = elements.add(test_gas("TestGas", 1.0));
@@ -141,25 +141,17 @@ fn gas_escapes_through_a_planets_own_ceiling_and_is_counted_as_lost() {
         for pos in sealed.inside() {
             sim.set(pos, cell(gas, 10_000, 300.0));
         }
-        let start = sim.total_mass_grams();
+        let invariants = Invariants::record(&sim, sealed.all());
 
-        for _ in 0..10 {
-            sim.tick();
-            let stats = sim.stats();
-            // Mass is conserved below the ceiling: what left was lost to space, and counted.
+        run_ticks(&mut sim, 10, &invariants);
+
+        // Every Cell held the same, so nothing flowed, and nothing left through either ceiling.
+        for pos in sealed.inside() {
             assert_eq!(
-                stats.total_mass_grams + stats.mass_lost_to_space_grams,
-                start,
-                "{bounds:?}"
+                sim.get(pos),
+                cell(gas, 10_000, 300.0),
+                "{bounds:?}, {pos:?}"
             );
-        }
-
-        let lost = sim.stats().mass_lost_to_space_grams;
-        if escapes {
-            // Each of the top layer's 16 Cells loses 1% of 10,000 g on the first Tick alone.
-            assert!(lost >= 16 * 100, "{lost} g lost");
-        } else {
-            assert_eq!(lost, 0);
         }
     }
 }

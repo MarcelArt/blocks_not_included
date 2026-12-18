@@ -947,7 +947,7 @@ fn log_progress(
     info!(
         "sim: {:.1} Ticks/s; Tick {} took {:.1} ms; \
          Chunks: {} active ({} Settled), {} Dormant, {} in view; \
-         total Mass {:.3} kg, {} g lost to space",
+         total Mass {:.3} kg",
         rate.0,
         report.tick,
         report.tick_duration.as_secs_f64() * 1_000.0,
@@ -956,7 +956,6 @@ fn log_progress(
         stats.dormant_chunks,
         view.len(),
         stats.total_mass_grams as f64 / 1_000.0,
-        stats.mass_lost_to_space_grams,
     );
 }
 

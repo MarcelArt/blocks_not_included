@@ -56,9 +56,6 @@ pub struct SimStats {
     pub dormant_chunks: usize,
     /// The Mass of every Cell in the world added together.
     pub total_mass_grams: u64,
-    /// The Mass that gas has lost through the world's ceiling since the simulation started. This
-    /// is the second named exception to Mass conservation, after Edits.
-    pub mass_lost_to_space_grams: u64,
 }
 
 /// The whole simulated world.
@@ -97,7 +94,6 @@ pub struct Simulation {
     /// Chunks loaded with something in them, or in which a Cell has changed, since the last call
     /// to `take_changed_chunks`.
     changed: BTreeSet<ChunkPos>,
-    mass_lost_to_space_grams: u64,
     /// How many threads a Tick is split across.
     threads: usize,
     /// The threads themselves, started by the first Tick.
@@ -150,7 +146,6 @@ impl Simulation {
             placement,
             ticks: 0,
             changed: BTreeSet::new(),
-            mass_lost_to_space_grams: 0,
             threads: DEFAULT_THREADS,
             pool: None,
         };
@@ -222,7 +217,6 @@ impl Simulation {
             placement,
             ticks: checkpoint.tick_count,
             changed: BTreeSet::new(),
-            mass_lost_to_space_grams: checkpoint.mass_lost_to_space_grams,
             threads: DEFAULT_THREADS,
             pool: None,
         };
@@ -309,7 +303,8 @@ impl Simulation {
             placement_min: self.placement.min(),
             placement_chunks: self.placement.size(),
             tick_count: self.ticks,
-            mass_lost_to_space_grams: self.mass_lost_to_space_grams,
+            // Retired in step 56: gas no longer leaves the world.
+            mass_lost_to_space_grams: 0,
             chunks,
         }
     }
@@ -557,12 +552,12 @@ impl Simulation {
             settled_chunks,
             dormant_chunks: self.dormant.len(),
             total_mass_grams: self.total_mass_grams(),
-            mass_lost_to_space_grams: self.mass_lost_to_space_grams,
         }
     }
 
-    /// Advances the Active Region by one Tick: heat, then gas, with gas in the world's top layer
-    /// escaping to space, then liquid, then Phase Transitions. Dormant Chunks don't change.
+    /// Advances the Active Region by one Tick: heat, then gas, then liquid, then Phase
+    /// Transitions. Dormant Chunks don't change. No Mass leaves the world: its ceiling is sealed,
+    /// so gas that rises to the top layer gathers there (`gas.rs`).
     pub fn tick(&mut self) {
         let threads = self.threads;
         let pool = self.pool.get_or_insert_with(|| {
@@ -574,17 +569,14 @@ impl Simulation {
         });
         let chunks = &mut self.active;
         let (elements, settings, ticks) = (&self.elements, &self.settings, self.ticks);
-        let escaped = pool.install(|| {
+        pool.install(|| {
             let start = TickStart::record(chunks, settings);
             heat::conduct(chunks, elements, settings.conduction_multiplier);
             gas::flow(chunks, elements, ticks, settings);
-            let escaped = gas::escape_to_space(chunks, elements, settings.gas_escape_fraction);
             liquid::flow(chunks, elements, ticks, settings);
             phase_transition::transform(chunks, elements);
             start.settle(chunks, settings);
-            escaped
         });
-        self.mass_lost_to_space_grams += escaped;
         self.changed.extend(
             chunks
                 .iter()

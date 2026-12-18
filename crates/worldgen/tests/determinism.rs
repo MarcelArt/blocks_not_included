@@ -3,7 +3,7 @@ mod common;
 use sim::{ElementId, Simulation};
 
 /// Checks the simulation invariants over every loaded Cell after a Tick: Vacuum holds no Mass,
-/// every other Cell holds at least 1 g, and Mass is only ever lost through the world's ceiling.
+/// every other Cell holds at least 1 g, and total Mass never changes.
 fn check_invariants(sim: &Simulation, start_grams: u64, tick: usize) {
     for chunk in sim.active_region().chunks() {
         for cell in sim.chunk_cells(chunk).unwrap_or_default() {
@@ -20,9 +20,8 @@ fn check_invariants(sim: &Simulation, start_grams: u64, tick: usize) {
             }
         }
     }
-    let stats = sim.stats();
     assert_eq!(
-        stats.total_mass_grams + stats.mass_lost_to_space_grams,
+        sim.stats().total_mass_grams,
         start_grams,
         "tick {tick}: Mass changed"
     );

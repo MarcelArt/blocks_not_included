@@ -175,12 +175,11 @@ fn a_chunk_dug_out_entirely_stays_vacuum_after_a_restore_and_untouched_chunks_ho
     assert!(same_chunk(&sim, &restored, beside));
 }
 
-/// Checks after a Tick that Mass has been lost only through the world's ceiling.
+/// Checks after a Tick that no Mass has been lost: not even under the world's ceiling.
 fn check_mass(sim: &Simulation, start_grams: u64, tick: u64) {
     let stats = sim.stats();
     assert_eq!(
-        stats.total_mass_grams + stats.mass_lost_to_space_grams,
-        start_grams,
+        stats.total_mass_grams, start_grams,
         "tick {tick}: Mass changed"
     );
 }
@@ -189,7 +188,7 @@ fn check_mass(sim: &Simulation, start_grams: u64, tick: u64) {
 fn a_restored_simulation_carries_on_exactly_as_uninterrupted_play_after_the_focus_wandered() {
     let (elements, rock, gas) = rock_and_gas();
     // Rock in Chunk layer 6 (y = 192 to 223) under gas in the world's top Chunk layer, 7 (y =
-    // 224 to 255), where it escapes to space. Below y = 192, Vacuum.
+    // 224 to 255), where it sits under the sealed ceiling. Below y = 192, Vacuum.
     let source = LayeredSource(vec![
         (192, cell(rock, 1_000, 300.0)),
         (224, cell(gas, 1_000, 300.0)),
@@ -225,7 +224,8 @@ fn a_restored_simulation_carries_on_exactly_as_uninterrupted_play_after_the_focu
     let stats = sim.stats();
     assert_eq!(stats.tick_count, 7);
     assert!(stats.settled_chunks > 0, "{stats:?}");
-    assert!(stats.mass_lost_to_space_grams > 0, "{stats:?}");
+    // Retired in step 56: nothing is lost to space any more.
+    assert_eq!(sim.checkpoint().mass_lost_to_space_grams, 0);
 
     let mut restored = restore(&elements, &source, sim.checkpoint());
 
@@ -242,7 +242,7 @@ fn a_restored_simulation_carries_on_exactly_as_uninterrupted_play_after_the_focu
         });
     }
     // Edits are the named exception to Mass conservation, so count again from here.
-    let start_grams = sim.stats().total_mass_grams + sim.stats().mass_lost_to_space_grams;
+    let start_grams = sim.stats().total_mass_grams;
     for tick in 7..10 {
         sim.tick();
         restored.tick();

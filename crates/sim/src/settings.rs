@@ -7,10 +7,12 @@ use serde::{Deserialize, Serialize};
 /// Tuning values for the simulation, passed to
 /// [`Simulation::set_settings`](crate::Simulation::set_settings).
 ///
-/// A settings file may leave out any value, which then keeps its default. Every value must lie in
-/// the range its documentation gives; [`validate`](Self::validate) checks them.
+/// A settings file may leave out any value, which then keeps its default. It may also name
+/// `gas_escape_fraction`, retired in step 56, which is ignored (see `SettingsFile`), but any other
+/// unknown value is refused. Every value must lie in the range its documentation gives;
+/// [`validate`](Self::validate) checks them.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(from = "SettingsFile")]
 pub struct SimSettings {
     /// The global speed-up for heat conduction. With real values, heat takes days to cross one
     /// Cell.
@@ -35,10 +37,6 @@ pub struct SimSettings {
     /// How many Chunks the Active Region spans along x, y and z, each from 1 to 1024, written
     /// `(4, 2, 4)` in a settings file. Where it sits is described in `region.rs`.
     pub active_region_chunks: [u32; 3],
-    /// The fraction of its Mass that each gas Cell in the top layer of the world escapes to space
-    /// per Tick, from 0 to 1. Like every flow, it is rounded down to whole grams (ADR 0004), so
-    /// a Cell holding less than `1 / gas_escape_fraction` grams keeps what it has.
-    pub gas_escape_fraction: f64,
 }
 
 impl Default for SimSettings {
@@ -51,7 +49,74 @@ impl Default for SimSettings {
             liquid_spreading_fraction: 0.5,
             liquid_spreading_threshold: 0.01,
             active_region_chunks: [4, 2, 4],
-            gas_escape_fraction: 0.01,
+        }
+    }
+}
+
+/// What a settings file may hold: every value of [`SimSettings`], each optional, and
+/// `gas_escape_fraction`, retired in step 56. It is still accepted, so that settings files and
+/// World saves written before then read as they did, and ignored: gas no longer leaves the world.
+///
+/// It reads under the name `SimSettings`, so a file that names its struct reads as before.
+#[derive(Deserialize)]
+#[serde(rename = "SimSettings", default, deny_unknown_fields)]
+struct SettingsFile {
+    conduction_multiplier: f32,
+    settle_threshold_k: f32,
+    settled_chunks_enabled: bool,
+    gas_evening_out_fraction: f64,
+    liquid_spreading_fraction: f64,
+    liquid_spreading_threshold: f64,
+    active_region_chunks: [u32; 3],
+    /// Not an `Option`: RON writes an `Option` as `Some(…)`, and older files wrote a bare number.
+    #[serde(rename = "gas_escape_fraction")]
+    _retired_gas_escape_fraction: f64,
+}
+
+impl Default for SettingsFile {
+    fn default() -> Self {
+        let SimSettings {
+            conduction_multiplier,
+            settle_threshold_k,
+            settled_chunks_enabled,
+            gas_evening_out_fraction,
+            liquid_spreading_fraction,
+            liquid_spreading_threshold,
+            active_region_chunks,
+        } = SimSettings::default();
+        Self {
+            conduction_multiplier,
+            settle_threshold_k,
+            settled_chunks_enabled,
+            gas_evening_out_fraction,
+            liquid_spreading_fraction,
+            liquid_spreading_threshold,
+            active_region_chunks,
+            _retired_gas_escape_fraction: 0.0,
+        }
+    }
+}
+
+impl From<SettingsFile> for SimSettings {
+    fn from(file: SettingsFile) -> Self {
+        let SettingsFile {
+            conduction_multiplier,
+            settle_threshold_k,
+            settled_chunks_enabled,
+            gas_evening_out_fraction,
+            liquid_spreading_fraction,
+            liquid_spreading_threshold,
+            active_region_chunks,
+            _retired_gas_escape_fraction: _,
+        } = file;
+        Self {
+            conduction_multiplier,
+            settle_threshold_k,
+            settled_chunks_enabled,
+            gas_evening_out_fraction,
+            liquid_spreading_fraction,
+            liquid_spreading_threshold,
+            active_region_chunks,
         }
     }
 }
@@ -106,12 +171,6 @@ impl SimSettings {
                 f64::from(region_chunks_value),
                 "from 1 to 1024 along each axis",
                 region_chunks.contains(&region_chunks_value),
-            ),
-            (
-                "gas_escape_fraction",
-                self.gas_escape_fraction,
-                "from 0 to 1",
-                (0.0..=1.0).contains(&self.gas_escape_fraction),
             ),
         ];
         for (setting, value, allowed, in_range) in checks {

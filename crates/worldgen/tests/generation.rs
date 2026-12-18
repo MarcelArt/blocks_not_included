@@ -346,13 +346,12 @@ fn the_first_tick_of_a_freshly_generated_fully_active_region_makes_no_phase_tran
         sim.tick();
 
         // Flows move Mass between Cells but keep each Element's total; only a Phase Transition
-        // turns one Element's Mass into another's. No gas reaches the ceiling from here.
+        // turns one Element's Mass into another's.
         assert_eq!(
             grams_by_element(&sim),
             before,
             "around {focus:?}, the first Tick changed some Element's total Mass"
         );
-        assert_eq!(sim.stats().mass_lost_to_space_grams, 0);
     }
 }
 

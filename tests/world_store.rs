@@ -612,7 +612,7 @@ fn hot_reloaded_save() -> WorldSave {
     save.capture.elements = reloaded;
     save.capture.settings = SimSettings {
         conduction_multiplier: 250.0,
-        gas_escape_fraction: 0.02,
+        settle_threshold_k: 0.02,
         ..shipped_settings()
     };
     save

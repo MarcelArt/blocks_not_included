@@ -15,10 +15,10 @@
 //!
 //! Every world also has a bottom and a top (`region.rs`): the sandbox's are
 //! [`WORLD_BOTTOM_Y`] and [`WORLD_TOP_Y`], and a Planet may have its own
-//! ([`Bounds::with_vertical_limits`]). No Chunk beyond them is ever loaded, and gas in the top
-//! layer escapes to space. A Planet's bottom layer may be a floor ([`Bounds::with_floor`]), which
-//! no Edit changes. Its Cells are whatever the world's source generates there: the prototype
-//! Planet's is a solid that conducts no heat and never transitions.
+//! ([`Bounds::with_vertical_limits`]). No Chunk beyond them is ever loaded. The ceiling is sealed:
+//! gas that rises to the top layer gathers there and stays. A Planet's bottom layer may be a floor
+//! ([`Bounds::with_floor`]), which no Edit changes. Its Cells are whatever the world's source
+//! generates there: the prototype Planet's is a solid that conducts no heat and never transitions.
 
 use crate::cell::CellPos;
 use crate::chunk::{CHUNK_SIZE, ChunkPos};
@@ -110,7 +110,8 @@ impl Bounds {
         self.bottom_y
     }
 
-    /// The y just above the top layer of Cells. Gas in the top layer escapes to space.
+    /// The y just above the top layer of Cells. The ceiling above it is sealed: gas in the top
+    /// layer stays there.
     pub const fn top_y(self) -> i32 {
         self.top_y
     }

@@ -30,7 +30,7 @@
 //! below [`WORLD_BOTTOM_Y`] or at or above [`WORLD_TOP_Y`], and for a Planet, past its own
 //! vertical limits (`bounds.rs`). Near a limit the box is cut off there, so the Active Region
 //! holds fewer Chunks, and phenomena see the world's floor and ceiling as the Active Region's
-//! sealed edge. Only the ceiling lets anything through: gas in the top layer escapes to space
+//! sealed edge. Nothing crosses either: gas that rises to the top layer gathers there and stays
 //! (`gas.rs`).
 
 use crate::bounds::Bounds;
@@ -40,7 +40,8 @@ use crate::chunk::{CHUNK_SIZE, ChunkPos};
 /// The y of the sandbox's bottom layer of Cells. The floor beneath it is sealed.
 pub const WORLD_BOTTOM_Y: i32 = -1024;
 
-/// The y just above the sandbox's top layer of Cells. Gas in the top layer escapes to space.
+/// The y just above the sandbox's top layer of Cells. The ceiling above it is sealed: gas in the
+/// top layer stays there.
 pub const WORLD_TOP_Y: i32 = 256;
 
 const SIZE: i32 = CHUNK_SIZE as i32;

@@ -22,7 +22,4 @@
     liquid_spreading_threshold: 0.01,
     // How many Chunks the Active Region spans along x, y and z.
     active_region_chunks: (4, 2, 4),
-    // The fraction of its Mass that each gas Cell in the world's top layer escapes to space per
-    // Tick: from 0 to 1.
-    gas_escape_fraction: 0.01,
 )

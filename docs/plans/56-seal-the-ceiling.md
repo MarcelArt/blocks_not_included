@@ -156,11 +156,66 @@ New `crates/sim/tests/ceiling.rs`. Use `common::{test_gas, test_wall, SealedBox,
 
 ## Done when
 
-- [ ] Implementation notes at the end of this file record the reproduction, its class (a/b/c) and any fix.
-- [ ] Nothing named `escape_to_space`, `gas_escape_fraction` (except the retired, ignored key in `SettingsFile`) or `mass_lost_to_space` (except the retired checkpoint field) remains in `crates/` or `src/`.
-- [ ] Tests 1–7 pass, `cargo test --workspace` passes, and `cargo clippy --workspace --all-targets` is clean.
+- [x] Implementation notes at the end of this file record the reproduction, its class (a/b/c) and any fix.
+- [x] Nothing named `escape_to_space`, `gas_escape_fraction` (except the retired, ignored key in `SettingsFile`) or `mass_lost_to_space` (except the retired checkpoint field) remains in `crates/` or `src/`.
+- [x] Tests 1–7 pass, `cargo test --workspace` passes, and `cargo clippy --workspace --all-targets` is clean.
 - [ ] **In game**: open the copy of "sdssdsaads" and place a large block of Steam at about y = 240 with the god tools. Fly up with it to y = 255 and wait a minute of play.
   - The Overlay shows Steam gathered in the top layer, not shrinking. Where it cools below 372 K, it condenses into Water that falls.
   - Above y = 256 the readout says "Not loaded", and no Steam is drawn there.
   - The debug panel has no "Lost to space" row.
 - [ ] The README row for step 56 reads **done**.
+
+## Implementation notes
+
+### Reproduction (Design step 1)
+
+**How it was reproduced.** This session could not drive the game window, so nobody flew in the game. The reproduction ran at the `Simulation` seam instead, on a copy of "sdssdsaads". The originals are backed up in `~/.local/share/blocks_not_included.dev/saves-backup-step56/`.
+
+A throwaway probe, not committed, did the following:
+- It restored the save through the game's own `WorldStore` (`RulesPolicy::AsSaved`), `Generation::generator` and `Simulation::restore_with_bounds`, on the pre-change build.
+- It climbed the focus beside the Steam in 20 m steps, running 25 Ticks (5 s of play) at each step.
+- After each step it logged the Active Region, the Steam Cells and every Chunk in `checkpoint().chunks`.
+
+The save held 161 Steam Cells (481 kg), the highest at y = 219.
+
+| Focus y | Active Region y | Highest Steam Cell | Chunks stored above y = 255 |
+|---|---|---|---|
+| 24 | 0–63 | 219 | none |
+| 64 | 32–95 | 219 | none |
+| 124 | 96–159 | 219 | none |
+| 184 | 160–223 | 223 | none |
+| 224 | 192–255 | 248 | none |
+| 244 | 224–255 | 255 | none |
+| 264 | 224–255 (hysteresis) | 255 | none |
+| 284 to 404 | empty | 255 (Dormant) | none |
+
+The Overlay and the drawing could not be watched, so the drawing path was checked by reading the code:
+- **The view.** It holds only Chunks the simulation sends, within render distance (3 Chunk layers each way) of the focus's layer, cut off at the vertical limits (`ChunkBox::around`, `render_distance_stops_at_a_planets_own_vertical_limits`). With the focus at y ≥ 352 (layer 11), no layer at or below 7 is in reach, so the view holds nothing.
+- **Clouds.** A cloud volume is built only for a Chunk in the view, and sits in that Chunk's own box (`volume_centre`).
+- **Fog and haze.** The view fog and the Atmosphere's haze take the eye Cell from the view, which reads `None` above y = 255, so there is no fog there.
+
+Nothing in that path keeps pace with the camera.
+
+**Class: (a), the Active Region chase, by design.** Steam stays Dormant until the Active Region reaches it. Then it rises to the region's top, 30–40 m above the focus, and rises again each time the region moves up. It stops for good at y = 255. Once the focus is above about y = 280, the region is empty and the Steam is frozen there. From y ≈ 352 up, it lies beyond render distance and nothing is drawn. So no simulation or drawing fault was found, and no test for (b) or (c) was needed.
+
+**What is not explained.** Steam seen *at* y ≈ 400 is not explained: nothing in the code can store or draw a Cell there. Most likely the Steam rose ahead of the player up to y = 255, and the readout was read later in the climb. If it happens again, turn on the Element Overlay and read the debug panel's Active Region: that tells a drawn cloud from a real Cell.
+
+**Found in passing.** Once the Active Region reached the top layer, the old escape drained about 13.8 t of gas in 75 Ticks. Of that, only about 16 kg was Steam; the rest was mostly the Atmosphere's own gas. Sealing the ceiling stops that too.
+
+### Deviations from the plan
+
+- **The retired key.** `SettingsFile` reads `gas_escape_fraction` as an `f64`, not an `Option<f64>`. RON reads an `Option` only as `Some(…)`, unless the `implicit_some` extension is on, and older files wrote a bare number.
+  - `SettingsFile` also reads under the name `SimSettings`. ron checks a struct name written in the file against serde's name, so a file that writes `SimSettings(…)` still reads.
+  - Test 4 covers both.
+- **The shaft's Tick limit.** `rising_gas_gathers_under_the_ceiling` runs up to 5,000 Ticks, not 2,000. The shaft comes to rest after 3,637 Ticks, falling 7 g per Cell from 1,671 g at y = 224 to 1,454 g at y = 255: 0.25 × 7 g / 2 open faces rounds down to nothing. The test pins that profile.
+- **Tests the plan didn't list.** These also used the stat or the escape:
+  - `gas_escapes_through_a_planets_own_ceiling_and_is_counted_as_lost` (`planet_limits.rs`) became `gas_stays_under_a_planets_own_ceiling_and_keeps_every_gram`.
+  - `gas_on_the_world_floor_never_leaves_through_it` (`active_region.rs`) lost its stat assertion. `Invariants` already checks Mass.
+  - In `crates/worldgen/tests`, `determinism.rs` and `checkpoint.rs` drop the stat, and `generation.rs` drops its assertion on it.
+- **The save format round-trip.** `tests/world_store.rs` still round-trips a nonzero `mass_lost_to_space_grams` through the save format, because older saves may hold one and the format must still read it.
+- **Older saves.** Copies of both of the user's saves, "sdssdsaads" and "survival", open and restore with the new code. Both had saved 0 g lost to space.
+
+### Still to do
+
+- The in-game check in **Done when** needs someone at the game.
+- The README row stays open until that check passes.

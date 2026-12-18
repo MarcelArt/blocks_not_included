@@ -22,13 +22,12 @@ fn reloaded_with_denser_oxygen(elements: &ElementTable) -> ElementTable {
 
 /// The parts of `stats` that hold for the Active Region alone. A restored simulation hasn't
 /// loaded the untouched Dormant Chunks yet, so it counts fewer of them, and less total Mass.
-fn active_stats(stats: SimStats) -> (u64, usize, usize, usize, u64) {
+fn active_stats(stats: SimStats) -> (u64, usize, usize, usize) {
     (
         stats.tick_count,
         stats.active_chunks,
         stats.awake_chunks,
         stats.settled_chunks,
-        stats.mass_lost_to_space_grams,
     )
 }
 

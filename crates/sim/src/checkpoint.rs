@@ -42,7 +42,8 @@ pub struct Checkpoint {
     pub placement_chunks: [u32; 3],
     /// How many Ticks have run.
     pub tick_count: u64,
-    /// The Mass that gas has lost through the world's ceiling.
+    /// Retired. Gas no longer leaves the world (step 56). Always written as 0; a value read from
+    /// an older save is ignored. It stays so that the save layout doesn't change.
     pub mass_lost_to_space_grams: u64,
     /// Every Chunk stored in the Active Region, and every Dormant Chunk whose Cells differ from
     /// what the source generates. A Chunk of the Active Region that isn't listed holds nothing

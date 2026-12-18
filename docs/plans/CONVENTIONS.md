@@ -19,7 +19,7 @@ Your step file defines the task. This file holds the rules shared by the Sim San
 ## Invariants (simulation)
 
 - Every Cell holds exactly one Element. A Vacuum Cell has zero Mass, and every other Cell has at least 1 g.
-- A Tick never changes total Mass. The only exceptions are the ones a step names explicitly: god-tool Edits, and gas lost past the world ceiling.
+- A Tick never changes total Mass. The only exception is the one a step names explicitly: god-tool Edits. The world's ceiling is sealed, so no gas leaves through it (step 56).
 - No direction is favoured: a mirror-symmetric setup stays mirror-symmetric.
 - The same state and Tick count always produce the same result.
 
