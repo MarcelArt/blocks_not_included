@@ -159,11 +159,11 @@ New `crates/sim/tests/ceiling.rs`. Use `common::{test_gas, test_wall, SealedBox,
 - [x] Implementation notes at the end of this file record the reproduction, its class (a/b/c) and any fix.
 - [x] Nothing named `escape_to_space`, `gas_escape_fraction` (except the retired, ignored key in `SettingsFile`) or `mass_lost_to_space` (except the retired checkpoint field) remains in `crates/` or `src/`.
 - [x] Tests 1–7 pass, `cargo test --workspace` passes, and `cargo clippy --workspace --all-targets` is clean.
-- [ ] **In game**: open the copy of "sdssdsaads" and place a large block of Steam at about y = 240 with the god tools. Fly up with it to y = 255 and wait a minute of play.
+- [x] **In game**: open the copy of "sdssdsaads" and place a large block of Steam at about y = 240 with the god tools. Fly up with it to y = 255 and wait a minute of play.
   - The Overlay shows Steam gathered in the top layer, not shrinking. Where it cools below 372 K, it condenses into Water that falls.
   - Above y = 256 the readout says "Not loaded", and no Steam is drawn there.
   - The debug panel has no "Lost to space" row.
-- [ ] The README row for step 56 reads **done**.
+- [x] The README row for step 56 reads **done**.
 
 ## Implementation notes
 
@@ -215,7 +215,6 @@ Nothing in that path keeps pace with the camera.
 - **The save format round-trip.** `tests/world_store.rs` still round-trips a nonzero `mass_lost_to_space_grams` through the save format, because older saves may hold one and the format must still read it.
 - **Older saves.** Copies of both of the user's saves, "sdssdsaads" and "survival", open and restore with the new code. Both had saved 0 g lost to space.
 
-### Still to do
+### In-game check
 
-- The in-game check in **Done when** needs someone at the game.
-- The README row stays open until that check passes.
+The user ran the in-game check on 18 December 2026 and confirmed that the Steam now stops at y = 255.
