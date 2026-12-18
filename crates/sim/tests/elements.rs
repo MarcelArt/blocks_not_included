@@ -265,6 +265,53 @@ fn dig_ticks_outside_1_to_1000_is_rejected() {
 }
 
 #[test]
+fn loose_is_false_when_left_out() {
+    let text = file(&[
+        element("Rock", "Solid", ""),
+        element("Gravel", "Solid", "loose: true"),
+    ]);
+    let elements = ElementTable::from_ron(&text).expect("the file is valid");
+
+    let loose = |name| elements.get(elements.id_of(name).expect("listed")).loose;
+
+    assert!(!loose("Rock"));
+    assert!(loose("Gravel"));
+    assert!(!Element::new("Rock").loose);
+    assert!(Element::new("Gravel").loose(true).loose);
+}
+
+#[test]
+fn only_a_solid_may_be_loose() {
+    for phase in ["Liquid", "Gas"] {
+        let text = file(&[element("Slurry", phase, "loose: true")]);
+
+        let error = rejection_naming("Slurry", &text);
+
+        assert_eq!(
+            error,
+            ElementError::LooseNotSolid {
+                element: "Slurry".into()
+            },
+            "{phase}"
+        );
+        assert!(error.to_string().contains("only a solid"), "{error}");
+    }
+}
+
+#[test]
+fn sand_is_the_only_loose_shipped_element() {
+    let elements = ElementTable::from_ron(SHIPPED_ELEMENTS).expect("the shipped file is valid");
+
+    let loose: Vec<&str> = elements
+        .iter()
+        .filter(|(_, element)| element.loose)
+        .map(|(_, element)| element.name.as_str())
+        .collect();
+
+    assert_eq!(loose, ["Sand"]);
+}
+
+#[test]
 fn only_diggable_solids_have_ticks_to_dig() {
     let granite = Element::new("Granite")
         .density(2_700.0)
@@ -645,7 +692,8 @@ fn shipped_viscosities() {
 fn a_table_written_as_an_elements_file_reads_back_identical() {
     let shipped = ElementTable::from_ron(SHIPPED_ELEMENTS).expect("the shipped file is valid");
     // The shipped Elements, then one with a Density whose shortest decimal form needs all nine
-    // digits, a tint, a Viscosity, a dig time, and both Transitions, so every field is written.
+    // digits, a tint, a Viscosity, a dig time, and both Transitions, and a Loose solid, so every
+    // field is written.
     let mut table = ElementTable::new();
     for (_, element) in shipped.iter().skip(1) {
         table.add(element.clone());
@@ -663,10 +711,19 @@ fn a_table_written_as_an_elements_file_reads_back_identical() {
             .low(252.15, "Ice")
             .high(380.15, "Steam"),
     );
+    table.add(
+        Element::new("Gravel")
+            .density(1_800.0)
+            .specific_heat(0.84)
+            .conductivity(0.4)
+            .loose(true),
+    );
 
     let read = ElementTable::from_ron(&table.to_ron()).expect("the written table is valid");
 
     assert_eq!(read, table);
+    let gravel = read.get(read.id_of("Gravel").expect("Gravel is listed"));
+    assert!(gravel.loose);
     let brine = read.get(read.id_of("Brine").expect("Brine is listed"));
     assert_eq!(brine.density.to_bits(), awkward_density.to_bits());
 }

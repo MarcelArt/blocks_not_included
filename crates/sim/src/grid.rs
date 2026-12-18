@@ -21,6 +21,8 @@
 //! to near the Planet's size. So the quick lookup covers the Active Region's own box, by local
 //! address, and finds a Chunk there by any of its addresses.
 
+use std::collections::BTreeSet;
+
 use rayon::prelude::*;
 
 use crate::bounds::Bounds;
@@ -377,11 +379,26 @@ pub(crate) fn change_chunks<T: Send>(
 }
 
 /// Overwrites every Cell listed in `writes`, by its canonical address, each of which must lie in
-/// a stored Chunk, and marks each Chunk in which a Cell changed touched. No Cell may be listed
+/// the Active Region, and marks each Chunk in which a Cell changed touched. No Cell may be listed
 /// twice.
+///
+/// A Chunk holding nothing but Vacuum isn't stored until something enters it, so a write into one
+/// stores it first, awake.
 pub(crate) fn write_cells(chunks: &mut ActiveChunks, writes: Vec<(CellPos, Cell)>) {
     if writes.is_empty() {
         return;
+    }
+    let entered: BTreeSet<ChunkPos> = writes
+        .iter()
+        .map(|&(pos, _)| ChunkPos::of(pos))
+        .filter(|chunk| !chunks.contains_key(chunk))
+        .collect();
+    for chunk in entered {
+        debug_assert!(
+            chunks.region.contains(chunk),
+            "{chunk:?} lies beyond the Active Region's sealed edge"
+        );
+        chunks.insert(chunk, Chunk::new());
     }
     let layout = Layout::new(chunks);
     let mut sorted: Vec<Vec<(usize, Cell)>> = (0..layout.len()).map(|_| Vec::new()).collect();

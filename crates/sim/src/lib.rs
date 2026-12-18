@@ -15,6 +15,7 @@ mod heat;
 mod inventory;
 pub use inventory::{Arrangement, DigHold, HOTBAR_SLOTS, INVENTORY_SLOTS, Inventory};
 mod liquid;
+mod loose;
 mod phase_transition;
 mod physiology;
 mod player_displacement;

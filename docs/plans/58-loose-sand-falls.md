@@ -147,8 +147,8 @@ New `crates/sim/tests/loose.rs`:
 
 ## Done when
 
-- [ ] Sand ships Loose, and `loose` is documented in `assets/elements.ron`.
-- [ ] Tests 1–12 pass, `cargo test --workspace` passes, and `cargo clippy --workspace --all-targets` is clean.
+- [x] Sand ships Loose, and `loose` is documented in `assets/elements.ron`.
+- [x] Tests 1–12 pass, `cargo test --workspace` passes, and `cargo clippy --workspace --all-targets` is clean.
 - [ ] With the debug panel open, "Last Tick took" in a busy area isn't visibly higher than before this step. The pass visits only Loose Cells.
 - [ ] **In game** (new Sandbox World):
   - Build a 3-high stack of Sand on Granite, then dig the Granite. The whole stack drops one Cell per Tick until it lands.
@@ -156,3 +156,27 @@ New `crates/sim/tests/loose.rs`:
   - Sand placed on a pool of Magma rests on top.
   - Standing under the stack when it falls leaves you inside it. You can walk out, and while your head is buried, the readout shows "Holding breath".
 - [ ] The README row for step 58 reads **done**.
+
+## Implementation notes
+
+### What was checked, and how
+
+- **Tests.** Tests 1–12 pass, plus one the plan didn't list: `a_loose_cell_falls_into_a_chunk_of_nothing_but_vacuum` (`loose.rs`). `only_a_solid_may_be_loose` checks a gas as well as a liquid. `loose_is_false_when_left_out` also checks the builder. `cargo test --workspace` passes, 537 tests, and `cargo clippy --workspace --all-targets` reports no warnings.
+- **Tick time.** The pass plans only for Loose Cells (`Grid::plan` keeps a Cell only if its Element is Loose), so it costs a scan of each awake Chunk, like every other pass. `cargo bench -p worldgen --bench tick` was run twice on the commit before this step and twice with it, on the shipped Elements, which have no Sand in generated terrain yet. The runs overlap: busy 174 and 98 ms before, 102 and 105 ms after; settled 59.8 and 59.5 ms before, 64.7 and 48.4 ms after; at rest 93 and 96 µs before, 100 and 76 µs after. Run-to-run noise on this machine is about ±20%, larger than any cost the pass adds. The in-game "Last Tick took" check is still open.
+- **Not checked.** This session couldn't drive the game window, so none of the **In game** checks were tried.
+
+### Deviations from the plan
+
+- **`write_cells` stores a Chunk of nothing but Vacuum before writing into it** (`grid.rs`), as `transfer::apply` already did for Mass. Such a Chunk isn't stored until something enters it, and the plan's sketch would have panicked ("only stored Chunks are written") the first time Sand fell into one, such as open sky or an empty Chunk under a ledge. `a_loose_cell_falls_into_a_chunk_of_nothing_but_vacuum` pins it, and panics without the change.
+- **Test 7 uses the Chunk border between y = −1 and y = 0**, not y = 31 and 32. The default Active Region around the origin spans Chunk layers −1 and 0, so y = 32 lies outside it.
+- **Runs step up and down with plain `offset`**, as `swap_layers` does, not `Cells::neighbour`. y never wraps (`Bounds::step`), so a vertical step from a canonical address stays canonical.
+- **The rejection quotes the name**, `"Slurry" is Loose, but only a solid can be`, like every other `ElementError` message.
+
+### Surprises
+
+- **A World saved between steps 57 and 58 keeps still Sand in a development build.** A save stores its Element table as RON text without `loose`, so its Sand reads back as not Loose. A development build restores a World with its own table (`RulesPolicy::AsSaved`), so placed Sand in such a World never falls. A release build refuses the save, since its table differs from the shipped one, and step 59 makes older Worlds incompatible anyway.
+
+### Still to do
+
+- The **In game** checks in **Done when**, including "Last Tick took", need someone at the game.
+- The README row stays open until those checks pass.

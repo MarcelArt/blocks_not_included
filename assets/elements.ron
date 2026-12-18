@@ -8,6 +8,9 @@
 // when left out, makes a liquid spread sideways more slowly and stop in a thicker layer; it never
 // slows falling. `dig_ticks`, from 1 to 1000 and 20 when left out, is how many Ticks a Survival
 // player digs to take a whole Cell of a solid. Other Phases, and Bedrock, are never dug.
+// `loose: true` makes a solid Loose: a Cell of it falls one Cell per Tick into gas, Vacuum or a
+// less dense liquid below it, and rests on anything else. It never slides sideways. Only solids
+// may be Loose; it is false when left out.
 //
 // Below `low.temperature_k` an Element becomes `low.into`; above `high.temperature_k` it becomes
 // `high.into`. A `low` target is in the same or a more condensed Phase, a `high` target in the
@@ -155,6 +158,8 @@
             specific_heat: 0.83,
             conductivity: 0.27,
             dig_ticks: 5,
+            // Falls through air and Water (1000 kg/m³), and rests on Magma (2600 kg/m³).
+            loose: true,
             high: Some((temperature_k: 1500.0, into: "Magma")),
         ),
         (

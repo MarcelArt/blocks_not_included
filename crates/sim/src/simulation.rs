@@ -10,7 +10,7 @@ use crate::region::{ActiveRegion, Placement};
 use crate::settings::{SettingsError, SimSettings};
 use crate::settled::TickStart;
 use crate::transfer::FACES;
-use crate::{gas, heat, liquid, phase_transition};
+use crate::{gas, heat, liquid, loose, phase_transition};
 
 /// Simulated time covered by one Tick.
 pub(crate) const TICK_SECONDS: f32 = 0.2;
@@ -555,9 +555,10 @@ impl Simulation {
         }
     }
 
-    /// Advances the Active Region by one Tick: heat, then gas, then liquid, then Phase
-    /// Transitions. Dormant Chunks don't change. No Mass leaves the world: its ceiling is sealed,
-    /// so gas that rises to the top layer gathers there (`gas.rs`).
+    /// Advances the Active Region by one Tick: heat, then gas, then liquid, then Loose solids
+    /// falling into the room liquid left, then Phase Transitions. Dormant Chunks don't change.
+    /// No Mass leaves the world: its ceiling is sealed, so gas that rises to the top layer
+    /// gathers there (`gas.rs`).
     pub fn tick(&mut self) {
         let threads = self.threads;
         let pool = self.pool.get_or_insert_with(|| {
@@ -574,6 +575,7 @@ impl Simulation {
             heat::conduct(chunks, elements, settings.conduction_multiplier);
             gas::flow(chunks, elements, ticks, settings);
             liquid::flow(chunks, elements, ticks, settings);
+            loose::fall(chunks, elements);
             phase_transition::transform(chunks, elements);
             start.settle(chunks, settings);
         });

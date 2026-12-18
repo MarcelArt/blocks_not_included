@@ -144,6 +144,11 @@ pub struct Element {
     /// 20 when left out. Other Phases, and Bedrock, are never dug, whatever it says.
     #[serde(default = "default_dig_ticks")]
     pub dig_ticks: u32,
+    /// Whether this solid is Loose (`CONTEXT.md`): not held in place, so a Cell of it falls
+    /// whenever the Cell below holds gas, Vacuum or a liquid less dense than it. It never slides
+    /// sideways. Only solids may be Loose; `false` when left out.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub loose: bool,
     /// Below `low.temperature_k` this Element becomes `low.into`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub low: Option<Transition>,
@@ -172,9 +177,9 @@ impl Element {
         ((f64::from(self.density) * 1000.0).round() as u32).max(1)
     }
 
-    /// A new grey, untinted solid with no Density, heat capacity, conductivity or Phase
-    /// Transitions, a Viscosity of 1 and a dig time of 20 Ticks; set those with the builder
-    /// methods.
+    /// A new grey, untinted solid that isn't Loose, with no Density, heat capacity, conductivity
+    /// or Phase Transitions, a Viscosity of 1 and a dig time of 20 Ticks; set those with the
+    /// builder methods.
     pub fn new(name: impl Into<String>) -> Self {
         Self {
             name: name.into(),
@@ -186,6 +191,7 @@ impl Element {
             tint: 0.0,
             viscosity: 1.0,
             dig_ticks: default_dig_ticks(),
+            loose: false,
             low: None,
             high: None,
         }
@@ -233,6 +239,13 @@ impl Element {
     /// How many Ticks a Survival player digs to take a whole Cell of this solid, from 1 to 1000.
     pub fn dig_ticks(mut self, ticks: u32) -> Self {
         self.dig_ticks = ticks;
+        self
+    }
+
+    /// Whether this solid is Loose, so a Cell of it falls into gas, Vacuum or a lighter liquid
+    /// below it. Only solids may be Loose.
+    pub fn loose(mut self, loose: bool) -> Self {
+        self.loose = loose;
         self
     }
 
@@ -316,6 +329,10 @@ pub enum ElementError {
     /// A listed Element is in the vacuum Phase, which belongs to the built-in Vacuum alone
     /// (`CONTEXT.md`).
     VacuumPhase {
+        element: String,
+    },
+    /// A Loose Element (step 58) isn't a solid: only solids may be Loose.
+    LooseNotSolid {
         element: String,
     },
     /// A replacement table (step 15) lacks an Element of the current one, which Cells may hold:
@@ -414,6 +431,9 @@ impl fmt::Display for ElementError {
                 f,
                 "{element:?} is in the vacuum Phase, which only the built-in Vacuum may be"
             ),
+            Self::LooseNotSolid { element } => {
+                write!(f, "{element:?} is Loose, but only a solid can be")
+            }
             Self::MissingElement { element } => write!(
                 f,
                 "{element:?} is gone, but Cells may hold it: Elements can be appended, but not \
@@ -441,6 +461,7 @@ static SEALED_EDGE: Element = Element {
     tint: 0.0,
     viscosity: 1.0,
     dig_ticks: 20,
+    loose: false,
     low: None,
     high: None,
 };
@@ -553,8 +574,8 @@ impl ElementTable {
         Ok(())
     }
 
-    /// Rules 1 and 5, the ranges of tint, Viscosity and dig time, and the vacuum Phase rule, for one
-    /// listed Element.
+    /// Rules 1 and 5, the ranges of tint, Viscosity and dig time, the vacuum Phase rule, and the rule
+    /// that only solids are Loose, for one listed Element.
     fn validate_properties<'a>(
         &self,
         id: ElementId,
@@ -573,6 +594,9 @@ impl ElementTable {
         }
         if element.phase == Phase::Vacuum {
             return Err(ElementError::VacuumPhase { element: name() });
+        }
+        if element.loose && element.phase != Phase::Solid {
+            return Err(ElementError::LooseNotSolid { element: name() });
         }
         // Each check holds only for an in-range number, so NaN fails all of them.
         for (property, value, in_range) in [
