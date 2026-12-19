@@ -4,9 +4,9 @@
 //! The simulation runs on a thread of its own, at 5 Ticks per second, so these tests wait in real
 //! time, with generous timeouts.
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -907,5 +907,246 @@ fn survival_completion_and_queued_placements_are_atomic_in_captures() {
     assert_eq!(
         captured_cell(&saved, CellPos::new(2, 0, 0)),
         Some(Cell::VACUUM)
+    );
+}
+
+/// The Chunk whose generation [`GatedSource`] holds up: far beyond render distance, so only an
+/// Edit there loads it.
+const GATED: ChunkPos = ChunkPos::new(40, 0, 0);
+
+/// A world of Vacuum, except that generating the Chunk at [`GATED`] waits for the gate to open.
+struct GatedSource {
+    gate: Mutex<mpsc::Receiver<()>>,
+}
+
+impl ChunkSource for GatedSource {
+    fn generate(&self, chunk: ChunkPos) -> Vec<Cell> {
+        if chunk == GATED {
+            // A closed gate's sender is gone once the test ends; either way, carry on.
+            self.gate.lock().unwrap().recv().ok();
+        }
+        VacuumSource.generate(chunk)
+    }
+}
+
+/// An app with `elements` over a [`GatedSource`], with the clock stopped before any Tick, and
+/// the gate's opener.
+fn gated_app(elements: ElementTable) -> (App, mpsc::Sender<()>) {
+    let (open, gate) = mpsc::channel();
+    let source = GatedSource {
+        gate: Mutex::new(gate),
+    };
+    let start = SimStart::fresh(elements, SimSettings::default(), Box::new(source));
+    (paused_app(app_starting(start)), open)
+}
+
+/// Holds the simulation thread up inside an Edit that loads the [`GATED`] Chunk, until the gate
+/// opens. Commands sent meanwhile queue behind it, so a `Step` sent next runs its Tick with every
+/// command sent after it already waiting: the first of them arrive partway through that Tick.
+fn hold_up(app: &App) {
+    send(
+        app,
+        SimCommand::Edit(Edit::Dig {
+            pos: GATED.origin(),
+        }),
+    );
+}
+
+/// Where the gas is released in the mid-Tick tests: open Vacuum on every side.
+const RELEASE: CellPos = CellPos::new(3, 3, 3);
+
+/// What [`RELEASE`] holds once 100,000 g of gas there has spread for one Tick: six open faces,
+/// each Vacuum neighbour with six of its own, so 100,000 g × 0.25 / 6 = 4,166 g goes to each
+/// side, and 100,000 − 6 × 4,166 = 75,004 g stays.
+fn released_after_one_tick(gas: ElementId) -> (Cell, Cell) {
+    let cell = |mass_grams| Cell {
+        element: gas,
+        mass_grams,
+        temperature_k: 300.0,
+    };
+    (cell(75_004), cell(4_166))
+}
+
+fn release(gas: ElementId) -> SimCommand {
+    SimCommand::Edit(Edit::Place {
+        pos: RELEASE,
+        cell: Cell {
+            element: gas,
+            mass_grams: 100_000,
+            temperature_k: 300.0,
+        },
+    })
+}
+
+#[test]
+fn an_edit_queued_behind_a_step_takes_part_in_that_tick() {
+    let (elements, gas) = rock_and_gas();
+    let (mut app, gate) = gated_app(elements);
+    let before = tick(&app);
+
+    hold_up(&app);
+    send(&app, SimCommand::Step);
+    send(&app, release(gas));
+    gate.send(()).unwrap();
+    update_until(&mut app, "the Step's Tick", |app| tick(app) > before);
+
+    // The Edit applied after the heat stage, so the gas spread in that same Tick.
+    let (stays, beside) = released_after_one_tick(gas);
+    let view = app.world().resource::<WorldView>();
+    assert_eq!(view.cell(RELEASE), Some(stays));
+    assert_eq!(view.cell(CellPos::new(4, 3, 3)), Some(beside));
+}
+
+#[test]
+fn a_capture_holds_back_edits_sent_after_it_until_the_tick_ends() {
+    let (elements, rock) = tiny_elements();
+    let (mut app, gate) = gated_app(elements);
+    let placed = rock_cell(rock);
+    // A Cell of the same Chunk, so the Chunk's Cells are in every capture.
+    send(
+        &app,
+        SimCommand::Edit(Edit::Place {
+            pos: CellPos::new(4, 5, -7),
+            cell: placed,
+        }),
+    );
+    let before = tick(&app);
+    let later = CellPos::new(3, 5, -7);
+
+    hold_up(&app);
+    send(&app, SimCommand::Step);
+    let answer = app.world().resource::<SimBridge>().capture();
+    send(
+        &app,
+        SimCommand::Edit(Edit::Place {
+            pos: later,
+            cell: placed,
+        }),
+    );
+    gate.send(()).unwrap();
+    let captured = answer.recv_timeout(TIMEOUT).expect("the capture arrives");
+
+    // Taken once the Step's Tick had ended, and before the Edit sent after it.
+    assert_eq!(captured.checkpoint.tick_count, before + 1);
+    assert_eq!(captured_cell(&captured, later), Some(Cell::VACUUM));
+    update_until(&mut app, "the later Edit shows up", |app| {
+        app.world().resource::<WorldView>().cell(later) == Some(placed)
+    });
+}
+
+#[test]
+fn a_focus_sent_mid_tick_holds_back_no_edit_and_moves_the_active_region_after_the_tick() {
+    let (elements, gas) = rock_and_gas();
+    let (mut app, gate) = gated_app(elements);
+    let before = tick(&app);
+    let far = CellPos::new(200, 0, 0);
+
+    hold_up(&app);
+    send(&app, SimCommand::Step);
+    send(&app, SimCommand::Focus(far));
+    send(&app, release(gas));
+    gate.send(()).unwrap();
+    update_until(&mut app, "the Step's Tick", |app| tick(app) > before);
+
+    // The gas spread in that Tick, so the Edit applied mid-Tick, inside the Active Region as it
+    // stood before the focus moved: around the origin, not around x = 200.
+    let (stays, _) = released_after_one_tick(gas);
+    assert_eq!(
+        app.world().resource::<WorldView>().cell(RELEASE),
+        Some(stays)
+    );
+    update_until(&mut app, "the Active Region follows the focus", |app| {
+        app.world()
+            .resource::<WorldView>()
+            .active_region()
+            .is_some_and(|region| region.contains(ChunkPos::of(far)))
+    });
+}
+
+#[test]
+fn a_completed_dig_lets_gas_into_the_dug_cell_in_the_same_tick() {
+    use blocks_not_included::player::raycast::Hit;
+    use blocks_not_included::sim_bridge::{SurvivalAim, SurvivalState};
+    let mut elements = ElementTable::new();
+    let ice = elements.add(Element::new("Ice").density(900.0).specific_heat(1.0));
+    let gas = elements.add(
+        Element::new("TestGas")
+            .phase(Phase::Gas)
+            .density(1.0)
+            .specific_heat(1.0),
+    );
+    let mut sim = sim::Simulation::new(elements.clone());
+    let ice_cell = Cell {
+        element: ice,
+        mass_grams: 1000,
+        temperature_k: 260.0,
+    };
+    let dug = CellPos::new(2, 0, 0);
+    sim.set(dug, ice_cell);
+    // Gas directly above the Cell to dig, walled in with Ice on its other five sides.
+    let pocket = CellPos::new(2, 1, 0);
+    sim.set(
+        pocket,
+        Cell {
+            element: gas,
+            mass_grams: 10_000,
+            temperature_k: 260.0,
+        },
+    );
+    for wall in [(1, 1, 0), (3, 1, 0), (2, 2, 0), (2, 1, 1), (2, 1, -1)] {
+        sim.set(CellPos::new(wall.0, wall.1, wall.2), ice_cell);
+    }
+    let head = CellPos::new(0, 0, 0);
+    let saved = SimCapture {
+        sandbox_body: Default::default(),
+        daylight: Default::default(),
+        survival: Some(SurvivalState::new(head)),
+        checkpoint: sim.checkpoint(),
+        elements,
+        settings: Default::default(),
+        generation: None,
+    };
+    let mut app = app_starting(SimStart::restored(saved, Box::new(VacuumSource)).unwrap());
+    send(
+        &app,
+        SimCommand::Body {
+            life: 0,
+            contacts: sim::BodyContacts {
+                head,
+                immersed: vec![sim::BodyContact::new(head, 1.0)],
+                support: vec![],
+            },
+        },
+    );
+    send(
+        &app,
+        SimCommand::DigHeld {
+            life: 0,
+            aim: Some(SurvivalAim {
+                origin: Vec3::splat(0.5),
+                direction: Vec3::X,
+                hit: Hit {
+                    cell: IVec3::new(2, 0, 0),
+                    normal: IVec3::NEG_X,
+                },
+            }),
+        },
+    );
+    update_until(&mut app, "the Ice is carried", |app| {
+        app.world()
+            .resource::<SimReport>()
+            .survival
+            .is_some_and(|state| state.inventory.slots[0].is_some())
+    });
+
+    // The dig completed before the Tick's stages, so the gas spread into the dug Cell in that
+    // same Tick: the pocket has one open face, the dug Cell six, so 10,000 g × 0.25 / 6 = 416 g.
+    assert_eq!(
+        app.world().resource::<WorldView>().cell(dug),
+        Some(Cell {
+            element: gas,
+            mass_grams: 416,
+            temperature_k: 260.0,
+        })
     );
 }

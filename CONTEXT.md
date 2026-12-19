@@ -120,7 +120,7 @@ One step of the simulation on its fixed clock. Ticks are independent of the fram
 _Avoid_: frame, update
 
 **Edit**:
-A change the player makes to one Cell with a god tool (place, dig, or shift temperature), applied between Ticks. Edits are the named exception to Mass conservation.
+A change the player makes to one Cell with a god tool (place, dig, or shift temperature). It applies as soon as no phenomenon is moving matter: between Ticks, or partway through one. Edits are the named exception to Mass conservation.
 
 **Overlay**:
 A view the player can toggle that colours Cells by a single property (Element, temperature or Mass) in place of their normal appearance.

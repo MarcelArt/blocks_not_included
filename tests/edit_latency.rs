@@ -1,9 +1,10 @@
 //! How long a Sandbox Edit takes from [`SimBridge::send`] to [`WorldView`], in the World of seed
 //! 42 with the shipped Elements and settings, as `cargo run` opens it.
 //!
-//! The simulation handles commands between Ticks, so an Edit sent during a Tick waits for it.
-//! This measures that wait once render distance has loaded. It depends on the machine and on
-//! what else runs, so it is ignored by default:
+//! The simulation applies Edits between Ticks and between the stages of a Tick (ADR 0008), so an
+//! Edit sent during a Tick waits for the stage in progress. This measures that wait once render
+//! distance has loaded. It depends on the machine and on what else runs, so it is ignored by
+//! default:
 //!
 //! ```text
 //! cargo test --test edit_latency -- --ignored --nocapture
@@ -12,6 +13,9 @@
 //! In the game, Bevy's own threads compete with the simulation's, and a Tick takes about twice
 //! as long as here. `EDIT_LATENCY_BUSY_THREADS=5` spins that many threads alongside, which comes
 //! close to that on an 8-thread machine.
+//!
+//! On a quiet machine, the slowest Edit takes under 25 ms. With busy threads, the median is under
+//! 15 ms and the 90th percentile under 50 ms (`docs/plans/67-bridge-edits-mid-tick.md`).
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -76,8 +80,9 @@ fn wait_for_render_distance(app: &mut App) {
     }
 }
 
-/// Spins `EDIT_LATENCY_BUSY_THREADS` threads, if set, until the returned flag is raised.
-fn busy_threads() -> Arc<AtomicBool> {
+/// Spins `EDIT_LATENCY_BUSY_THREADS` threads, if set, until the returned flag is raised, and
+/// says how many.
+fn busy_threads() -> (Arc<AtomicBool>, usize) {
     let stop = Arc::new(AtomicBool::new(false));
     let count: usize = std::env::var("EDIT_LATENCY_BUSY_THREADS")
         .ok()
@@ -92,7 +97,7 @@ fn busy_threads() -> Arc<AtomicBool> {
             }
         });
     }
-    stop
+    (stop, count)
 }
 
 fn percentile(sorted: &[f64], fraction: f64) -> f64 {
@@ -102,7 +107,7 @@ fn percentile(sorted: &[f64], fraction: f64) -> f64 {
 #[test]
 #[ignore = "timing: run on its own with --ignored --nocapture"]
 fn an_edit_reaches_the_world_view_well_within_a_tick() {
-    let busy = busy_threads();
+    let (busy, busy_count) = busy_threads();
     let mut app = app();
     wait_for_render_distance(&mut app);
     let granite = shipped_elements().id_of("Granite").expect("Granite ships");
@@ -148,13 +153,18 @@ fn an_edit_reaches_the_world_view_well_within_a_tick() {
     latencies_ms.sort_by(f64::total_cmp);
     let report = app.world().resource::<SimReport>();
     let median = percentile(&latencies_ms, 0.5);
+    let p90 = percentile(&latencies_ms, 0.9);
+    let max = latencies_ms[SAMPLES - 1];
     println!(
-        "send→view over {SAMPLES} Edits: median {median:.1} ms, 90th percentile {:.1} ms, \
-         max {:.1} ms; latest Tick took {:.1} ms with {} active Chunks",
-        percentile(&latencies_ms, 0.9),
-        latencies_ms[SAMPLES - 1],
+        "send→view over {SAMPLES} Edits: median {median:.1} ms, 90th percentile {p90:.1} ms, \
+         max {max:.1} ms; latest Tick took {:.1} ms with {} active Chunks",
         report.tick_duration.as_secs_f64() * 1_000.0,
         report.stats.active_chunks,
     );
-    assert!(median < 30.0, "median {median:.1} ms");
+    if busy_count == 0 {
+        assert!(max < 25.0, "max {max:.1} ms");
+    } else {
+        assert!(median < 15.0, "median {median:.1} ms");
+        assert!(p90 < 50.0, "90th percentile {p90:.1} ms");
+    }
 }

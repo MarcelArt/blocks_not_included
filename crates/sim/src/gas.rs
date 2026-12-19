@@ -1,7 +1,8 @@
 //! Gas flow: rules 1–6 of `docs/plans/02-gas-flow.md`.
 //!
 //! Each Tick runs three passes, in this order: layering (rule 4), Displacement (rule 5), then
-//! spreading into Vacuum and evening out (rules 2 and 3). Every pass plans all of its moves from
+//! spreading into Vacuum and evening out (rules 2 and 3). They make two of the Tick's stages
+//! (ADR 0008): [`layer_and_displace`], then [`spread`]. Every pass plans all of its moves from
 //! the state at its own start and then applies them together, the way heat does. Moved Mass
 //! mixes its heat into whatever it joins (rule 1). Only gas and Vacuum Cells take part, so gas
 //! never enters a solid or a liquid (rule 6). Liquids push gas aside in liquid flow instead
@@ -49,8 +50,9 @@ use crate::transfer::{
     swap_layers,
 };
 
-/// Moves gas Mass for one Tick.
-pub(crate) fn flow(
+/// Rules 4 and 5: layering by Density, then Displacement. The first of gas's two stages of a
+/// Tick; [`spread`] is the second.
+pub(crate) fn layer_and_displace(
     chunks: &mut ActiveChunks,
     elements: &ElementTable,
     tick: u64,
@@ -74,7 +76,6 @@ pub(crate) fn flow(
         )
     };
     displace(chunks, tick, pushes);
-    spread(chunks, elements, fraction, tick);
 }
 
 /// Whether gas `above` sinks through gas `below`: they are different gases, and `above` is
@@ -128,11 +129,18 @@ fn layers(cells: &impl Cells, elements: &ElementTable, a: CellPos, b: CellPos) -
 }
 
 /// Rules 2 and 3: every gas Cell moves part of its Mass into each Vacuum face neighbour, and
-/// toward each emptier face neighbour holding the same gas.
+/// toward each emptier face neighbour holding the same gas. The second of gas's two stages of a
+/// Tick, after [`layer_and_displace`].
 ///
 /// A Vacuum Cell becomes only one Element per Tick: when different gases reach it at once, the
 /// one offering the most grams wins, and the others' offers are withdrawn.
-fn spread(chunks: &mut ActiveChunks, elements: &ElementTable, fraction: f64, tick: u64) {
+pub(crate) fn spread(
+    chunks: &mut ActiveChunks,
+    elements: &ElementTable,
+    tick: u64,
+    settings: &SimSettings,
+) {
+    let fraction = settings.gas_evening_out_fraction;
     let planned = {
         let grid = Grid::new(chunks);
         grid.plan_by_chunk(

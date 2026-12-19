@@ -165,3 +165,31 @@ Shared decisions:
 | [63 Give solids per-face, full-colour tiles](63-per-face-solid-tiles.md) | Grass has its own top and side tiles over Dirt. Side tiles stand upright, and the atlas holds 17 bands within the GPU's texture limit. | 57 | done |
 | [64 Draw the new solid tiles](64-solid-tile-art.md) | All 13 new solids have finished, seamless pixel-art tiles, identifiable in a greyscale capture. | 63 | done |
 | [65 Make molten metals glow like Magma](65-molten-metal-glow.md) | Pools and rain of Molten Copper, Iron and Gold glow and light their surroundings, each in its own tint. | 57 | done · in-game check pending |
+
+## Edits that land mid-Tick
+
+Agreed in conversation after measuring how long a player Edit takes to reach the screen. In the Sandbox World of seed 42, an Edit that arrived while a Tick ran waited for the rest of that Tick: up to 100–200 ms under the game's own load.
+
+Two fixes landed first, without a plan step, in commit `ebb143e`:
+- The report after every Tick no longer adds up every loaded Cell's Mass. Each Chunk keeps a running total.
+- The canonical-address check on every neighbour step no longer divides. It had cost the dev build a third of its gas time.
+
+Together they took the Tick from ~67 ms to ~55 ms on a quiet machine. Under load, the median wait fell from 119 ms to 6–37 ms, but the slowest Edits still waited about a whole Tick. [tests/edit_latency.rs](../../tests/edit_latency.rs) measures it (ignored by default; run it with `--ignored --nocapture`). These steps let Edits apply between a Tick's stages, so none waits for more than one stage. Step 66 changes `crates/sim`, and step 67 the game.
+
+Shared decisions:
+
+- **Edit** in [CONTEXT.md](../../CONTEXT.md) now applies "between Ticks, or partway through one". The decision and its trade-offs are in [ADR 0008](../adr/0008-edits-apply-partway-through-a-tick.md), which amends [ADR 0003](../adr/0003-bevy-free-background-sim.md).
+- **Stages.** A Tick runs in five stages: heat; gas layering and Displacement; gas spreading; liquid; then Loose solids, Phase Transitions and settling. The longest is about 13 ms on a quiet machine. `Simulation::tick()` runs all five and gives the same result as before.
+- **Commands mid-Tick.** Edit, PlaceCarried, DigHeld, Body, SelectHotbar, ArrangeInventory, PlacementMass and LoadAround apply between stages. Focus is recorded, and the Active Region follows it once the Tick ends. Every other command waits for the Tick to end and holds back everything sent after it, so a capture still holds every Edit sent before it and none after.
+- **What the game receives.** The edited Chunk, as it stands mid-Tick, partly ahead of its neighbours until the Tick's own update arrives.
+- **Survival digs** complete before the Tick's stages, so the dug Cell reaches the game as the Tick starts.
+- **Acceptance.** On a quiet machine, the slowest Edit takes under 25 ms. With `EDIT_LATENCY_BUSY_THREADS=5`, the median is under 15 ms and the 90th percentile under 50 ms. Both are measured by hand, not in CI.
+- **Deferred:**
+  - Generating Chunks off the simulation thread. While render distance loads after a World opens, each Chunk takes ~13 ms (up to 35 ms) between commands.
+  - Splitting liquid into more stages.
+  - Sending the game every Chunk changed so far in the Tick, or only the Cells an Edit changed.
+
+| Step | Observable result | Needs | Status |
+|---|---|---|---|
+| [66 Run a Tick in stages](66-tick-in-stages.md) | `Simulation::begin_tick` and `advance_tick` run a Tick five stages at a time. Gas placed after the heat stage spreads in that same Tick, and `tick()` gives the same Cells as before. | — | done |
+| [67 Apply Edits between a Tick's stages](67-bridge-edits-mid-tick.md) | Placing and digging while walking shows no pause. The slowest Edit reaches the view in under 25 ms on a quiet machine, and a finished Survival dig lets gas in during the same Tick. | 66 | done · in-game check pending |

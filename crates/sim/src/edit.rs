@@ -3,8 +3,8 @@
 use crate::cell::{Cell, CellPos};
 use crate::element::ElementId;
 
-/// One change the player makes to one Cell, applied between Ticks with
-/// [`Simulation::apply`](crate::Simulation::apply).
+/// One change the player makes to one Cell, applied between Ticks, or between two stages of a
+/// Tick, with [`Simulation::apply`](crate::Simulation::apply).
 ///
 /// Edits are god tools, so they create and destroy matter: they are the named exception to the
 /// rule that total Mass never changes.

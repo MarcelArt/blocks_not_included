@@ -30,6 +30,12 @@
 //! before each one. A Tick that overruns is followed by the next one at once, but missed Ticks
 //! are never made up.
 //!
+//! It also handles commands partway through a Tick, between its stages (ADR 0008): those that
+//! change only Cells, the Survival player's Inventory or body, or the thread's own records
+//! ([`SimCommand::applies_mid_tick`]). It sends the game the Chunks they changed straight away,
+//! as they stand mid-Tick. The first other command waits for the Tick to end, and so does every
+//! command sent after it, so commands are still handled in the order they were sent.
+//!
 //! Render distance holds about a thousand Chunks, which take seconds to generate. So the thread
 //! loads them between Ticks, one at a time and nearest the focus first, rather than holding up
 //! the clock.
@@ -100,7 +106,10 @@ impl Default for SandboxBody {
 }
 
 /// What the game asks of the simulation thread. The thread handles commands in the order they
-/// were sent, and every pending one before each Tick.
+/// were sent: every pending one before each Tick, and those [`applies_mid_tick`] names also
+/// between a Tick's stages.
+///
+/// [`applies_mid_tick`]: SimCommand::applies_mid_tick
 #[derive(Clone, Debug)]
 pub enum SimCommand {
     /// Applies an Edit. One to a Planet's floor is refused, as [`Simulation::apply`] refuses
@@ -172,6 +181,36 @@ pub enum SimCommand {
     /// Ends the simulation thread. [`SimBridge`] sends this itself when the World closes or the
     /// app exits.
     Shutdown,
+}
+
+impl SimCommand {
+    /// Whether the simulation thread handles this between two stages of a Tick (ADR 0008).
+    /// These change only Cells, the Survival player's Inventory or body, or the thread's own
+    /// records. The focus is recorded, and the Active Region follows it once the Tick ends. Any
+    /// other command waits for the Tick to end, and so does everything sent after it.
+    fn applies_mid_tick(&self) -> bool {
+        match self {
+            SimCommand::Edit(_)
+            | SimCommand::PlaceCarried { .. }
+            | SimCommand::DigHeld { .. }
+            | SimCommand::Body { .. }
+            | SimCommand::SelectHotbar { .. }
+            | SimCommand::ArrangeInventory { .. }
+            | SimCommand::PlacementMass { .. }
+            | SimCommand::LoadAround { .. }
+            | SimCommand::Focus(_) => true,
+            SimCommand::Console(..)
+            | SimCommand::Pause
+            | SimCommand::Resume
+            | SimCommand::Step
+            | SimCommand::ReplaceElements(_)
+            | SimCommand::ReplaceSettings(_)
+            | SimCommand::Capture(_)
+            | SimCommand::Freeze(_)
+            | SimCommand::Unfreeze
+            | SimCommand::Shutdown => false,
+        }
+    }
 }
 
 /// How many Chunks around a centre Chunk are within render distance, along each side: a box
@@ -1084,6 +1123,12 @@ struct SimThread {
     to_show: VecDeque<ChunkPos>,
     /// The Active Region as the game was last told it.
     region_sent: Option<ActiveRegion>,
+    /// The first command that arrived partway through a Tick and must wait for it to end.
+    /// Nothing sent after it is handled until it has been.
+    held: Option<SimCommand>,
+    /// The focus last sent partway through a Tick, which the Active Region follows once the Tick
+    /// ends.
+    pending_focus: Option<CellPos>,
 }
 
 /// How long the simulation thread waits for a command.
@@ -1145,6 +1190,8 @@ impl SimThread {
             shown: HashSet::new(),
             to_show: VecDeque::new(),
             region_sent: None,
+            held: None,
+            pending_focus: None,
         }
     }
 
@@ -1166,21 +1213,47 @@ impl SimThread {
         }
     }
 
-    /// Waits for a command, unless there is other work to do, then handles every pending one.
-    /// Breaks once the thread should end.
+    /// Waits for a command, unless there is other work to do, then handles every pending one,
+    /// starting with any held back partway through a Tick. Breaks once the thread should end.
     fn handle_commands(&mut self) -> ControlFlow<()> {
-        let mut wait = if !self.to_show.is_empty() {
+        let mut wait = if self.held.is_some() || !self.to_show.is_empty() {
             Wait::No
         } else if self.paused || self.frozen {
             Wait::Indefinitely
         } else {
             Wait::Until(self.next_tick)
         };
-        while let Some(command) = self.receive(wait)? {
+        loop {
+            // A Step handled here runs a Tick, which may hold a command back: it goes before
+            // anything still in the channel.
+            let command = match self.held.take() {
+                Some(command) => command,
+                None => match self.receive(wait)? {
+                    Some(command) => command,
+                    None => break,
+                },
+            };
             self.handle(command)?;
             wait = Wait::No;
         }
         ControlFlow::Continue(())
+    }
+
+    /// Handles, in order, the commands that have arrived partway through a Tick and may apply
+    /// there, until one must wait for the Tick to end: it is held, with everything after it.
+    fn handle_mid_tick(&mut self) {
+        while self.held.is_none() {
+            // A disconnected channel ends the thread once the Tick is over.
+            let Ok(command) = self.commands.try_recv() else {
+                return;
+            };
+            if command.applies_mid_tick() {
+                // Only a Shutdown breaks, and it never applies mid-Tick.
+                let _ = self.handle(command);
+            } else {
+                self.held = Some(command);
+            }
+        }
     }
 
     /// The next command, if one comes while waiting as `wait` says. Breaks if the game's end of
@@ -1295,6 +1368,7 @@ impl SimThread {
                     self.body = Some(contacts);
                 }
             }
+            SimCommand::Focus(pos) if self.sim.is_mid_tick() => self.pending_focus = Some(pos),
             SimCommand::Focus(pos) => self.focus_on(pos),
             SimCommand::LoadAround { center, radius } => self.show_around(center, radius),
             SimCommand::Console(control, reply) => {
@@ -1502,15 +1576,28 @@ impl SimThread {
         }
     }
 
+    /// Runs a Tick stage by stage, handling the commands that may apply between two stages and
+    /// sending the game what they changed, then the player's turn and the report.
     fn tick(&mut self) {
         let started = Instant::now();
-        self.sim.tick();
-        self.advance_body();
+        // A dig that completes lands before the stages, so the game sees it as the Tick starts
+        // and the stages move matter into the dug Cell.
         self.advance_dig();
+        self.send_changed_chunks(None);
+        self.sim.begin_tick();
+        while !self.sim.advance_tick() {
+            self.handle_mid_tick();
+            self.send_changed_chunks(None);
+        }
+        self.advance_body();
         let tick_duration = started.elapsed();
         self.send_changed_chunks(None);
         self.last_tick_duration = tick_duration;
         self.report(tick_duration);
+        // As if it had arrived between this Tick and the next, where it would have waited before.
+        if let Some(pos) = self.pending_focus.take() {
+            self.focus_on(pos);
+        }
     }
 
     /// The Survival player's turn after a Tick, once the game has said what their body touches.

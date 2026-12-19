@@ -20,6 +20,32 @@ pub(crate) const TICK_SECONDS: f32 = 0.2;
 /// simulation keeps to a few threads of its own.
 const DEFAULT_THREADS: usize = 3;
 
+/// The stages of a Tick, in the order they run. Each one plans from the state at its own start
+/// and keeps every gram, so between two of them the simulation is in a valid state, and Edits may
+/// apply there (ADR 0008).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Stage {
+    Heat,
+    GasLayeringAndDisplacement,
+    GasSpreading,
+    Liquid,
+    LooseTransitionsAndSettling,
+}
+
+const STAGES: [Stage; 5] = [
+    Stage::Heat,
+    Stage::GasLayeringAndDisplacement,
+    Stage::GasSpreading,
+    Stage::Liquid,
+    Stage::LooseTransitionsAndSettling,
+];
+
+/// A Tick partway done: the Chunks awake as it began, and how many of its stages have run.
+struct TickInProgress {
+    start: TickStart,
+    stages_run: usize,
+}
+
 /// Where new Chunks come from: the world generator, or a test's own.
 pub trait ChunkSource: Send {
     /// The Cells of the Chunk at `chunk`, which the simulation has never loaded: `CHUNK_SIZE³` of
@@ -98,6 +124,8 @@ pub struct Simulation {
     threads: usize,
     /// The threads themselves, started by the first Tick.
     pool: Option<rayon::ThreadPool>,
+    /// The Tick begun and not yet finished, if any.
+    in_progress: Option<TickInProgress>,
 }
 
 impl Simulation {
@@ -148,6 +176,7 @@ impl Simulation {
             changed: BTreeSet::new(),
             threads: DEFAULT_THREADS,
             pool: None,
+            in_progress: None,
         };
         sim.move_region(placement.region(bounds));
         sim
@@ -219,6 +248,7 @@ impl Simulation {
             changed: BTreeSet::new(),
             threads: DEFAULT_THREADS,
             pool: None,
+            in_progress: None,
         };
         for (pos, listed) in checkpoint.chunks {
             if bounds
@@ -273,6 +303,7 @@ impl Simulation {
     ///
     /// [`take_changed_chunks`](Self::take_changed_chunks) doesn't affect it.
     pub fn checkpoint(&self) -> Checkpoint {
+        self.assert_between_ticks("checkpoint");
         let mut chunks = BTreeMap::new();
         for (&pos, chunk) in self.active.iter() {
             let listed = ChunkCheckpoint {
@@ -321,6 +352,7 @@ impl Simulation {
     /// Rejects settings that fail [`SimSettings::validate`], or whose Active Region is wider than
     /// the Planet along x or z, keeping the previous ones.
     pub fn set_settings(&mut self, settings: SimSettings) -> Result<(), SettingsError> {
+        self.assert_between_ticks("set_settings");
         settings.validate()?;
         if !self
             .bounds
@@ -367,6 +399,7 @@ impl Simulation {
     ///
     /// Like [`new`](Self::new), this doesn't [validate](ElementTable::validate) the table.
     pub fn replace_elements(&mut self, elements: ElementTable) -> Result<(), ElementError> {
+        self.assert_between_ticks("replace_elements");
         self.elements.check_replacement(&elements)?;
         self.elements = elements;
         for chunk in self.active.values_mut() {
@@ -399,6 +432,7 @@ impl Simulation {
     /// On a Planet, `pos` stays as it is, in continuous local coordinates, and the Active
     /// Region's box follows it there, across seams and laps.
     pub fn focus_on(&mut self, pos: CellPos) {
+        self.assert_between_ticks("focus_on");
         self.focus = pos;
         self.placement = self.placement.follow(pos);
         self.move_region(self.placement.region(self.bounds));
@@ -451,7 +485,9 @@ impl Simulation {
         }
     }
 
-    /// Applies `edit` straight away, and says whether it did. The game calls this between Ticks.
+    /// Applies `edit` straight away, and says whether it did. The game calls this between Ticks,
+    /// or between two stages of a Tick in progress ([`begin_tick`](Self::begin_tick)), where the
+    /// stages still to run see the change.
     /// Like [`set`](Self::set), an Edit to a Dormant Chunk takes effect once the Chunk is active.
     ///
     /// An Edit to a Planet's floor ([`Bounds::floor_y`]), by any address, is refused: nothing
@@ -554,37 +590,106 @@ impl Simulation {
         }
     }
 
-    /// Advances the Active Region by one Tick: heat, then gas, then liquid, then Loose solids
-    /// falling into the room liquid left, then Phase Transitions. Dormant Chunks don't change.
-    /// No Mass leaves the world: its ceiling is sealed, so gas that rises to the top layer
-    /// gathers there (`gas.rs`).
+    /// Advances the Active Region by one Tick: all its stages, with nothing in between (see
+    /// [`begin_tick`](Self::begin_tick)). Dormant Chunks don't change. No Mass leaves the world:
+    /// its ceiling is sealed, so gas that rises to the top layer gathers there (`gas.rs`).
     pub fn tick(&mut self) {
-        let threads = self.threads;
-        let pool = self.pool.get_or_insert_with(|| {
-            rayon::ThreadPoolBuilder::new()
-                .num_threads(threads)
-                .thread_name(|i| format!("sim-tick-{i}"))
-                .build()
-                .expect("the simulation's threads start")
+        self.begin_tick();
+        while !self.advance_tick() {}
+    }
+
+    /// Starts a Tick, recording which Chunks are awake as it begins. Run its stages with
+    /// [`advance_tick`](Self::advance_tick), in this order:
+    ///
+    /// 1. heat;
+    /// 2. gas layering and Displacement;
+    /// 3. gas spreading;
+    /// 4. liquid;
+    /// 5. Loose solids falling into the room liquid left, then Phase Transitions, then deciding
+    ///    which Chunks are Settled.
+    ///
+    /// Until the last one finishes, the Tick is in progress. Between two stages, Cells may change
+    /// through [`apply`](Self::apply), [`set`](Self::set), [`place_solid`](Self::place_solid) and
+    /// [`exhale`](Self::exhale): the change wakes its Chunk, and the stages still to run see it.
+    /// [`checkpoint`](Self::checkpoint), [`focus_on`](Self::focus_on),
+    /// [`set_settings`](Self::set_settings) and [`replace_elements`](Self::replace_elements)
+    /// panic.
+    ///
+    /// # Panics
+    ///
+    /// If a Tick is in progress already.
+    pub fn begin_tick(&mut self) {
+        assert!(
+            !self.is_mid_tick(),
+            "a Tick begins once the one before it has finished"
+        );
+        let pool = thread_pool(&mut self.pool, self.threads);
+        let (chunks, settings) = (&mut self.active, &self.settings);
+        let start = pool.install(|| TickStart::record(chunks, settings));
+        self.in_progress = Some(TickInProgress {
+            start,
+            stages_run: 0,
         });
+    }
+
+    /// Runs the next stage of the Tick in progress, and says whether that finished the Tick. Once
+    /// it has, the Tick count has risen by one, and every Chunk the Tick changed is listed for
+    /// [`take_changed_chunks`](Self::take_changed_chunks).
+    ///
+    /// # Panics
+    ///
+    /// If no Tick is in progress.
+    pub fn advance_tick(&mut self) -> bool {
+        let progress = self
+            .in_progress
+            .as_mut()
+            .expect("advance_tick runs a stage of a Tick that has begun");
+        let stage = STAGES[progress.stages_run];
+        progress.stages_run += 1;
+        let pool = thread_pool(&mut self.pool, self.threads);
         let chunks = &mut self.active;
         let (elements, settings, ticks) = (&self.elements, &self.settings, self.ticks);
-        pool.install(|| {
-            let start = TickStart::record(chunks, settings);
-            heat::conduct(chunks, elements, settings.conduction_multiplier);
-            gas::flow(chunks, elements, ticks, settings);
-            liquid::flow(chunks, elements, ticks, settings);
-            loose::fall(chunks, elements);
-            phase_transition::transform(chunks, elements);
-            start.settle(chunks, settings);
-        });
-        self.changed.extend(
-            chunks
-                .iter()
-                .filter(|(_, chunk)| chunk.touched)
-                .map(|(&pos, _)| pos),
+        match stage {
+            Stage::Heat => pool.install(|| {
+                heat::conduct(chunks, elements, settings.conduction_multiplier);
+            }),
+            Stage::GasLayeringAndDisplacement => pool.install(|| {
+                gas::layer_and_displace(chunks, elements, ticks, settings);
+            }),
+            Stage::GasSpreading => pool.install(|| gas::spread(chunks, elements, ticks, settings)),
+            Stage::Liquid => pool.install(|| liquid::flow(chunks, elements, ticks, settings)),
+            Stage::LooseTransitionsAndSettling => {
+                let TickInProgress { start, .. } =
+                    self.in_progress.take().expect("a Tick is in progress");
+                pool.install(|| {
+                    loose::fall(chunks, elements);
+                    phase_transition::transform(chunks, elements);
+                    start.settle(chunks, settings);
+                });
+                self.changed.extend(
+                    chunks
+                        .iter()
+                        .filter(|(_, chunk)| chunk.touched)
+                        .map(|(&pos, _)| pos),
+                );
+                self.ticks += 1;
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Whether a Tick has begun and not yet finished.
+    pub fn is_mid_tick(&self) -> bool {
+        self.in_progress.is_some()
+    }
+
+    /// Panics if a Tick is in progress: `what` runs only between Ticks.
+    fn assert_between_ticks(&self, what: &str) {
+        assert!(
+            !self.is_mid_tick(),
+            "{what} is called between Ticks, not partway through one"
         );
-        self.ticks += 1;
     }
 
     /// Makes `region` the Active Region. Chunks leaving it become Dormant, and Chunks entering it
@@ -718,4 +823,15 @@ impl Simulation {
         };
         Some(chunks.entry(chunk).or_insert_with(Chunk::new))
     }
+}
+
+/// The threads a Tick is split across, started the first time they are needed.
+fn thread_pool(pool: &mut Option<rayon::ThreadPool>, threads: usize) -> &rayon::ThreadPool {
+    pool.get_or_insert_with(|| {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .thread_name(|i| format!("sim-tick-{i}"))
+            .build()
+            .expect("the simulation's threads start")
+    })
 }
