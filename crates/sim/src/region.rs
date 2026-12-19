@@ -37,8 +37,9 @@ use crate::bounds::Bounds;
 use crate::cell::CellPos;
 use crate::chunk::{CHUNK_SIZE, ChunkPos};
 
-/// The y of the sandbox's bottom layer of Cells. The floor beneath it is sealed.
-pub const WORLD_BOTTOM_Y: i32 = -1024;
+/// The y of the sandbox's bottom layer of Cells, 128 Cells below y = 0: 4 Chunk layers of
+/// ground under the surface. The floor beneath it is sealed.
+pub const WORLD_BOTTOM_Y: i32 = -128;
 
 /// The y just above the sandbox's top layer of Cells. The ceiling above it is sealed: gas in the
 /// top layer stays there.

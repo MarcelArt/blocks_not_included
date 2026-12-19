@@ -97,7 +97,7 @@ fn the_generated_terrain_is_pinned_to_the_rules_revision() {
             fingerprint(hash, &generator.generate(chunk))
         });
 
-    assert_eq!((worldgen::RULES_REVISION, hash), (2, 0x2db2_82ec_ade3_9fe9));
+    assert_eq!((worldgen::RULES_REVISION, hash), (3, 0xe047_33c7_3db6_fc54));
 }
 
 #[test]
@@ -117,7 +117,7 @@ fn the_saved_planets_terrain_is_pinned_to_the_rules_revision() {
             fingerprint(hash, &generator.generate(chunk))
         });
 
-    assert_eq!((worldgen::RULES_REVISION, hash), (2, 0xef76_df5f_5ee5_6db4));
+    assert_eq!((worldgen::RULES_REVISION, hash), (3, 0x48f9_6ef5_3b1f_d9ae));
 }
 
 #[test]
@@ -211,6 +211,7 @@ fn going_down_the_average_temperature_of_solid_cells_rises_with_every_chunk_laye
     for y in (BOTTOM_CHUNK_Y..TOP_CHUNK_Y).rev() {
         let (mut sum_k, mut count) = (0.0_f64, 0_u32);
         for (x, z) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+            // Magma is a liquid, so the band at 1600 K never counts.
             for cell in generator.generate(ChunkPos::new(x, y, z)) {
                 if is_solid(&cell) {
                     sum_k += f64::from(cell.temperature_k);
@@ -218,16 +219,17 @@ fn going_down_the_average_temperature_of_solid_cells_rises_with_every_chunk_laye
                 }
             }
         }
-        // Layers of sky, and the Magma floor, hold no solid Cells.
+        // Layers of sky hold no solid Cells.
         if count > 0 {
             layers.push((y, sum_k / f64::from(count)));
         }
     }
 
-    // The ground spans 1024 Cells below y = 0 (32 layers), less the floor layer, plus whatever
-    // the hills above y = 0 add.
+    // The ground spans 128 Cells below y = 0, which is 4 layers, plus whatever the hills above
+    // y = 0 add. The bottom layer, holding the Perlite shell and Granite over the Magma band,
+    // must still be warmer than the one above it.
     assert!(
-        layers.len() >= 31,
+        layers.len() >= 4,
         "only {} layers hold solids",
         layers.len()
     );
@@ -243,16 +245,40 @@ fn going_down_the_average_temperature_of_solid_cells_rises_with_every_chunk_laye
 }
 
 #[test]
-fn the_bottom_chunk_layer_is_magma() {
+fn the_bottom_of_the_sandbox_is_magma_under_a_perlite_shell_with_gaps() {
     let elements = shipped_elements();
     let magma = elements.id_of("Magma").unwrap();
+    let perlite = elements.id_of("Perlite").unwrap();
     let generator = generator(5);
+    let size = CHUNK_SIZE as i32;
+    let (mut covered, mut open) = (0_u32, 0_u32);
     for (x, z) in [(0, 0), (-1, 3), (17, -40), (-200, -9)] {
         let chunk = ChunkPos::new(x, BOTTOM_CHUNK_Y, z);
-        for cell in generator.generate(chunk) {
-            assert_eq!(cell.element, magma, "{chunk:?} holds {cell:?}");
+        let origin = chunk.origin();
+        assert_eq!(origin.y, -128);
+        let cells = generator.generate(chunk);
+        // Cells are listed a layer at a time, x fastest, then z.
+        let at =
+            |dx: i32, y: i32, dz: i32| cells[(((y - origin.y) * size + dz) * size + dx) as usize];
+        for (dx, dz) in (0..size).flat_map(|dx| (0..size).map(move |dz| (dx, dz))) {
+            // Without a floor, the band fills the bottom 8 layers, −128 to −121.
+            for y in -128..=-121 {
+                assert_eq!(at(dx, y, dz).element, magma, "{chunk:?}, ({dx}, {y}, {dz})");
+            }
+            // The shell, −120 to −118, is whole or, in a gap, not there at all.
+            let perlite_cells = (-120..=-118)
+                .filter(|&y| at(dx, y, dz).element == perlite)
+                .count();
+            match perlite_cells {
+                3 => covered += 1,
+                0 => open += 1,
+                _ => panic!("{chunk:?}, ({dx}, {dz}): {perlite_cells} of the shell's 3 Cells"),
+            }
         }
     }
+    // Most of the shell is whole, and somewhere among these 4096 columns it has a gap.
+    assert!(open > 0, "no gaps in {covered} columns");
+    assert!(covered > 4 * open, "{open} columns open, {covered} covered");
 }
 
 #[test]
@@ -314,8 +340,8 @@ fn generated_cells_keep_the_invariants() {
 #[test]
 fn the_first_tick_of_a_freshly_generated_fully_active_region_makes_no_phase_transition() {
     let elements = shipped_elements();
-    // Near the surface; around the depth where Water pockets give way to Steam (about 70 Cells
-    // down); and on the floor, where Granite gives way to Magma.
+    // Near the surface; around the depth where Water pockets give way to Steam (about 43 Cells
+    // down); and on the floor, where Granite gives way to the Perlite shell over the Magma band.
     let planet = worldgen::FIRST_PLANET_BOUNDS;
     let sandbox = |focus| (focus, None);
     // And on the first Planet: astride its corner, near the surface, and on its floor, astride the
@@ -362,9 +388,9 @@ fn underground_there_are_oxygen_caves_and_pockets_of_water_steam_carbon_dioxide_
     let elements = shipped_elements();
     let generator = generator(9);
     let mut grams_by_element: HashMap<&str, u64> = HashMap::new();
-    // Below y = -40, the lowest the surface reaches, down to just above the floor.
-    for y in (BOTTOM_CHUNK_Y + 1)..-2 {
-        for (x, z) in [(0, 0), (5, -3), (-11, 8)] {
+    // All four underground Chunk layers, from y = −128 up to −1.
+    for y in BOTTOM_CHUNK_Y..0 {
+        for (x, z) in [(0, 0), (5, -3), (-11, 8), (40, 17), (-63, -50), (90, 2)] {
             for cell in generator.generate(ChunkPos::new(x, y, z)) {
                 *grams_by_element
                     .entry(&elements.get(cell.element).name)
@@ -372,8 +398,8 @@ fn underground_there_are_oxygen_caves_and_pockets_of_water_steam_carbon_dioxide_
             }
         }
     }
-    // Water deeper than about 70 Cells is past its boiling point, 373.15 K, so it comes out as
-    // Steam; shallower Water stays Water.
+    // Water deeper than about 43 Cells, (373.15 − 288) / 2, is past its boiling point, so it
+    // comes out as Steam; shallower Water stays Water.
     for name in ["Oxygen", "Water", "Steam", "Carbon Dioxide", "Hydrogen"] {
         assert!(
             grams_by_element.get(name).is_some_and(|&grams| grams > 0),
@@ -390,12 +416,12 @@ fn a_generator_names_every_element_the_layout_needs_that_the_table_lacks() {
     }
 
     let Err(missing) = Generator::new(1, &elements) else {
-        panic!("built a generator without Magma, Carbon Dioxide or Hydrogen");
+        panic!("built a generator without Magma, Perlite, Carbon Dioxide or Hydrogen");
     };
 
     let mut names = missing.names.clone();
     names.sort_unstable();
-    assert_eq!(names, ["Carbon Dioxide", "Hydrogen", "Magma"]);
+    assert_eq!(names, ["Carbon Dioxide", "Hydrogen", "Magma", "Perlite"]);
     let message = missing.to_string();
     for name in names {
         assert!(message.contains(name), "{message:?} doesn't name {name}");
@@ -408,6 +434,16 @@ fn a_generator_names_every_element_the_layout_needs_that_the_table_lacks() {
 /// swapped pair of periods shows.
 fn uneven_planet() -> Bounds {
     Bounds::wrapped(4, 6)
+        .with_vertical_limits(-1024, 256)
+        .with_floor()
+}
+
+/// A Planet the first one's size, 16 Chunks around, but with its floor 1024 Cells down. Caves and
+/// pockets depend on how far around a Planet is, not on how deep it goes, so this one has the
+/// first Planet's, with far more ground below y = −64 to count them in than the first Planet's 52
+/// layers of Cells above its shell.
+fn deep_first_planet() -> Bounds {
+    Bounds::wrapped(16, 16)
         .with_vertical_limits(-1024, 256)
         .with_floor()
 }
@@ -452,6 +488,24 @@ impl Planet {
 
     fn name(&self, pos: CellPos) -> &str {
         &self.elements.get(self.cell(pos).element).name
+    }
+
+    /// Whether the Perlite shell covers the column at `x`, `z`, where its 3 Cells would start at
+    /// `y`: all three are Perlite, or, in a gap, none is, and none is Magma either.
+    fn shell_covers(&self, x: i32, y: i32, z: i32) -> bool {
+        let names: Vec<&str> = (y..y + 3)
+            .map(|y| self.name(CellPos::new(x, y, z)))
+            .collect();
+        match names[..] {
+            ["Perlite", "Perlite", "Perlite"] => true,
+            _ if !names
+                .iter()
+                .any(|&name| ["Perlite", "Magma"].contains(&name)) =>
+            {
+                false
+            }
+            _ => panic!("({x}, {y}..{}, {z}) holds {names:?}", y + 3),
+        }
     }
 
     /// The y of the highest Cell at `x`, `z` that isn't gas: the surface, unless a cave breaks
@@ -615,8 +669,9 @@ impl Likeness {
 }
 
 /// Chunks of a Planet, by their canonical addresses: beside the corner and each seam, half a lap
-/// away, and deep underground. All lie in Chunk layer −2 or below, y = −33 and down, so each holds
-/// ground whatever the seed: the surface never lies below y = −40.
+/// away, and in the first Planet's bottom layer, over its floor. All lie in Chunk layer −2 or
+/// below, y = −33 and down, so each holds ground whatever the seed: the surface never lies below
+/// y = −40.
 fn planet_chunks(bounds: Bounds) -> Vec<ChunkPos> {
     let [around_x, around_z] = bounds.wrap_chunks().unwrap().map(|chunks| chunks as i32);
     let (last_x, last_z) = (around_x - 1, around_z - 1);
@@ -626,18 +681,20 @@ fn planet_chunks(bounds: Bounds) -> Vec<ChunkPos> {
         ChunkPos::new(last_x, -2, 1),
         ChunkPos::new(1, -2, last_z),
         ChunkPos::new(around_x / 2, -3, around_z / 2),
-        ChunkPos::new(2, -12, 3),
+        ChunkPos::new(2, -4, 3),
     ]
 }
 
 #[test]
-fn the_first_planet_is_16_chunks_around_from_a_floor_at_y_minus_1024_up_to_256() {
+fn the_first_planet_is_16_chunks_around_from_a_floor_at_y_minus_128_up_to_256() {
     assert_eq!(
         worldgen::FIRST_PLANET_BOUNDS,
         Bounds::wrapped(16, 16)
-            .with_vertical_limits(-1024, 256)
+            .with_vertical_limits(-128, 256)
             .with_floor()
     );
+    // −128 / 32 = −4 up to 256 / 32 − 1 = 7: 12 Chunk layers.
+    assert_eq!(worldgen::FIRST_PLANET_BOUNDS.chunk_layers(), -4..=7);
     // 16 Chunks of 32 Cells: 512 m around along x and z, as the prototype Planet is. The vertical
     // limits are the sandbox's.
     assert_eq!(
@@ -717,7 +774,7 @@ fn another_seed_gives_another_planet() {
 }
 
 #[test]
-fn a_planets_floor_is_bedrock_that_conducts_no_heat_and_never_transitions_under_the_magma_band() {
+fn a_planets_floor_is_bedrock_under_eight_cells_of_magma_at_1600_k_and_a_perlite_shell() {
     let planet = Planet::new(13, worldgen::FIRST_PLANET_BOUNDS);
     // At the corner, beside each seam, half a lap away, and by addresses a lap or more away.
     for (x, z) in [
@@ -729,51 +786,171 @@ fn a_planets_floor_is_bedrock_that_conducts_no_heat_and_never_transitions_under_
         (-1, 3),
         (700, -20),
     ] {
-        let floor = CellPos::new(x, -1024, z);
+        let floor = CellPos::new(x, -128, z);
         assert_eq!(planet.name(floor), "Bedrock", "{floor:?}");
         // Bedrock's Density is 3000 kg/m³, so a 1 m³ Cell holds 3,000 kg = 3,000,000 g.
         assert_eq!(planet.cell(floor).mass_grams, 3_000_000, "{floor:?}");
-        // The rest of the bottom Chunk layer, y = −1023 to −993, is the deep Magma band.
-        for y in -1023..=-993 {
+        // Above the floor, 8 Cells of Magma, y = −127 to −120, at 1600 K whatever the depth.
+        for y in -127..=-120 {
             let pos = CellPos::new(x, y, z);
             assert_eq!(planet.name(pos), "Magma", "{pos:?}");
+            assert_eq!(planet.cell(pos).temperature_k, 1600.0, "{pos:?}");
         }
+        // Then 3 Cells of Perlite, y = −119 to −117, unless the column lies in a gap.
+        planet.shell_covers(x, -119, z);
+        // And the ground over the shell is neither.
+        let above = CellPos::new(x, -116, z);
+        assert!(
+            !["Magma", "Perlite"].contains(&planet.name(above)),
+            "{above:?} is {}",
+            planet.name(above)
+        );
     }
     let bedrock = planet
         .elements
-        .get(planet.cell(CellPos::new(0, -1024, 0)).element);
+        .get(planet.cell(CellPos::new(0, -128, 0)).element);
     assert_eq!(bedrock.phase, Phase::Solid);
     assert_eq!(bedrock.conductivity, 0.0);
     assert_eq!((&bedrock.low, &bedrock.high), (&None, &None));
 }
 
 #[test]
-fn the_floor_and_the_magma_band_follow_a_planets_own_bottom() {
-    let deep = Bounds::wrapped(3, 5).with_vertical_limits(-2048, 128);
-    let shallow = Bounds::wrapped(3, 5).with_vertical_limits(-256, 128);
-    let (deep_floor, shallow_floor) = (deep.with_floor(), shallow.with_floor());
+fn the_band_and_the_shell_follow_a_planets_own_bottom() {
+    let deep = Bounds::wrapped(3, 5).with_vertical_limits(-256, 128);
+    // The band 255 Cells down, under a surface within 40 Cells of y = 0, would be at most
+    // 288 + 2 × 295 = 878 K on the gradient: far below Magma's freezing point of 1400 K. At
+    // 1600 K, whatever its depth, it comes out as Magma.
+    let with_floor = Planet::new(14, deep.with_floor());
+    // Without a floor, the band reaches the bottom layer: −256 up to −249, 8 Cells.
+    let without_floor = Planet::new(14, deep);
+    for (planet, band, shell_bottom_y) in [
+        (&with_floor, -255..=-248, -247),
+        (&without_floor, -256..=-249, -248),
+    ] {
+        // Along a row of 96 columns, all the way round the Planet along x.
+        let mut covered = 0;
+        for x in 0..96 {
+            for y in band.clone() {
+                let pos = CellPos::new(x, y, 70);
+                assert_eq!(planet.name(pos), "Magma", "{pos:?}");
+            }
+            covered += usize::from(planet.shell_covers(x, shell_bottom_y, 70));
+        }
+        assert!(
+            covered > 72,
+            "the shell covers only {covered} of 96 columns"
+        );
+    }
     for (x, z) in [(0, 0), (95, 159), (40, 70)] {
         let at = |y| CellPos::new(x, y, z);
-
-        let planet = Planet::new(14, deep_floor);
-        assert_eq!(planet.name(at(-2048)), "Bedrock");
-        assert_eq!(planet.name(at(-2047)), "Magma");
-        assert_eq!(planet.name(at(-2017)), "Magma");
+        assert_eq!(with_floor.name(at(-256)), "Bedrock");
         // The first Planet's floor is ground here.
-        assert_ne!(planet.name(at(-1024)), "Bedrock");
-
-        // The band 255 Cells down, under a surface within 40 Cells of y = 0, is at most
-        // 288 + 1.2 × 295 = 642 K: far below Magma's freezing point of 1400 K, so it comes out as
-        // Igneous Rock, as the Phase Transition rules make it.
-        let planet = Planet::new(14, shallow_floor);
-        assert_eq!(planet.name(at(-256)), "Bedrock");
-        assert_eq!(planet.name(at(-255)), "Igneous Rock");
-        assert_eq!(planet.name(at(-225)), "Igneous Rock");
-
-        // Without a floor, the band reaches the bottom layer.
-        let planet = Planet::new(14, deep);
-        assert_eq!(planet.name(at(-2048)), "Magma");
+        assert_ne!(with_floor.name(at(-128)), "Bedrock");
     }
+}
+
+#[test]
+fn the_shell_has_gaps_a_few_cells_across_where_magma_meets_the_ground_or_a_cave() {
+    let elements = shipped_elements();
+    let [magma, perlite, oxygen] =
+        ["Magma", "Perlite", "Oxygen"].map(|name| elements.id_of(name).unwrap());
+    let generator = planet_generator(2026, worldgen::FIRST_PLANET_BOUNDS);
+    let size = CHUNK_SIZE as i32;
+    const AROUND: i32 = 512;
+    // Whether the shell is open, for every column of the Planet, by x then z; and how many
+    // Cells of open Magma lie under a cave.
+    let mut open = vec![false; (AROUND * AROUND) as usize];
+    let mut magma_under_caves = 0;
+    for (chunk_x, chunk_z) in (0..16).flat_map(|x| (0..16).map(move |z| (x, z))) {
+        let chunk = ChunkPos::new(chunk_x, BOTTOM_CHUNK_Y, chunk_z);
+        let origin = chunk.origin();
+        let cells = generator.generate(chunk);
+        let at =
+            |dx: i32, y: i32, dz: i32| cells[(((y - origin.y) * size + dz) * size + dx) as usize];
+        for (dx, dz) in (0..size).flat_map(|dx| (0..size).map(move |dz| (dx, dz))) {
+            let (x, z) = (origin.x + dx, origin.z + dz);
+            // Under a gap as anywhere, the band is whole, at 1600 K.
+            for y in -127..=-120 {
+                let cell = at(dx, y, dz);
+                assert_eq!(
+                    (cell.element, cell.temperature_k),
+                    (magma, 1600.0),
+                    "({x}, {y}, {z})"
+                );
+            }
+            let perlite_cells = (-119..=-117)
+                .filter(|&y| at(dx, y, dz).element == perlite)
+                .count();
+            assert!(
+                perlite_cells == 0 || perlite_cells == 3,
+                "({x}, {z}): {perlite_cells} of the shell's 3 Cells are Perlite"
+            );
+            open[(x * AROUND + z) as usize] = perlite_cells == 0;
+            magma_under_caves += u32::from(at(dx, -119, dz).element == oxygen);
+        }
+    }
+    let is_open =
+        |x: i32, z: i32| open[(x.rem_euclid(AROUND) * AROUND + z.rem_euclid(AROUND)) as usize];
+
+    // A few in a hundred columns are open: with seed 2026, 0.054 of them, in 136 holes. Most
+    // holes span 18 to 210 columns, 5 to 16 Cells across.
+    let open_columns = open.iter().filter(|&&open| open).count();
+    let share = open_columns as f64 / open.len() as f64;
+    assert!(
+        (0.03..=0.10).contains(&share),
+        "{share} of the shell is open"
+    );
+    // In holes a few Cells across, not scattered columns: most open columns have open neighbours
+    // on all four sides, 0.70 of them with seed 2026.
+    let inner = (0..AROUND)
+        .flat_map(|x| (0..AROUND).map(move |z| (x, z)))
+        .filter(|&(x, z)| is_open(x, z))
+        .filter(|&(x, z)| {
+            [(1, 0), (-1, 0), (0, 1), (0, -1)]
+                .iter()
+                .all(|(dx, dz)| is_open(x + dx, z + dz))
+        })
+        .count();
+    assert!(
+        inner * 2 > open_columns,
+        "only {inner} of {open_columns} open columns lie inside a hole"
+    );
+    // Here and there a cave runs over a gap, and Magma lies open on its floor: under 2017 Cells
+    // of cave with seed 2026.
+    assert!(magma_under_caves > 0, "no Magma lies open under a cave");
+
+    // Holes carry on across each seam as they do beside it: of the pairs of neighbouring columns
+    // where either is open, the share where both are.
+    let both_open = |pairs: &[ColumnPair]| {
+        let either = pairs
+            .iter()
+            .filter(|&&((x0, z0), (x1, z1))| is_open(x0, z0) || is_open(x1, z1));
+        let (either, both) = either.fold((0, 0), |(either, both), &((x0, z0), (x1, z1))| {
+            (
+                either + 1,
+                both + u32::from(is_open(x0, z0) && is_open(x1, z1)),
+            )
+        });
+        assert!(either >= 20, "only {either} pairs with a gap");
+        f64::from(both) / f64::from(either)
+    };
+    // Along both seams: x then x + 1 along every z, and z then z + 1 along every x.
+    let pairs = |xs: &[i32]| -> Vec<ColumnPair> {
+        (0..AROUND)
+            .flat_map(|i| {
+                xs.iter()
+                    .flat_map(move |&x| [((x, i), (x + 1, i)), ((i, x), (i, x + 1))])
+            })
+            .collect()
+    };
+    let across = both_open(&pairs(&[AROUND - 1]));
+    let beside = both_open(&pairs(&[AROUND - 3, 1]));
+    // 0.88 across and 0.72 beside, with seed 2026. Unrelated columns would both be open only as
+    // often as the shell is, about 0.05.
+    assert!(
+        across >= 0.7 * beside,
+        "gaps alike {across} across the seams, {beside} beside"
+    );
 }
 
 #[test]
@@ -784,6 +961,7 @@ fn only_a_planet_with_a_floor_needs_bedrock() {
         "Dirt",
         "Granite",
         "Magma",
+        "Perlite",
         "Water",
         "Carbon Dioxide",
         "Hydrogen",
@@ -854,7 +1032,7 @@ fn the_surface_and_the_dirt_continue_across_each_seam_and_the_corner() {
 
 #[test]
 fn caves_and_pockets_continue_across_each_seam_and_the_corner() {
-    for bounds in [worldgen::FIRST_PLANET_BOUNDS, uneven_planet()] {
+    for bounds in [deep_first_planet(), uneven_planet()] {
         let planet = Planet::new(2026, bounds);
         for seam in seam_pairs(bounds) {
             // Well below the Dirt, which is never deeper than 45 Cells below y = 0. The corner has
@@ -888,9 +1066,10 @@ fn caves_and_pockets_continue_across_each_seam_and_the_corner() {
 
 #[test]
 fn hills_caves_and_pockets_fill_a_planet_halfway_round_as_beside_its_seams() {
-    let planet = Planet::new(2026, worldgen::FIRST_PLANET_BOUNDS);
+    // The first Planet's hills, caves and pockets, with ground deep enough to count them in.
+    let planet = Planet::new(2026, deep_first_planet());
     // The share of Cells in caves and in pockets, over four columns of Chunks, from y = -65 down
-    // to -640: well below the Dirt, and above the deep ground hot enough to melt Granite.
+    // to -640: well below the Dirt.
     let shares = |chunk_xz: [(i32, i32); 4]| {
         let (mut caves, mut pockets, mut cells) = (0_u32, 0_u32, 0_u32);
         for (x, z) in chunk_xz {

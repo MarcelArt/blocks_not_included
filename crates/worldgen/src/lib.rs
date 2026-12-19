@@ -3,9 +3,10 @@
 //!
 //! Rolling hills around y = 0 under an Oxygen Atmosphere; a few Cells of Dirt over Granite that
 //! warms with depth, riddled with Oxygen-filled caves and small pockets of Water, Carbon Dioxide
-//! and Hydrogen; and a band of Magma at the bottom of the world. A Planet's terrain is the same,
-//! but repeats every lap along x and z, with no break at its seams, and a Planet with a floor has
-//! Bedrock under the Magma. The values are in `layout.rs`.
+//! and Hydrogen; and at the bottom of the world, a band of Magma at 1600 K under a shell of
+//! Perlite, which keeps the band's heat in. A Planet's terrain is the same, but repeats every lap
+//! along x and z, with no break at its seams, and a Planet with a floor has Bedrock under the
+//! Magma. The values are in `layout.rs`.
 //!
 //! Every Cell comes out already past any Phase Transition its temperature calls for
 //! (`transitions.rs`), and full: Density × 1 m³, which for a gas is roughly one atmosphere.
@@ -21,7 +22,8 @@ use std::fmt;
 use sim::{Bounds, CHUNK_SIZE, Cell, CellPos, ChunkPos, ChunkSource, ElementId, ElementTable};
 
 use layout::{
-    ATMOSPHERE_TEMPERATURE_K, Column, MAGMA_BAND_CELLS, Pocket, Terrain, ground_temperature,
+    ATMOSPHERE_TEMPERATURE_K, Column, MAGMA_BAND_CELLS, MAGMA_TEMPERATURE_K, PERLITE_SHELL_CELLS,
+    Pocket, Terrain, ground_temperature,
 };
 
 use transitions::Transitions;
@@ -33,7 +35,7 @@ use transitions::Transitions;
 /// with. Bump this whenever the same seed and Elements would generate different Cells; the test
 /// `the_generated_terrain_is_pinned_to_the_rules_revision` fails until you do. Changes that
 /// generate the same Cells, such as speeding the generator up, keep saves compatible.
-pub const RULES_REVISION: u32 = 2;
+pub const RULES_REVISION: u32 = 3;
 
 /// The gas that fills the Atmosphere of every generated world, by name.
 pub const ATMOSPHERE_GAS: &str = OXYGEN;
@@ -43,6 +45,7 @@ const OXYGEN: &str = "Oxygen";
 const DIRT: &str = "Dirt";
 const GRANITE: &str = "Granite";
 const MAGMA: &str = "Magma";
+const PERLITE: &str = "Perlite";
 const WATER: &str = "Water";
 const CARBON_DIOXIDE: &str = "Carbon Dioxide";
 const HYDROGEN: &str = "Hydrogen";
@@ -61,10 +64,13 @@ pub struct Generator {
     floor: Option<(i32, ElementId)>,
     /// The y just above the Magma band at the bottom of the world.
     magma_top_y: i32,
+    /// The y just above the Perlite shell over the Magma band.
+    perlite_top_y: i32,
     oxygen: ElementId,
     dirt: ElementId,
     granite: ElementId,
     magma: ElementId,
+    perlite: ElementId,
     water: ElementId,
     carbon_dioxide: ElementId,
     hydrogen: ElementId,
@@ -74,10 +80,10 @@ pub struct Generator {
 }
 
 /// How far the first generated Planet reaches (`docs/phase-3-plans.md`): 16 Chunks around along x
-/// and z, 512 Cells, as the prototype Planet is; and from a floor at y = −1024 up to y = 256, the
-/// sandbox's vertical limits ([`sim::WORLD_BOTTOM_Y`], [`sim::WORLD_TOP_Y`]).
+/// and z, 512 Cells, as the prototype Planet is; and from a Bedrock floor at y = −128 up to
+/// y = 256, the sandbox's vertical limits ([`sim::WORLD_BOTTOM_Y`], [`sim::WORLD_TOP_Y`]).
 pub const FIRST_PLANET_BOUNDS: Bounds = Bounds::wrapped(16, 16)
-    .with_vertical_limits(-1024, 256)
+    .with_vertical_limits(sim::WORLD_BOTTOM_Y, sim::WORLD_TOP_Y)
     .with_floor();
 
 impl Generator {
@@ -94,9 +100,10 @@ impl Generator {
     ///
     /// Around a Planet, the terrain repeats every lap along x and z, and joins up across the
     /// seams as it does anywhere else. The generator may be asked for a Chunk by any of its
-    /// addresses, and generates the same Cells for each. The Magma band lies in the bottom Chunk
-    /// layer within `bounds`, and a floor, if `bounds` have one, is Bedrock: it fills the bottom
-    /// layer of Cells at the temperature of the ground there, which Bedrock never conducts.
+    /// addresses, and generates the same Cells for each. A floor, if `bounds` have one, is
+    /// Bedrock: it fills the bottom layer of Cells at the temperature of the ground there, which
+    /// Bedrock never conducts. The Magma band lies just above the floor, or in the bottom layers
+    /// within `bounds` if there is none, and the Perlite shell just above the band.
     ///
     /// Fails if `elements` lacks any Element the layout uses, Bedrock included if `bounds` have a
     /// floor, naming every one it lacks.
@@ -112,15 +119,20 @@ impl Generator {
                 ElementId::VACUUM
             })
         };
+        // With a floor, the band starts just above it; without one, at the bottom layer.
+        let band_bottom_y = bounds.bottom_y() + i32::from(bounds.floor_y().is_some());
+        let magma_top_y = band_bottom_y + MAGMA_BAND_CELLS;
         let generator = Generator {
             terrain: Terrain::new(seed, bounds),
             bounds,
             floor: bounds.floor_y().map(|y| (y, find(BEDROCK))),
-            magma_top_y: bounds.bottom_y() + MAGMA_BAND_CELLS,
+            magma_top_y,
+            perlite_top_y: magma_top_y + PERLITE_SHELL_CELLS,
             oxygen: find(OXYGEN),
             dirt: find(DIRT),
             granite: find(GRANITE),
             magma: find(MAGMA),
+            perlite: find(PERLITE),
             water: find(WATER),
             carbon_dioxide: find(CARBON_DIOXIDE),
             hydrogen: find(HYDROGEN),
@@ -148,8 +160,9 @@ impl Generator {
     /// The Element the layout intends for the Cell at `pos`, in `column`, and its temperature.
     ///
     /// A floor is Bedrock wherever the surface lies. Above the surface is the Atmosphere. Below
-    /// it, the Magma band comes first, then caves, then the Dirt layer, and pockets only replace
-    /// the Granite under that.
+    /// it, the Magma band comes first, at its own temperature, then the Perlite shell, then caves,
+    /// then the Dirt layer, and pockets only replace the Granite under that. Caves never carve
+    /// into the band or the shell; in a gap in the shell, its Cells are ground like any other.
     fn intended(&self, pos: CellPos, column: &Column) -> (ElementId, f32) {
         let depth = column.surface_y - pos.y;
         if let Some((_, bedrock)) = self.floor.filter(|&(floor_y, _)| pos.y == floor_y) {
@@ -158,8 +171,11 @@ impl Generator {
         if depth < 0 {
             return (self.oxygen, ATMOSPHERE_TEMPERATURE_K);
         }
-        let element = if pos.y < self.magma_top_y {
-            self.magma
+        if pos.y < self.magma_top_y {
+            return (self.magma, MAGMA_TEMPERATURE_K);
+        }
+        let element = if pos.y < self.perlite_top_y && !column.shell_gap {
+            self.perlite
         } else if self.terrain.is_cave(column, pos.y, depth) {
             self.oxygen
         } else if depth < column.dirt_depth {

@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use common::*;
 use sim::{
     Bounds, CHUNK_SIZE, Cell, CellPos, ChunkPos, ChunkSource, Edit, Element, ElementId,
-    ElementTable, SimSettings, Simulation,
+    ElementTable, SimSettings, Simulation, WORLD_BOTTOM_Y,
 };
 
 const CHUNK_VOLUME: usize = CHUNK_SIZE * CHUNK_SIZE * CHUNK_SIZE;
@@ -114,7 +114,7 @@ fn a_cell_past_either_edge_wraps_to_the_other_and_keeps_its_y() {
         CellPos::new(5, 1, 9)
     );
     // A canonical address is its own.
-    let inside = CellPos::new(0, -1_024, 511);
+    let inside = CellPos::new(0, WORLD_BOTTOM_Y, 511);
     assert_eq!(PLANET.canonical_cell(inside), inside);
 }
 

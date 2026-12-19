@@ -13,9 +13,9 @@ Small blobs of ore, a few Cells across, replace Granite underground. Each ore ha
 | Coal Ore | −50 to +30 | common |
 | Copper Ore | −80 to −10 | uncommon |
 | Iron Ore | −110 to −30 | uncommon |
-| Gold Ore | −120 to −80 | rare |
+| Gold Ore | −116 to −80 | rare |
 
-Ores replace only Granite: never Dirt, Sand, Sandstone, Ice, pockets, caves, the Perlite shell or the Magma band. Biomes don't change where ore appears. Ore Cells take the ground's temperature like the Granite they replace. Gold Ore touching nothing hotter than its surroundings stays solid: the shell keeps the Magma's heat off it. Like every Planet field, the veins continue across each Seam. `worldgen::RULES_REVISION` becomes 4.
+Ores replace only Granite: never Dirt, Sand, Sandstone, Ice, pockets, caves, the Perlite shell or the Magma band. Every ore stays at or above y = −116, even in a gap in the shell, where step 59 leaves Granite at −119 to −117. Biomes don't change where ore appears. Ore Cells take the ground's temperature like the Granite they replace. Gold Ore touching nothing hotter than its surroundings stays solid: the shell keeps the Magma's heat off it. Over a gap, heat creeps up through the Granite in play, so Gold Ore there may melt in time. Like every Planet field, the veins continue across each Seam. `worldgen::RULES_REVISION` becomes 4.
 
 The values are tuning proposals.
 
@@ -55,7 +55,7 @@ Files to modify: `crates/worldgen/src/layout.rs`, `crates/worldgen/src/lib.rs`, 
 
    /// Each ore, from rarest to most common: where blobs overlap, the rarer ore wins.
    pub(crate) const ORES: [(Ore, std::ops::RangeInclusive<i32>, f32); 4] = [
-       (Ore::Gold, -120..=-80, 0.80),
+       (Ore::Gold, -116..=-80, 0.80),
        (Ore::Iron, -110..=-30, 0.72),
        (Ore::Copper, -80..=-10, 0.72),
        (Ore::Coal, -50..=30, 0.62),

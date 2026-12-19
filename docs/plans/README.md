@@ -137,7 +137,7 @@ Shared decisions:
   - Dig time becomes the `dig_ticks` field.
   - A Phase Transition may lead into the same Phase, so Grass withers into Dirt above 333.15 K.
   - The Element table is saved as RON text, so the save `FORMAT` stays 8.
-- **World.** The world runs from y = −128 to 256 for the sandbox and the Planet alike: a Bedrock floor, an 8-Cell Magma band at 1600 K, a 3-Cell Perlite shell, and ground that warms 2 K per Cell (step 59).
+- **World.** The world runs from y = −128 to 256 for the sandbox and the Planet alike: a Bedrock floor, an 8-Cell Magma band at 1600 K, a 3-Cell Perlite shell with holes here and there where the ground reaches the Magma, and ground that warms 2 K per Cell (step 59).
   - Ores replace Granite by height (step 60).
   - Temperate, Desert and Tundra Biomes set the surface Elements and temperatures, blend over about 32 Cells, and always put spawn in Temperate (step 61).
 - **Existing Worlds.** Steps 59, 60 and 61 bump `worldgen::RULES_REVISION` to 3, 4 and 5. Worlds saved earlier show as incompatible, and that is accepted.
@@ -158,7 +158,7 @@ Shared decisions:
 | [56 Seal the world's ceiling and find the rising Steam](56-seal-the-ceiling.md) | Steam that rises to y = 255 stays there with every gram, and nothing is ever shown above it. The reproduction of the user's "Steam at y ≈ 400" is recorded and any fault it found is fixed. | — | done |
 | [57 Add Grass, ores, Sand, metals and Perlite](57-new-elements.md) | Fourteen new Elements place from the palette. Copper Ore heated past 1358 K becomes Molten Copper, which cools into Copper. Dig times come from `elements.ron`. | — | in-game check pending |
 | [58 Make Loose solids fall](58-loose-sand-falls.md) | Digging out the block under a stack of Sand drops the whole stack one Cell per Tick. Sand sinks through Water and rests on Magma. | 57 | in-game check pending |
-| [59 Raise the floor to y = −128 over a hot Magma band](59-shallow-floor.md) | A new World has Bedrock at −128, Magma at 1600 K above it and a Perlite shell over that. Older Worlds show as incompatible. | 57, after 56 | |
+| [59 Raise the floor to y = −128 over a hot Magma band](59-shallow-floor.md) | A new World has Bedrock at −128, Magma at 1600 K above it and a Perlite shell over that, with holes here and there where the Magma shows. Older Worlds show as incompatible. | 57, after 56 | done |
 | [60 Generate ore veins](60-ore-veins.md) | Coal near the surface, Copper and Iron deeper, and rare Gold near the shell, in blobs a few Cells across. | 57, 59 | |
 | [61 Generate Temperate, Desert and Tundra Biomes](61-biomes.md) | You spawn on Grass. A few hundred metres away lie Sand dunes over Sandstone at 45 °C and an Ice sheet at −20 °C, with temperatures blending at their borders. | 57, 58, 59, 60 | |
 | [62 Show the Biome in the readout](62-biome-readout.md) | The top-right readout shows "Biome · Desert" for the column you stand in. | 61 | |

@@ -269,14 +269,14 @@ fn chunks_below_the_world_bottom_or_at_or_above_its_top_never_load_even_with_the
     let marker = elements.add(test_marker());
     let (source, log) = MarkerSource::new(marker);
     let mut sim = Simulation::with_source(elements, source);
-    // In Chunk layers: the world runs from −1024 / 32 = −32 up to 256 / 32 = 8, exclusive.
+    // In Chunk layers: the world runs from −128 / 32 = −4 up to 256 / 32 = 8, exclusive.
     let (bottom, top) = (WORLD_BOTTOM_Y / 32, WORLD_TOP_Y / 32);
-    assert_eq!((bottom, top), (-32, 8));
+    assert_eq!((bottom, top), (-4, 8));
 
     // Near the top, the box best centred on y = 250 would be Chunk layers 7..=8, and near the
-    // bottom, the one best centred on y = −1020 would be layers −33..=−32. Each is cut off at the
+    // bottom, the one best centred on y = −124 would be layers −5..=−4. Each is cut off at the
     // world's limit, leaving 4 × 1 × 4 = 16 Chunks.
-    for (y, layer) in [(250, 7), (-1_020, -32)] {
+    for (y, layer) in [(250, 7), (-124, -4)] {
         sim.focus_on(CellPos::new(0, y, 0));
         let region = sim.active_region();
         assert_eq!(
@@ -325,8 +325,8 @@ fn gas_on_the_world_floor_never_leaves_through_it() {
     let gas = elements.add(test_gas("TestGas", 1.0));
     let mut sim = Simulation::new(elements);
     sim.focus_on(CellPos::new(0, WORLD_BOTTOM_Y + 4, 0));
-    // A walled-in column of dense gas on the world's bottom layer, y = −1024. The wall Cells at
-    // y = −1025 would lie outside the world, so `set` ignores them: below the column there is
+    // A walled-in column of dense gas on the world's bottom layer, y = −128. The wall Cells at
+    // y = −129 would lie outside the world, so `set` ignores them: below the column there is
     // only the floor.
     let column: Vec<CellPos> = (0..4)
         .map(|y| CellPos::new(0, WORLD_BOTTOM_Y + y, 0))

@@ -6,9 +6,23 @@
 use fastnoise_lite::{FastNoiseLite, FractalType, NoiseType};
 use sim::{Bounds, CHUNK_SIZE};
 
-/// The Magma band at the bottom of the world is this many Cells thick, from its bottom layer up:
-/// the bottom Chunk layer. A Planet's floor takes the band's bottom layer.
-pub(crate) const MAGMA_BAND_CELLS: i32 = CHUNK_SIZE as i32;
+/// The Magma band at the bottom of the world is this many Cells thick, just above the floor if
+/// there is one.
+pub(crate) const MAGMA_BAND_CELLS: i32 = 8;
+
+/// The Magma band's temperature, whatever its depth: well above Magma's freezing point of
+/// 1400 K, so it comes out molten however shallow the floor is.
+pub(crate) const MAGMA_TEMPERATURE_K: f32 = 1600.0;
+
+/// The Perlite shell over the Magma band is this many Cells thick. It conducts almost no heat,
+/// so the band stays molten and the rock above stays on its gradient.
+pub(crate) const PERLITE_SHELL_CELLS: i32 = 3;
+
+/// The shell has gaps where this 2D noise lies above [`SHELL_GAP_THRESHOLD`]: holes about 5 to
+/// 16 Cells across, one every 40 or so Cells, over about 1/20 of the shell. In a gap the ground
+/// comes right down to the Magma, and a cave that runs over one has Magma on its floor.
+const SHELL_GAP_FREQUENCY: f32 = 1.0 / 40.0;
+const SHELL_GAP_THRESHOLD: f32 = 0.85;
 
 /// The temperature of the Atmosphere.
 pub(crate) const ATMOSPHERE_TEMPERATURE_K: f32 = 293.0;
@@ -17,11 +31,10 @@ pub(crate) const ATMOSPHERE_TEMPERATURE_K: f32 = 293.0;
 const SURFACE_TEMPERATURE_K: f32 = 288.0;
 
 /// How much warmer the ground gets per Cell of depth below the surface: about 288 K at the
-/// surface, and about 1500 K at the world's floor, 1024 Cells below y = 0.
-///
-/// Even under the lowest surface, 40 Cells below y = 0, the floor is at least 953 Cells deep, so
-/// at least 288 + 1.2 × 953 ≈ 1432 K: too hot for its Magma to freeze, which happens below 1400 K.
-const TEMPERATURE_GRADIENT_K_PER_CELL: f32 = 1.2;
+/// surface, and at most 288 + 2 × 156 = 600 K just above the shell under the highest hills, 40
+/// Cells above y = 0 and 116 above the shell's top. Water pockets deeper than
+/// (373.15 − 288) / 2 ≈ 43 Cells come out as Steam.
+const TEMPERATURE_GRADIENT_K_PER_CELL: f32 = 2.0;
 
 /// The surface rolls around y = 0 by at most this many Cells up or down.
 const SURFACE_AMPLITUDE_CELLS: f32 = 40.0;
@@ -60,6 +73,7 @@ mod salt {
     pub const CAVES: u64 = 3;
     pub const POCKETS: u64 = 4;
     pub const POCKET_KINDS: u64 = 5;
+    pub const SHELL_GAPS: u64 = 6;
 }
 
 /// What a pocket is filled with, before any Phase Transition.
@@ -77,6 +91,9 @@ pub(crate) struct Column {
     pub surface_y: i32,
     /// How many Cells of Dirt lie on top of the Granite, from the surface down.
     pub dirt_depth: i32,
+    /// Whether the column lies in a gap in the Perlite shell, where the ground above meets the
+    /// Magma band.
+    pub shell_gap: bool,
     /// Where the column samples each field.
     samples: Samples,
 }
@@ -88,6 +105,7 @@ pub(crate) struct Terrain {
     caves: FastNoiseLite,
     pockets: FastNoiseLite,
     pocket_kinds: FastNoiseLite,
+    shell_gaps: FastNoiseLite,
     /// How many Cells around the Planet the fields repeat along x and z, or `None` for the
     /// sandbox's, which go on without end.
     around: Option<[f64; 2]>,
@@ -108,6 +126,7 @@ impl Terrain {
             caves,
             pockets: noise(seed, salt::POCKETS, POCKET_FREQUENCY),
             pocket_kinds: noise(seed, salt::POCKET_KINDS, POCKET_KIND_FREQUENCY),
+            shell_gaps: noise(seed, salt::SHELL_GAPS, SHELL_GAP_FREQUENCY),
             around: bounds
                 .wrap_chunks()
                 .map(|chunks| chunks.map(|chunks| f64::from(chunks) * CHUNK_SIZE as f64)),
@@ -125,9 +144,12 @@ impl Terrain {
         // From 0 to 1, then one of `choices` equal steps.
         let share = (samples.sample(|x, z| self.dirt_depth.get_noise_2d(x, z)) + 1.0) / 2.0;
         let dirt_depth = thinnest + ((share * choices as f32) as i32).min(choices - 1);
+        let shell_gap =
+            samples.sample(|x, z| self.shell_gaps.get_noise_2d(x, z)) > SHELL_GAP_THRESHOLD;
         Column {
             surface_y,
             dirt_depth,
+            shell_gap,
             samples,
         }
     }

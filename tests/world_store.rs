@@ -190,6 +190,44 @@ fn fresh_save_before_viscosity(seed: u64) -> WorldSave {
     save
 }
 
+/// [`fresh_save_before_viscosity`] as the fixture Worlds hold it: they were saved before step 59
+/// raised the floor, so their Planet's floor lies at y = −1024.
+fn fresh_save_before_the_shallow_floor(seed: u64) -> WorldSave {
+    let mut save = fresh_save_before_viscosity(seed);
+    save.capture
+        .generation
+        .as_mut()
+        .expect("a fresh save is generated")
+        .bounds = sim::Bounds::wrapped(16, 16)
+        .with_vertical_limits(-1024, 256)
+        .with_floor();
+    save
+}
+
+/// Writes `fixture`, a World saved under revision 2 of the generation rules, as the World `id`,
+/// and checks that it is refused as incompatible: step 59 moved the rules on, and accepts that
+/// older Worlds no longer open. Then writes it again with its header claiming the current
+/// revision, so the reader of its older save format can still be checked.
+fn write_fixture_from_generation_rules_2(store: &WorldStore, id: &WorldId, fixture: &[u8]) {
+    let path = store.path_of(id);
+    fs::write(&path, fixture).unwrap();
+    let expected = Incompatibility::GenerationRules {
+        saved: 2,
+        supported: worldgen::RULES_REVISION,
+    };
+    let refused = store.load(id);
+    assert!(
+        matches!(&refused, Err(StoreError::Incompatible(why)) if *why == expected),
+        "{refused:?}"
+    );
+    let current = format!("generation_rules: {},", worldgen::RULES_REVISION);
+    fs::write(
+        &path,
+        patch_header(fixture, "generation_rules: 2,", &current),
+    )
+    .unwrap();
+}
+
 /// Temperatures that only survive bit for bit: −0 K, a subnormal, the f32 just above room
 /// temperature, a NaN with a payload, and infinity. The simulation keeps temperatures exactly
 /// as they are, so a save must too.
@@ -1215,15 +1253,12 @@ fn wrapped_revision_two_restores_its_sandbox_terrain_pose_and_tick() {
     let dir = TempDir::new("wrapped-v2");
     let store = dev_store(dir.path());
     let id = WorldId::parse("0000000000000001").unwrap();
-    fs::write(
-        store.path_of(&id),
-        include_bytes!("fixtures/wrapped-sandbox-v2.bin"),
-    )
-    .unwrap();
+    let fixture = include_bytes!("fixtures/wrapped-sandbox-v2.bin");
+    write_fixture_from_generation_rules_2(&store, &id, fixture);
     let loaded = store.load(&id).unwrap();
     assert_eq!(loaded.summary.mode, GameMode::Sandbox);
     assert!(loaded.save.capture.survival.is_none());
-    let mut expected = fresh_save_before_viscosity(SEED);
+    let mut expected = fresh_save_before_the_shallow_floor(SEED);
     expected.capture.checkpoint.tick_count = 17;
     expected
         .capture
@@ -1271,12 +1306,9 @@ fn a_revision_four_survival_world_loads_with_a_fresh_body_and_survives_a_rename(
     let dir = TempDir::new("survival-v4");
     let store = dev_store(dir.path());
     let id = WorldId::parse("0000000000000004").unwrap();
-    fs::write(
-        store.path_of(&id),
-        include_bytes!("fixtures/wrapped-survival-v4.bin"),
-    )
-    .unwrap();
-    let mut expected = fresh_save_before_viscosity(SEED);
+    let fixture = include_bytes!("fixtures/wrapped-survival-v4.bin");
+    write_fixture_from_generation_rules_2(&store, &id, fixture);
+    let mut expected = fresh_save_before_the_shallow_floor(SEED);
     expected.capture.checkpoint.tick_count = 23;
     expected.capture.survival = Some(SurvivalState::new(CellPos::new(4, 7, 2)));
     expected.player.body.feet = Vec3::new(6.5, 7.0, 3.5);
@@ -1296,12 +1328,9 @@ fn a_revision_seven_survival_world_keeps_its_stacks_in_place() {
     let store = dev_store(dir.path());
     let id = WorldId::parse("0000000000000007").unwrap();
     // Saved with keys 1 and 9 both bound to slot 36's Granite, key 9 selected.
-    fs::write(
-        store.path_of(&id),
-        include_bytes!("fixtures/wrapped-survival-v7.bin"),
-    )
-    .unwrap();
-    let mut expected = fresh_save_before_viscosity(SEED);
+    let fixture = include_bytes!("fixtures/wrapped-survival-v7.bin");
+    write_fixture_from_generation_rules_2(&store, &id, fixture);
+    let mut expected = fresh_save_before_the_shallow_floor(SEED);
     let elements = &expected.capture.elements;
     let mut state = SurvivalState::new(CellPos::new(4, 7, 2));
     state.inventory.slots[0] = Some(Cell {
