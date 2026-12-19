@@ -1,8 +1,10 @@
 //! Drawing the world: every Chunk in [`WorldView`] has its solid Cells drawn as textured
 //! cubes, its resting liquids as filled volumes and its Falling liquids as rain, remeshed off the
-//! main thread whenever they change. Swirls churn where liquid spills over an edge and where it
-//! lands ([`swirls`]). Gases near the camera are drawn as clouds ([`clouds`]), and the view is
-//! fogged in the fluid the eyes are in ([`view_fog`]). [`ScenePlugin`] adds the sky and the sun.
+//! main thread whenever they change. A Chunk where a solid Cell was placed, dug or fell is
+//! remeshed at once instead, so it is drawn in the frame the player starts or stops colliding
+//! with it. Swirls churn where liquid spills over an edge and where it lands ([`swirls`]). Gases
+//! near the camera are drawn as clouds ([`clouds`]), and the view is fogged in the fluid the eyes
+//! are in ([`view_fog`]). [`ScenePlugin`] adds the sky and the sun.
 //!
 //! All of it lasts as long as the World: closing it despawns every Chunk's meshes and drops the
 //! meshing under way, so none of it is drawn in the next World.
@@ -18,6 +20,7 @@ mod fluids;
 mod liquid_material;
 mod mesher;
 mod rain;
+mod reach;
 mod scene;
 mod swirls;
 mod view_fog;
@@ -29,12 +32,14 @@ use std::sync::Arc;
 
 use bevy::camera::primitives::{Aabb, MeshAabb};
 use bevy::camera::visibility::NoAutoAabb;
+use bevy::ecs::schedule::ScheduleConfigs;
+use bevy::ecs::system::ScheduleSystem;
 use bevy::math::Vec3A;
 use bevy::light::NotShadowCaster;
 use bevy::prelude::*;
 use bevy::tasks::futures::check_ready;
-use bevy::tasks::{AsyncComputeTaskPool, Task};
-use sim::{Bounds, CellPos, ChunkPos, ElementId, ElementTable};
+use bevy::tasks::{AsyncComputeTaskPool, ComputeTaskPool, Task};
+use sim::{Bounds, CellPos, ChunkPos, ElementId, ElementTable, Phase};
 
 use crate::session::{Session, SessionSystems};
 use crate::sim_bridge::{Elements, SimFocus, SimReport, distance_squared};
@@ -45,6 +50,7 @@ use mesher::neighbours;
 pub(crate) use mesher::{ChunkGeometry, ChunkNeighbourhood, Faces, face_neighbours, mesh_greedy};
 use mesher::{SolidColors, mesh_solids};
 use rain::{RainMaterial, RainStreaks, WIDEST_STREAK_M};
+use reach::{Around, Reach, reach};
 pub use clouds::{CloudPlugin, CloudVolume};
 pub use eye::{EyeFluid, eye_fluid};
 pub use scene::{ScenePlugin, SkyLight};
@@ -58,6 +64,11 @@ use view_fog::ViewFogPlugin;
 /// them. At 60 it would need about 13 a frame. Below that, meshing lags behind loading until
 /// loading ends.
 const MESHING_STARTS_PER_FRAME: usize = 16;
+
+/// How many Chunks whose solid Cells changed may be meshed each frame, at once, before the frame
+/// goes on. A Cell placed or dug where eight Chunks meet changes all eight. Each takes about
+/// 2.5 ms on one thread of the compute pool; any more wait for the next frame.
+const SOLID_CHANGES_PER_FRAME: usize = 8;
 
 /// Draws the solid and liquid Cells of every Chunk in [`WorldView`], and the gases near the
 /// camera as clouds ([`CloudPlugin`]), and keeps them up to date, while a World is open. Needs the
@@ -167,9 +178,7 @@ impl Plugin for ChunkMeshPlugin {
                 (
                     use_element_colors.run_if(resource_exists_and_changed::<Elements>),
                     use_fluid_effects.run_if(resource_changed::<FluidEffects>),
-                    follow_world_view,
-                    start_meshing,
-                    finish_meshing,
+                    chunk_meshing(),
                     follow_focus_round_the_planet.run_if(resource_exists_and_changed::<SimFocus>),
                     fade_swirls,
                     draw_swirls,
@@ -178,6 +187,17 @@ impl Plugin for ChunkMeshPlugin {
                     .run_if(in_state(Session::Open)),
             );
     }
+}
+
+/// Keeps each Chunk's meshes up to date with the view, in order.
+fn chunk_meshing() -> ScheduleConfigs<ScheduleSystem> {
+    (
+        follow_world_view,
+        mesh_solid_changes,
+        start_meshing,
+        finish_meshing,
+    )
+        .chain()
 }
 
 /// Where the Chunk at `pos` is drawn while the focus is at `focus`: the origin of its copy nearest
@@ -246,10 +266,19 @@ struct ChunkMeshes {
     magma_rain: Handle<RainMaterial>,
     colors: Arc<SolidColors>,
     looks: Arc<FluidLooks>,
+    /// Each Element's Phase, by [`ElementId::index`], which says which Chunks a change reaches.
+    phases: Vec<Phase>,
+    /// Chunks in the view whose meshes are out of date because a Cell they draw or read became
+    /// solid or stopped being solid: a Cell placed, dug, or fallen. They are meshed at once,
+    /// ahead of [`stale`](Self::stale), so what is drawn keeps up with what the player collides
+    /// with.
+    solid_changes: HashSet<ChunkPos>,
     /// Chunks in the view whose meshes are out of date and not yet being remade.
     stale: HashSet<ChunkPos>,
     /// Meshing under way. Dropping a task cancels it.
     tasks: HashMap<ChunkPos, Task<Meshed>>,
+    /// Meshing finished this frame, still to be drawn.
+    ready: Vec<(ChunkPos, Meshed)>,
     /// The entities drawing each Chunk, by [`ChunkLayer`]. A layer with nothing to draw has none.
     entities: HashMap<ChunkPos, [Option<Entity>; ChunkLayer::ALL.len()]>,
 }
@@ -332,18 +361,46 @@ fn set_up_chunk_meshes(
             extension: RainStreaks::default(),
         })
     };
-    commands.insert_resource(ChunkMeshes {
-        solid: materials.add(solid),
-        rain: rain_material(rain),
-        magma_rain: rain_material(magma_rain),
-        liquid,
-        magma,
-        colors: Arc::new(SolidColors::new(&elements)),
-        looks: Arc::new(FluidLooks::new(&elements, *effects)),
-        stale: HashSet::new(),
-        tasks: HashMap::new(),
-        entities: HashMap::new(),
-    });
+    commands.insert_resource(ChunkMeshes::new(
+        [materials.add(solid)],
+        [liquid, magma],
+        [rain_material(rain), rain_material(magma_rain)],
+        &elements,
+        *effects,
+    ));
+}
+
+impl ChunkMeshes {
+    /// Nothing drawn yet, with the Solid layer's material, what the Liquid and Magma layers'
+    /// are made from, and the Rain and Magma Rain layers'.
+    fn new(
+        [solid]: [Handle<StandardMaterial>; 1],
+        [liquid, magma]: [StandardMaterial; 2],
+        [rain, magma_rain]: [Handle<RainMaterial>; 2],
+        elements: &ElementTable,
+        effects: FluidEffects,
+    ) -> Self {
+        Self {
+            solid,
+            liquid,
+            magma,
+            rain,
+            magma_rain,
+            colors: Arc::new(SolidColors::new(elements)),
+            looks: Arc::new(FluidLooks::new(elements, effects)),
+            phases: phases(elements),
+            solid_changes: HashSet::new(),
+            stale: HashSet::new(),
+            tasks: HashMap::new(),
+            ready: Vec::new(),
+            entities: HashMap::new(),
+        }
+    }
+}
+
+/// Each Element's Phase in `elements`, by [`ElementId::index`].
+fn phases(elements: &ElementTable) -> Vec<Phase> {
+    elements.iter().map(|(_, element)| element.phase).collect()
 }
 
 /// Takes up a changed Element table: every Chunk is remeshed in its colours.
@@ -355,6 +412,7 @@ fn use_element_colors(
 ) {
     meshes.colors = Arc::new(SolidColors::new(&elements));
     meshes.looks = Arc::new(FluidLooks::new(&elements, *effects));
+    meshes.phases = phases(&elements);
     meshes.stale.extend(view.chunks().map(|(pos, _)| pos));
 }
 
@@ -373,11 +431,14 @@ fn use_fluid_effects(
     meshes.stale.extend(view.chunks().map(|(pos, _)| pos));
 }
 
-/// Stops drawing Chunks that left the view this frame, and fades out their swirls. Marks stale
-/// every Chunk in the view that changed, and every one with a neighbour that changed or left,
-/// since the faces along its border depend on its face neighbours, and the shading of their
-/// corners on its edge and corner neighbours too. On a Planet, a neighbour across a seam is marked
-/// by its canonical address.
+/// Stops drawing Chunks that left the view this frame, and fades out their swirls. Marks out of
+/// date every Chunk in the view that a change this frame reaches ([`reach`]): a Chunk whose drawn
+/// Cells changed, and each neighbour that reads one along their border, since the faces along a
+/// Chunk's border depend on its face neighbours, and the shading of their corners on its edge and
+/// corner neighbours too. Those reached by a solid Cell changing are meshed at once
+/// ([`mesh_solid_changes`]), and the rest when their turn comes. A Chunk that entered the view
+/// marks itself and every neighbour, and one that left every neighbour. On a Planet, a neighbour
+/// across a seam is marked by its canonical address.
 fn follow_world_view(
     mut commands: Commands,
     view: Res<WorldView>,
@@ -387,25 +448,110 @@ fn follow_world_view(
     let meshes = &mut *meshes;
     for pos in view.removed() {
         swirls.fade_out(*pos);
+        meshes.solid_changes.remove(pos);
         meshes.stale.remove(pos);
         meshes.tasks.remove(pos);
         for entity in meshes.entities.remove(pos).into_iter().flatten().flatten() {
             commands.entity(entity).despawn();
         }
     }
-    let mut mark_stale = |pos: ChunkPos| {
+    let in_view = |pos: ChunkPos| {
         let pos = view.bounds().canonical_chunk(pos);
-        if view.chunk(pos).is_some() {
-            meshes.stale.insert(pos);
-        }
+        view.chunk(pos).is_some().then_some(pos)
     };
     for &pos in view.changed() {
-        mark_stale(pos);
-        neighbours(pos).into_iter().for_each(&mut mark_stale);
+        let reach = match (view.frame_start(pos), view.chunk(pos)) {
+            (Some(before), Some(now)) => reach(before, now, &meshes.phases),
+            _ => Reach {
+                drawn: Around::ALL,
+                solid: Around::default(),
+            },
+        };
+        for pos in reach.solid.chunks(pos).filter_map(in_view) {
+            meshes.solid_changes.insert(pos);
+        }
+        for pos in reach.drawn.chunks(pos).filter_map(in_view) {
+            if !meshes.solid_changes.contains(&pos) {
+                meshes.stale.insert(pos);
+            }
+        }
     }
     for &pos in view.removed() {
-        neighbours(pos).into_iter().for_each(&mut mark_stale);
+        meshes
+            .stale
+            .extend(neighbours(pos).into_iter().filter_map(in_view));
     }
+}
+
+/// The Chunk at `pos` and its neighbours as the view holds them now, and as it held them a Tick
+/// ago, for meshing. `None` if the Chunk isn't in the view.
+fn neighbourhoods(
+    view: &WorldView,
+    pos: ChunkPos,
+) -> Option<(ChunkNeighbourhood, ChunkNeighbourhood)> {
+    // The view finds neighbours across a seam by any of their addresses. Each Chunk in the view
+    // has a previous snapshot, if only the one it has now.
+    Some((
+        ChunkNeighbourhood::gather(pos, |pos| view.chunk(pos).cloned())?,
+        ChunkNeighbourhood::gather(pos, |pos| view.previous_chunk(pos).cloned())?,
+    ))
+}
+
+/// Meshes the Chunk `now` holds, with its liquid surfaces gliding from the heights they had
+/// `before`.
+fn mesh_chunk(
+    now: &ChunkNeighbourhood,
+    before: &ChunkNeighbourhood,
+    colors: &SolidColors,
+    looks: &FluidLooks,
+) -> Meshed {
+    let solid = mesh_solids(now, colors);
+    let fluids = mesh_fluids(now, before, looks);
+    let lights = magma_lights(&fluids.magma);
+    let sites = swirl_sites(now, looks);
+    let layers = [
+        solid,
+        fluids.liquid,
+        fluids.magma,
+        fluids.rain,
+        fluids.magma_rain,
+    ]
+    .map(|geometry| (!geometry.is_empty()).then(|| geometry.into_mesh()));
+    (layers, lights, sites)
+}
+
+/// Meshes the Chunks whose solid Cells changed nearest the focus, up to
+/// [`SOLID_CHANGES_PER_FRAME`], at once, on the compute pool, ahead of every stale Chunk: a Cell
+/// placed or dug is drawn in the frame the player starts colliding with it, or stops. Meshing of
+/// them that was under way is out of date, and is cancelled.
+///
+/// Meshing on the async compute pool is no good for them: it is first come, first served, and
+/// the Chunks that liquids keep changing hold it busy for a fifth of a second at a time.
+fn mesh_solid_changes(view: Res<WorldView>, focus: Res<SimFocus>, mut meshes: ResMut<ChunkMeshes>) {
+    let nearest = take_nearest(
+        &mut meshes.solid_changes,
+        focus.0,
+        view.bounds(),
+        SOLID_CHANGES_PER_FRAME,
+    );
+    if nearest.is_empty() {
+        return;
+    }
+    let (colors, looks) = (&meshes.colors, &meshes.looks);
+    let meshed = ComputeTaskPool::get().scope(|scope| {
+        for pos in nearest {
+            let Some((now, before)) = neighbourhoods(&view, pos) else {
+                continue;
+            };
+            let (colors, looks) = (Arc::clone(colors), Arc::clone(looks));
+            scope.spawn(async move { (pos, mesh_chunk(&now, &before, &colors, &looks)) });
+        }
+    });
+    for (pos, _) in &meshed {
+        meshes.stale.remove(pos);
+        meshes.tasks.remove(pos);
+    }
+    meshes.ready.extend(meshed);
 }
 
 /// Starts meshing the stale Chunks nearest the focus on the async compute pool, up to
@@ -419,31 +565,12 @@ fn start_meshing(view: Res<WorldView>, focus: Res<SimFocus>, mut meshes: ResMut<
         MESHING_STARTS_PER_FRAME,
     );
     for pos in nearest {
-        // The view finds neighbours across a seam by any of their addresses. Each Chunk in the
-        // view has a previous snapshot, if only the one it has now.
-        let (Some(neighbourhood), Some(before)) = (
-            ChunkNeighbourhood::gather(pos, |pos| view.chunk(pos).cloned()),
-            ChunkNeighbourhood::gather(pos, |pos| view.previous_chunk(pos).cloned()),
-        ) else {
+        let Some((now, before)) = neighbourhoods(&view, pos) else {
             continue;
         };
         let colors = Arc::clone(&meshes.colors);
         let looks = Arc::clone(&meshes.looks);
-        let task = pool.spawn(async move {
-            let solid = mesh_solids(&neighbourhood, &colors);
-            let fluids = mesh_fluids(&neighbourhood, &before, &looks);
-            let lights = magma_lights(&fluids.magma);
-            let sites = swirl_sites(&neighbourhood, &looks);
-            let layers = [
-                solid,
-                fluids.liquid,
-                fluids.magma,
-                fluids.rain,
-                fluids.magma_rain,
-            ]
-            .map(|geometry| (!geometry.is_empty()).then(|| geometry.into_mesh()));
-            (layers, lights, sites)
-        });
+        let task = pool.spawn(async move { mesh_chunk(&now, &before, &colors, &looks) });
         // This cancels any meshing of the Chunk already under way, which is out of date.
         meshes.tasks.insert(pos, task);
     }
@@ -521,7 +648,8 @@ fn glide_from_now(time: &Time, report: &SimReport, effects: &FluidEffects) -> Ve
     )
 }
 
-/// Draws each Chunk whose meshing has finished, at its copy nearest the focus: each layer with
+/// Draws each Chunk whose meshing has finished, at once or on the async compute pool, at its copy
+/// nearest the focus: each layer with
 /// faces gets a new mesh, and each without stops being drawn. Each new liquid mesh starts to
 /// glide from the heights its surfaces had a Tick ago, and the Chunk's swirls take up its new
 /// sites.
@@ -543,13 +671,19 @@ fn finish_meshing(
         rain,
         magma_rain,
         tasks,
+        ready,
         entities,
         ..
     } = &mut *meshes;
-    tasks.retain(|&pos, task| {
-        let Some((layer_meshes, lights, sites)) = check_ready(task) else {
-            return true;
-        };
+    let mut finished = std::mem::take(ready);
+    tasks.retain(|&pos, task| match check_ready(task) {
+        Some(meshed) => {
+            finished.push((pos, meshed));
+            false
+        }
+        None => true,
+    });
+    for (pos, (layer_meshes, lights, sites)) in finished {
         swirls.apply(pos, &sites);
         let drawn = entities.entry(pos).or_default();
         for (layer, mesh) in ChunkLayer::ALL.into_iter().zip(layer_meshes) {
@@ -634,8 +768,7 @@ fn finish_meshing(
         if drawn.iter().all(Option::is_none) {
             entities.remove(&pos);
         }
-        false
-    });
+    }
 }
 
 /// The bounds of a rain mesh as drawn: its streaks' axes, and half the widest streak on either
@@ -673,11 +806,106 @@ fn follow_focus_round_the_planet(
 mod tests {
     use sim::Bounds;
 
+    use bevy::asset::AssetPlugin;
+
     use super::test_support::{elements, shaded_quads, world};
     use super::*;
 
     /// The prototype Planet's size: 16 Chunks of 32 Cells, 512 Cells around along x and z.
     const PLANET: Bounds = Bounds::wrapped(16, 16);
+
+    /// An app running nothing but the Chunk meshing, over `view`, with the focus at the origin.
+    /// Each frame's changes are cleared once it ends, as the sim bridge clears them as the next
+    /// begins.
+    fn meshing_app(view: WorldView) -> App {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_asset::<Mesh>()
+            .init_asset::<LiquidMaterial>()
+            .insert_resource(view)
+            .insert_resource(SimFocus(CellPos::new(0, 0, 0)))
+            .init_resource::<SimReport>()
+            .init_resource::<FluidEffects>()
+            .insert_resource(Swirls::default())
+            .insert_resource(ChunkMeshes::new(
+                [Handle::default()],
+                [StandardMaterial::default(), StandardMaterial::default()],
+                [Handle::default(), Handle::default()],
+                &elements(),
+                FluidEffects::DEFAULT,
+            ))
+            .add_systems(Update, chunk_meshing())
+            .add_systems(Last, |mut view: ResMut<WorldView>| view.clear_changes());
+        app
+    }
+
+    /// How many vertices the Solid mesh of the Chunk at `pos` has: `None` if none is drawn.
+    fn solid_vertices(app: &mut App, pos: ChunkPos) -> Option<usize> {
+        let world = app.world_mut();
+        let handle = world
+            .query::<(&ChunkMesh, &Mesh3d)>()
+            .iter(world)
+            .find(|(mesh, _)| mesh.pos == pos && mesh.layer == ChunkLayer::Solid)
+            .map(|(_, mesh)| mesh.0.clone())?;
+        let meshes = world.resource::<Assets<Mesh>>();
+        Some(meshes.get(&handle)?.count_vertices())
+    }
+
+    /// Keeps every thread of the async compute pool busy, as other Chunks' meshing does while a
+    /// World is played, until what this returns is dropped.
+    fn jam_async_compute_pool() -> impl Drop {
+        let pool = AsyncComputeTaskPool::get();
+        let (release, held) = crossbeam_channel::unbounded::<()>();
+        let (started, waiting) = crossbeam_channel::unbounded();
+        for _ in 0..pool.thread_num() {
+            let (held, started) = (held.clone(), started.clone());
+            pool.spawn(async move {
+                let _ = started.send(());
+                // Blocks this thread until `release` is dropped.
+                let _ = held.recv();
+            })
+            .detach();
+        }
+        for _ in 0..pool.thread_num() {
+            waiting
+                .recv_timeout(std::time::Duration::from_secs(10))
+                .expect("every thread of the pool takes a task");
+        }
+        release
+    }
+
+    #[test]
+    fn a_dug_solid_cell_stops_being_drawn_in_the_frame_its_chunk_arrives() {
+        // Two Cells of Granite apart in Chunk 0.
+        let pos = ChunkPos::new(0, 0, 0);
+        let mut view = WorldView::new(Bounds::INFINITE);
+        let (kept, dug) = (CellPos::new(5, 5, 5), CellPos::new(20, 5, 5));
+        for (pos, cells) in world(&[(kept, "Granite"), (dug, "Granite")]) {
+            view.insert(pos, cells);
+        }
+        let mut app = meshing_app(view);
+        // Its first meshing goes through the async compute pool: wait for it.
+        let started = std::time::Instant::now();
+        let both = loop {
+            app.update();
+            if let Some(vertices) = solid_vertices(&mut app, pos) {
+                break vertices;
+            }
+            assert!(started.elapsed().as_secs() < 10, "Chunk 0 is never drawn");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        };
+
+        // While the pool is busy, one of them is dug, and the Chunk arrives without it.
+        let jam = jam_async_compute_pool();
+        let one = world(&[(kept, "Granite")]).remove(&pos).unwrap();
+        app.world_mut().resource_mut::<WorldView>().insert(pos, one);
+        app.update();
+        let drawn = solid_vertices(&mut app, pos);
+        drop(jam);
+
+        // One Cell's faces, where there were two Cells' that touched nowhere.
+        assert_eq!(drawn, Some(both / 2));
+    }
 
     #[test]
     fn a_chunk_beside_a_seam_is_meshed_against_its_neighbour_across_it() {

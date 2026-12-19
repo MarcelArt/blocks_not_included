@@ -12,7 +12,8 @@ use sim::{ActiveRegion, Bounds, CHUNK_SIZE, Cell, CellPos, ChunkPos};
 /// neither is a Chunk that hasn't finished loading. Both read as `None`.
 ///
 /// It also records which Chunks changed during the current frame, for renderers to read: see
-/// [`changed`](Self::changed) and [`removed`](Self::removed). And it keeps each Chunk's snapshot
+/// [`changed`](Self::changed) and [`removed`](Self::removed), and what each changed one held as
+/// the frame began: see [`frame_start`](Self::frame_start). And it keeps each Chunk's snapshot
 /// from one Tick before the latest, so renderers can blend from one to the other (ADR 0007): see
 /// [`previous_chunk`](Self::previous_chunk).
 ///
@@ -25,6 +26,9 @@ pub struct WorldView {
     chunks: HashMap<ChunkPos, Arc<[Cell]>>,
     changed: HashSet<ChunkPos>,
     removed: HashSet<ChunkPos>,
+    /// The Cells each Chunk that changed this frame had as the frame began: `None` for one that
+    /// wasn't in the view then.
+    frame_start: HashMap<ChunkPos, Option<Arc<[Cell]>>>,
     /// The Cells each Chunk had before it was last replaced, stamped with how many Ticks had
     /// finished then.
     previous: HashMap<ChunkPos, (Arc<[Cell]>, u64)>,
@@ -106,6 +110,15 @@ impl WorldView {
         &self.removed
     }
 
+    /// The Cells the Chunk at `pos`, by any of its addresses, had as this frame began, if it
+    /// [`changed`](Self::changed) this frame: however many times it was replaced since, what it
+    /// replaced first. `None` if it didn't change, or entered the view this frame.
+    pub fn frame_start(&self, pos: ChunkPos) -> Option<&Arc<[Cell]>> {
+        self.frame_start
+            .get(&self.bounds.canonical_chunk(pos))
+            .and_then(Option::as_ref)
+    }
+
     /// Whether any Chunk changed or left the view this frame.
     pub(crate) fn has_changes(&self) -> bool {
         !self.changed.is_empty() || !self.removed.is_empty()
@@ -115,6 +128,7 @@ impl WorldView {
     pub(crate) fn clear_changes(&mut self) {
         self.changed.clear();
         self.removed.clear();
+        self.frame_start.clear();
     }
 
     /// Adds the Chunk at `pos`, its canonical address, or replaces its Cells, keeping those it
@@ -122,7 +136,11 @@ impl WorldView {
     pub(crate) fn insert(&mut self, pos: ChunkPos, cells: Arc<[Cell]>) {
         debug_assert_eq!(cells.len(), CHUNK_SIZE.pow(3));
         debug_assert_eq!(pos, self.bounds.canonical_chunk(pos));
-        if let Some(replaced) = self.chunks.insert(pos, cells) {
+        let replaced = self.chunks.insert(pos, cells);
+        self.frame_start
+            .entry(pos)
+            .or_insert_with(|| replaced.clone());
+        if let Some(replaced) = replaced {
             self.previous.insert(pos, (replaced, self.ticks));
         }
         self.removed.remove(&pos);
@@ -148,6 +166,8 @@ impl WorldView {
         if self.chunks.remove(&pos).is_some() {
             self.changed.remove(&pos);
             self.removed.insert(pos);
+            // Back in the view this frame, it will have entered it.
+            self.frame_start.insert(pos, None);
         }
     }
 }
@@ -201,6 +221,32 @@ mod tests {
         assert!(Arc::ptr_eq(view.previous_chunk(pos).unwrap(), &a));
         view.finish_tick();
         assert!(Arc::ptr_eq(view.previous_chunk(pos).unwrap(), &a));
+    }
+
+    #[test]
+    fn a_chunk_changed_this_frame_keeps_the_cells_it_began_the_frame_with() {
+        let pos = ChunkPos::new(0, 0, 0);
+        let (a, b, c) = (
+            chunk_of(Cell::VACUUM),
+            chunk_of(Cell::VACUUM),
+            chunk_of(Cell::VACUUM),
+        );
+        let mut view = WorldView::default();
+        // It enters the view, and is replaced, in the same frame: it began the frame outside.
+        view.insert(pos, Arc::clone(&a));
+        view.insert(pos, Arc::clone(&b));
+        assert!(view.frame_start(pos).is_none());
+        // The next frame it changes twice, after an edit and after a Tick: it began it as B.
+        view.clear_changes();
+        assert!(view.frame_start(pos).is_none(), "it didn't change yet");
+        view.insert(pos, Arc::clone(&c));
+        view.insert(pos, Arc::clone(&a));
+        assert!(Arc::ptr_eq(view.frame_start(pos).unwrap(), &b));
+        // Leaving and coming back within a frame, it counts as having entered.
+        view.clear_changes();
+        view.remove(pos);
+        view.insert(pos, Arc::clone(&b));
+        assert!(view.frame_start(pos).is_none());
     }
 
     #[test]
