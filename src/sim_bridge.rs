@@ -58,7 +58,7 @@ use sim::{
     ChunkPos, ChunkSource, Edit, ElementError, ElementTable, Phase, Physiology, SettingsError,
     SimSettings, SimStats, Simulation, Vitals,
 };
-use worldgen::{FIRST_PLANET_BOUNDS, Generator, MissingElements};
+use worldgen::{Biome, FIRST_PLANET_BOUNDS, Generator, MissingElements};
 
 use crate::session::{Play, Session, SessionSystems};
 use crate::world::{WorldView, locate};
@@ -195,6 +195,8 @@ pub struct SimReport {
     pub stats: SimStats,
     /// In Survival, the player's body as of the latest Tick.
     pub survival: Option<SurvivalReport>,
+    /// The Biome of the column the focus stands in, or `None` for a World with no generator.
+    pub biome: Option<Biome>,
 }
 
 /// The face visible at the time of input. The worker checks it against current terrain.
@@ -1059,6 +1061,9 @@ struct SimThread {
     sim: Simulation,
     /// What the world generator was built from, for captures.
     generation: Option<Generation>,
+    /// A generator built from `generation`, for the Biome of the focus column. The one inside
+    /// the simulation is behind a `ChunkSource`.
+    biomes: Option<Generator>,
     commands: Receiver<SimCommand>,
     updates: Sender<SimUpdate>,
     /// Whether the clock is stopped.
@@ -1112,9 +1117,11 @@ impl SimThread {
         commands: Receiver<SimCommand>,
         updates: Sender<SimUpdate>,
     ) -> Self {
+        let biomes = generation.as_ref().and_then(|g| g.generator().ok());
         Self {
             sim,
             generation,
+            biomes,
             survival,
             sandbox_body,
             daylight,
@@ -1554,6 +1561,10 @@ impl SimThread {
             tick_duration,
             stats,
             survival,
+            biome: self.biomes.as_ref().map(|generator| {
+                let focus = self.sim.focus();
+                generator.biome(focus.x, focus.z)
+            }),
         })));
     }
 

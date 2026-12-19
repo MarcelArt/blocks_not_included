@@ -146,6 +146,10 @@ fn draw_readout(
             {
                 ui.monospace(format!("{fps:.0} FPS"));
             }
+            // Before the layouts split, so both show it.
+            if let Some(biome) = report.biome {
+                ui.label(format!("Biome · {}", biome.name()));
+            }
             if ctx.viewport_rect().height() < 500. && !ctx.input(|i| i.modifiers.alt) {
                 let cell = aim.and_then(|hit| view.cell(cell_pos(hit.cell)));
                 if let Some(c) = cell {

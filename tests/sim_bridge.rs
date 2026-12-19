@@ -22,6 +22,7 @@ use sim::{
     CHUNK_SIZE, Cell, CellPos, CheckpointError, ChunkContents, ChunkPos, ChunkSource, Edit,
     Element, ElementError, ElementId, ElementTable, Phase, SimSettings,
 };
+use worldgen::{Biome, FIRST_PLANET_BOUNDS, Generator};
 
 /// Far longer than anything here should take, so a slow machine doesn't fail a test.
 const TIMEOUT: Duration = Duration::from_secs(10);
@@ -755,6 +756,41 @@ fn a_freeze_is_answered_after_earlier_edits_and_holds_off_ticks_and_steps_until_
     update_until(&mut app, "the clock runs again", |app| {
         tick(app) >= frozen_tick + 3
     });
+}
+
+/// The Biome of the focus column, as the latest report gives it.
+fn biome(app: &App) -> Option<Biome> {
+    app.world().resource::<SimReport>().biome
+}
+
+#[test]
+fn a_generated_world_reports_the_biome_at_its_focus() {
+    let elements = ElementTable::from_ron(include_str!("../assets/elements.ron"))
+        .expect("the shipped Elements are valid");
+    let generator = Generator::with_bounds(13, &elements, FIRST_PLANET_BOUNDS)
+        .expect("the shipped Elements are enough");
+    // The first Planet is 16 Chunks of 32 Cells across: 512 columns along x.
+    let desert_x = (0..512)
+        .find(|&x| generator.biome(x, 0) == Biome::Desert)
+        .expect("seed 13 has a Desert along z = 0");
+    let start = SimStart::generated(13, elements, SimSettings::default())
+        .expect("the shipped Elements are enough");
+    let mut app = paused_app(app_starting(start));
+
+    // Spawn is always Temperate, and the worker reports as it starts.
+    update_until(&mut app, "the first report", |app| biome(app).is_some());
+    assert_eq!(biome(&app), Some(Biome::Temperate));
+
+    send(&app, SimCommand::Focus(CellPos::new(desert_x, 0, 0)));
+    step(&mut app);
+    assert_eq!(biome(&app), Some(Biome::Desert));
+}
+
+#[test]
+fn a_world_without_a_generator_reports_no_biome() {
+    let mut app = app_with(Box::new(VacuumSource));
+    update_until(&mut app, "the clock runs", |app| tick(app) >= 1);
+    assert_eq!(biome(&app), None);
 }
 
 #[test]
