@@ -74,22 +74,116 @@ pub(crate) fn neighbours(pos: ChunkPos) -> [ChunkPos; 26] {
     NEIGHBOURS.map(|(dx, dy, dz)| ChunkPos::new(pos.x + dx, pos.y + dy, pos.z + dz))
 }
 
-/// The colour each solid Element is drawn in, by [`ElementId::index`]. Every other Element is
-/// `None`, so this also says which Cells are meshed here.
+/// How each solid Element is drawn, by [`ElementId::index`]. Every other Element is `None`, so
+/// this also says which Cells are meshed here.
 #[derive(Clone, Debug)]
 pub struct SolidColors(Vec<Option<FaceLook>>);
 
+/// How one face of a solid Cell is drawn.
 #[derive(Clone, Copy, Debug)]
-struct FaceLook {
+struct TileLook {
+    /// Vertex colour before shading: the Element's, an Element's tint for a tinted tile, or
+    /// white for a full-colour one.
     color: [f32; 4],
+    /// The atlas band of its tile. `None` draws the white tile, leaving `color` as it is.
     band: Option<usize>,
 }
 
-// The atlas repeats horizontally. Each vertical band holds a Chunk's worth
-// of repeats plus one wrap tile at each end for samples right on an edge.
-// A final white tile preserves the Element colour for untextured solids.
-const BAND_HEIGHT: usize = CHUNK_SIZE + 2;
-const ATLAS_HEIGHT: usize = 4 * BAND_HEIGHT + 1;
+/// How a solid Element's faces are drawn, by the way they point.
+#[derive(Clone, Copy, Debug)]
+struct FaceLook {
+    top: TileLook,
+    side: TileLook,
+    bottom: TileLook,
+}
+
+impl FaceLook {
+    /// `color` on every face, on the white tile.
+    fn untextured(color: [f32; 4]) -> Self {
+        let look = TileLook { color, band: None };
+        Self {
+            top: look,
+            side: look,
+            bottom: look,
+        }
+    }
+
+    /// The look of the faces on `side`.
+    fn on(self, side: Side) -> TileLook {
+        match side {
+            Side {
+                axis: 1,
+                positive: true,
+            } => self.top,
+            Side { axis: 1, .. } => self.bottom,
+            _ => self.side,
+        }
+    }
+}
+
+/// A band of the solid atlas, drawn tinted by the colour of the Element named, or in its own
+/// colours.
+enum Tile {
+    Tinted(usize, &'static str),
+    Full(usize),
+}
+
+/// Each textured solid's tiles: top, side, bottom. The bands are the order `art/solids/pack.py`
+/// packs `assets/textures/solids.png` in.
+const SOLID_TILES: &[(&str, [Tile; 3])] = {
+    use Tile::{Full, Tinted};
+    &[
+        (
+            "Dirt",
+            [Tinted(0, "Dirt"), Tinted(0, "Dirt"), Tinted(0, "Dirt")],
+        ),
+        (
+            "Granite",
+            [
+                Tinted(1, "Granite"),
+                Tinted(1, "Granite"),
+                Tinted(1, "Granite"),
+            ],
+        ),
+        (
+            "Ice",
+            [Tinted(2, "Ice"), Tinted(2, "Ice"), Tinted(2, "Ice")],
+        ),
+        (
+            "Igneous Rock",
+            [
+                Tinted(3, "Igneous Rock"),
+                Tinted(3, "Igneous Rock"),
+                Tinted(3, "Igneous Rock"),
+            ],
+        ),
+        ("Grass", [Full(4), Full(5), Tinted(0, "Dirt")]),
+        ("Sand", [Full(6), Full(6), Full(6)]),
+        ("Sandstone", [Full(7), Full(7), Full(7)]),
+        ("Coal Ore", [Full(8), Full(8), Full(8)]),
+        ("Copper Ore", [Full(9), Full(9), Full(9)]),
+        ("Iron Ore", [Full(10), Full(10), Full(10)]),
+        ("Gold Ore", [Full(11), Full(11), Full(11)]),
+        ("Copper", [Full(12), Full(12), Full(12)]),
+        ("Iron", [Full(13), Full(13), Full(13)]),
+        ("Gold", [Full(14), Full(14), Full(14)]),
+        ("Perlite", [Full(15), Full(15), Full(15)]),
+        ("Bedrock", [Full(16), Full(16), Full(16)]),
+    ]
+};
+
+// The atlas repeats horizontally. Each vertical band holds a tile repeated once per Cell along a
+// quad's v axis, plus one wrap tile at each end for samples right on an edge. A final white tile
+// preserves the Element colour for untextured solids.
+
+/// Quads are cut to at most this many Cells along their texture's v axis. Rows count from each
+/// quad's own edge, so every band holds this many repeats plus a wrap tile at each end. A tile
+/// repeats once per metre, so starting a quad's rows afresh never shows a seam.
+const MAX_QUAD_ROWS: usize = 8;
+const BAND_HEIGHT: usize = MAX_QUAD_ROWS + 2;
+const BANDS: usize = 17;
+/// 171 tiles, 2,736 px: within wgpu's default 8,192 px texture limit.
+const ATLAS_HEIGHT: usize = BANDS * BAND_HEIGHT + 1;
 
 impl SolidColors {
     pub fn new(elements: &ElementTable) -> Self {
@@ -97,11 +191,32 @@ impl SolidColors {
             .iter()
             .map(|(_, element)| {
                 let [r, g, b] = element.color;
-                (element.phase == Phase::Solid).then(|| FaceLook {
-                    color: [r, g, b, 1.0],
-                    band: ["Dirt", "Granite", "Ice", "Igneous Rock"]
-                        .iter()
-                        .position(|&name| name == element.name),
+                let own = [r, g, b, 1.0];
+                (element.phase == Phase::Solid).then(|| {
+                    let Some((_, [top, side, bottom])) =
+                        SOLID_TILES.iter().find(|(name, _)| *name == element.name)
+                    else {
+                        return FaceLook::untextured(own);
+                    };
+                    let look = |tile: &Tile| match *tile {
+                        Tile::Tinted(band, by) => TileLook {
+                            // A tint whose Element the table lacks falls back to the face's own.
+                            color: elements.id_of(by).map_or(own, |id| {
+                                let [r, g, b] = elements.get(id).color;
+                                [r, g, b, 1.0]
+                            }),
+                            band: Some(band),
+                        },
+                        Tile::Full(band) => TileLook {
+                            color: [1.0; 4],
+                            band: Some(band),
+                        },
+                    };
+                    FaceLook {
+                        top: look(top),
+                        side: look(side),
+                        bottom: look(bottom),
+                    }
                 })
             })
             .collect();
@@ -252,14 +367,9 @@ pub fn mesh_greedy(
     color: impl Fn(u16) -> [f32; 4],
 ) -> ChunkGeometry {
     match greedy_quads(neighbourhood, voxel, faces) {
-        Some((_, quads)) => ChunkGeometry::from_quads(
-            &quads,
-            |voxel| FaceLook {
-                color: color(voxel),
-                band: None,
-            },
-            None,
-        ),
+        Some((_, quads)) => {
+            ChunkGeometry::from_quads(&quads, |voxel| FaceLook::untextured(color(voxel)), None)
+        }
         None => ChunkGeometry::default(),
     }
 }
@@ -319,8 +429,10 @@ impl ChunkGeometry {
     }
 
     /// `quads` lists the mesher's quads for each face direction, in [`Face`] order. `look` gives
-    /// the colour and texture of a quad's value. With `occluders`, each corner is darkened by the solid Cells
-    /// around it in front of its face, and a quad is split where that changes across it.
+    /// the colours and textures of a quad's value. With `occluders`, the faces are textured: each
+    /// quad is cut into pieces of at most [`MAX_QUAD_ROWS`] along its texture's v axis, each
+    /// corner is darkened by the solid Cells around it in front of its face, and a quad is split
+    /// where that changes across it.
     fn from_quads(
         quads: &[Vec<Quad>; 6],
         look: impl Fn(u16) -> FaceLook,
@@ -342,22 +454,19 @@ impl ChunkGeometry {
             let side = Side::of(face);
             for &quad in quads {
                 let voxel = u16::try_from(quad.voxel_id()).expect("values are u16");
-                let FaceLook { color, band } = look(voxel);
+                let TileLook { color, band } = look(voxel).on(side);
                 let rect = side.rect(face.vertices_packed(quad));
                 match occluders {
                     Some(occluders) => {
-                        let start = geometry.positions.len();
-                        geometry.push_occluded(rect, color, occluders, &mut scratch);
-                        let [u, v] = side.along();
-                        geometry
-                            .uvs
-                            .extend(geometry.positions[start..].iter().map(|p| {
-                                let row = match band {
-                                    Some(band) => (band * BAND_HEIGHT + 1) as f32 + p[v],
-                                    None => ATLAS_HEIGHT as f32 - 0.5,
-                                };
-                                [p[u], row / ATLAS_HEIGHT as f32]
-                            }));
+                        for piece in rect.rows() {
+                            let start = geometry.positions.len();
+                            geometry.push_occluded(piece, color, occluders, &mut scratch);
+                            geometry.uvs.extend(
+                                geometry.positions[start..]
+                                    .iter()
+                                    .map(|&position| piece.uv(position, band)),
+                            );
+                        }
                     }
                     None => geometry.push_rect(rect, color, [UNOCCLUDED; 4]),
                 }
@@ -574,6 +683,16 @@ impl Side {
         [(self.axis + 1) % 3, (self.axis + 2) % 3]
     }
 
+    /// The axes a face's texture runs along, `[u, v]`, and whether v counts down from the
+    /// top: on side faces v is world y, so a tile stands upright on all four sides.
+    fn texture_axes(self) -> ([usize; 2], bool) {
+        match self.axis {
+            1 => ([2, 0], false), // top and bottom: u along z, v along x
+            0 => ([2, 1], true),  // ±x faces: u along z, v down world y
+            _ => ([0, 1], true),  // ±z faces: u along x, v down world y
+        }
+    }
+
     /// The rectangle a quad's vertices, as the mesher gives them, span.
     fn rect(self, vertices: [Vertex; 4]) -> Rect {
         let positions = vertices.map(|vertex| vertex.xyz().map(|c| c as i32));
@@ -599,6 +718,58 @@ struct Rect {
     plane: i32,
     u: [i32; 2],
     v: [i32; 2],
+}
+
+impl Rect {
+    /// The Cell corners the rectangle runs between along world `axis`, one of the two it spans.
+    fn span(&self, axis: usize) -> [i32; 2] {
+        if axis == self.side.along()[0] {
+            self.u
+        } else {
+            self.v
+        }
+    }
+
+    /// The rectangle cut into pieces of at most [`MAX_QUAD_ROWS`] Cells along its texture's v
+    /// axis, from its low edge up.
+    fn rows(self) -> impl Iterator<Item = Rect> {
+        let ([_, v_axis], _) = self.side.texture_axes();
+        let [start, end] = self.span(v_axis);
+        (start..end).step_by(MAX_QUAD_ROWS).map(move |from| {
+            let to = end.min(from + MAX_QUAD_ROWS as i32);
+            if v_axis == self.side.along()[0] {
+                Rect {
+                    u: [from, to],
+                    ..self
+                }
+            } else {
+                Rect {
+                    v: [from, to],
+                    ..self
+                }
+            }
+        })
+    }
+
+    /// The texture coordinates, in the solid atlas, of `position` on this piece of a face, or on
+    /// any part of it: one tile per metre along both axes, with rows counted from the piece's
+    /// own edge in `band`. `None` samples the centre of the white tile.
+    fn uv(&self, position: [f32; 3], band: Option<usize>) -> [f32; 2] {
+        let ([u, v], down) = self.side.texture_axes();
+        let [low, high] = self.span(v).map(|edge| edge as f32);
+        let row = match band {
+            Some(band) => {
+                let offset = if down {
+                    high - position[v]
+                } else {
+                    position[v] - low
+                };
+                (band * BAND_HEIGHT + 1) as f32 + offset
+            }
+            None => ATLAS_HEIGHT as f32 - 0.5,
+        };
+        [position[u], row / ATLAS_HEIGHT as f32]
+    }
 }
 
 /// Which Cells of a Chunk's padded cube are solid, including those along its edges and at its
@@ -788,6 +959,53 @@ mod tests {
         quads_of, shaded_quads, world,
     };
 
+    /// The atlas row a texture coordinate samples, counted in tiles from the atlas's top: 171
+    /// tiles, 17 bands of 10 and the white tile. Band `b`'s first repeat starts at row `b * 10 + 1`.
+    fn row(uv: [f32; 2]) -> f32 {
+        uv[1] * 171.0
+    }
+
+    /// Rows are fractions of the atlas's height in `f32`, so read back they are off by up to
+    /// about 171 × 2⁻²⁴.
+    const ROW_TOLERANCE: f32 = 0.0001;
+
+    /// One quad of a solid mesh, as the mesher wrote it: its corners' positions, colours and
+    /// texture coordinates, and its normal.
+    struct TexturedQuad {
+        positions: [[f32; 3]; 4],
+        normal: [f32; 3],
+        colors: [[f32; 4]; 4],
+        uvs: [[f32; 2]; 4],
+    }
+
+    fn textured_quads(mesh: &ChunkGeometry) -> Vec<TexturedQuad> {
+        assert_eq!(mesh.uvs.len(), mesh.positions.len());
+        (0..mesh.positions.len() / 4)
+            .map(|quad| {
+                let corners = quad * 4..quad * 4 + 4;
+                TexturedQuad {
+                    positions: mesh.positions[corners.clone()].try_into().unwrap(),
+                    normal: mesh.normals[quad * 4],
+                    colors: mesh.colors[corners.clone()].try_into().unwrap(),
+                    uvs: mesh.uvs[corners].try_into().unwrap(),
+                }
+            })
+            .collect()
+    }
+
+    /// The world axes a face with `normal` lays its texture along, u then v: u along z on x faces
+    /// and on tops and bottoms, along x on z faces; v along x on tops and bottoms, and along y
+    /// on every side.
+    fn texture_axes_of(normal: [f32; 3]) -> [usize; 2] {
+        if normal[1] != 0.0 {
+            [2, 0]
+        } else if normal[0] != 0.0 {
+            [2, 1]
+        } else {
+            [0, 1]
+        }
+    }
+
     #[test]
     fn solid_faces_repeat_once_per_metre_across_chunk_borders() {
         let cells: Vec<_> = (30..35)
@@ -798,50 +1016,59 @@ mod tests {
             let chunk =
                 ChunkNeighbourhood::gather(ChunkPos::new(x, 0, 0), |pos| world.get(&pos).cloned())
                     .unwrap();
-            let mesh = mesh_solids(&chunk, &SolidColors::new(&elements())).into_mesh();
-            let bevy::mesh::VertexAttributeValues::Float32x2(uvs) =
-                mesh.attribute(Mesh::ATTRIBUTE_UV_0).unwrap()
-            else {
-                panic!("expected UV coordinates")
-            };
-            let positions = mesh
-                .attribute(Mesh::ATTRIBUTE_POSITION)
-                .unwrap()
-                .as_float3()
-                .unwrap();
-            let normals = mesh
-                .attribute(Mesh::ATTRIBUTE_NORMAL)
-                .unwrap()
-                .as_float3()
-                .unwrap();
-            // Each Chunk has four merged sides and one end cap.
-            assert_eq!(uvs.len(), 20);
-            for ((uv, &[x, y, z]), normal) in uvs.iter().zip(positions).zip(normals) {
-                let expected = if normal[0] != 0.0 {
-                    [y, z]
-                } else if normal[1] != 0.0 {
-                    [z, x]
-                } else {
-                    [x, y]
-                };
-                // Granite begins after 34 Dirt tiles and its first wrap tile.
-                assert_eq!(uv[0], expected[0]);
-                assert!((uv[1] * 137.0 - 35.0 - expected[1]).abs() < 0.00001);
+            let mesh = mesh_solids(&chunk, &SolidColors::new(&elements()));
+            let quads = textured_quads(&mesh);
+            // Each Chunk has four merged sides and one end cap, each shorter than 8 m.
+            assert_eq!(quads.len(), 5);
+            for TexturedQuad {
+                positions,
+                normal,
+                uvs,
+                ..
+            } in quads
+            {
+                let [u_axis, v_axis] = texture_axes_of(normal);
+                for (p, uv) in positions.iter().zip(uvs) {
+                    // One tile per metre along u, from the Chunk's own origin.
+                    assert_eq!(uv[0], p[u_axis]);
+                    // Every corner lands on a tile's edge, as it does in the next Chunk: the
+                    // pattern lines up across the border.
+                    assert!((row(uv) - row(uv).round()).abs() < ROW_TOLERANCE, "{uv:?}");
+                    // Granite is band 1: its repeats run from row 11 to row 19.
+                    assert!((11.0 - ROW_TOLERANCE..=19.0 + ROW_TOLERANCE).contains(&row(uv)));
+                }
+                for (a, uv_a) in positions.iter().zip(uvs) {
+                    for (b, uv_b) in positions.iter().zip(uvs) {
+                        // One row per metre along v, within the quad.
+                        let rows = (row(uv_b) - row(uv_a)).abs();
+                        let metres = (b[v_axis] - a[v_axis]).abs();
+                        assert!(
+                            (rows - metres).abs() < ROW_TOLERANCE,
+                            "{rows} rows over {metres} m"
+                        );
+                    }
+                }
             }
         }
     }
 
     #[test]
     fn a_remesh_uses_element_identity_and_preserves_untextured_colours() {
+        const COLOR: [f32; 4] = [0.4, 0.3, 0.7, 1.0];
+        const WHITE: [f32; 4] = [1.0; 4];
         let world = world(&[(CellPos::new(5, 6, 7), "Granite")]);
         let chunk = origin_neighbourhood(&world);
-        // Reuse the same Cell (Element index 1) with each replacement table.
-        for (name, first_row) in [
-            ("Dirt", 1),
-            ("Granite", 35),
-            ("Ice", 69),
-            ("Igneous Rock", 103),
-            ("Quartz", 0),
+        // Reuse the same Cell (Element index 1) with each replacement table. Band `b` starts at
+        // row `b * 10 + 1`. Tinted tiles keep the Element's colour; full-colour ones are white.
+        for (name, first_row, color) in [
+            ("Dirt", Some(1.0), COLOR),
+            ("Granite", Some(11.0), COLOR),
+            ("Ice", Some(21.0), COLOR),
+            ("Igneous Rock", Some(31.0), COLOR),
+            ("Sand", Some(61.0), WHITE),
+            ("Perlite", Some(151.0), WHITE),
+            ("Bedrock", Some(161.0), WHITE),
+            ("Quartz", None, COLOR),
         ] {
             let mut table = ElementTable::new();
             table.add(sim::Element::new(name).color([0.4, 0.3, 0.7]));
@@ -849,23 +1076,228 @@ mod tests {
             assert_eq!(mesh.uvs.len(), 24);
             for ((uv, position), normal) in mesh.uvs.iter().zip(&mesh.positions).zip(&mesh.normals)
             {
-                let v = if normal[0] != 0.0 {
-                    position[2]
-                } else if normal[1] != 0.0 {
-                    position[0]
+                // The Cell spans (5, 6, 7) to (6, 7, 8). Tops and bottoms count rows along x
+                // from x = 5; sides count them down y from y = 7.
+                let offset = if normal[1] != 0.0 {
+                    position[0] - 5.0
                 } else {
-                    position[1]
+                    7.0 - position[1]
                 };
                 // The white fallback samples the centre of the last tile.
-                let row = if name == "Quartz" {
-                    136.5
-                } else {
-                    first_row as f32 + v
-                };
-                assert!((uv[1] * 137.0 - row).abs() < 0.00002);
+                let expected = first_row.map_or(170.5, |first| first + offset);
+                assert!(
+                    (row(*uv) - expected).abs() < ROW_TOLERANCE,
+                    "{name}: {uv:?}"
+                );
             }
-            assert_eq!(mesh.colors, vec![[0.4, 0.3, 0.7, 1.0]; 24]);
+            assert_eq!(mesh.colors, vec![color; 24], "{name}");
         }
+    }
+
+    #[test]
+    fn long_faces_are_cut_into_quads_of_at_most_eight_rows() {
+        // A Granite pillar from (5, 2, 5) to (6, 22, 6): 20 m tall, in open space.
+        let pillar: Vec<_> = (2..22)
+            .map(|y| (CellPos::new(5, y, 5), "Granite"))
+            .collect();
+        let mesh = mesh_solids(
+            &origin_neighbourhood(&world(&pillar)),
+            &SolidColors::new(&elements()),
+        );
+        let mut heights: Vec<([i32; 3], f32)> = Vec::new();
+        for TexturedQuad {
+            positions,
+            normal,
+            uvs,
+            ..
+        } in textured_quads(&mesh)
+        {
+            if normal[1] != 0.0 {
+                continue;
+            }
+            let ys = positions.map(|p| p[1]);
+            let height = ys.iter().copied().fold(f32::MIN, f32::max)
+                - ys.iter().copied().fold(f32::MAX, f32::min);
+            heights.push((normal.map(|n| n as i32), height));
+            for uv in uvs {
+                // Granite's band holds rows 10 to 20: a wrap tile, 8 repeats, a wrap tile.
+                assert!(
+                    (11.0 - ROW_TOLERANCE..=19.0 + ROW_TOLERANCE).contains(&row(uv)),
+                    "{uv:?}"
+                );
+            }
+        }
+        heights.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        // 20 = 8 + 8 + 4, on each of the four sides.
+        let mut expected = Vec::new();
+        for normal in [[-1, 0, 0], [0, 0, -1], [0, 0, 1], [1, 0, 0]] {
+            expected.extend([(normal, 4.0), (normal, 8.0), (normal, 8.0)]);
+        }
+        expected.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        assert_eq!(heights, expected);
+
+        // A Granite slab from (2, 5, 2) to (22, 6, 22). Its top runs its texture's v along x, so
+        // it is cut along x, into 8 + 8 + 4, each the slab's full 20 m along z.
+        let mut slab = Vec::new();
+        for x in 2..22 {
+            for z in 2..22 {
+                slab.push((CellPos::new(x, 5, z), "Granite"));
+            }
+        }
+        let mesh = mesh_solids(
+            &origin_neighbourhood(&world(&slab)),
+            &SolidColors::new(&elements()),
+        );
+        let mut top: Vec<_> = shaded_quads(&mesh)
+            .into_iter()
+            .filter(|quad| quad.normal == UP)
+            .map(|quad| (quad.min, quad.max))
+            .collect();
+        top.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        assert_eq!(
+            top,
+            vec![
+                ([2.0, 6.0, 2.0], [10.0, 6.0, 22.0]),
+                ([10.0, 6.0, 2.0], [18.0, 6.0, 22.0]),
+                ([18.0, 6.0, 2.0], [22.0, 6.0, 22.0]),
+            ]
+        );
+    }
+
+    #[test]
+    fn side_tiles_stand_upright_on_every_side() {
+        // A Granite Cell from (5, 6, 7) to (6, 7, 8).
+        let world = world(&[(CellPos::new(5, 6, 7), "Granite")]);
+        let mesh = mesh_solids(
+            &origin_neighbourhood(&world),
+            &SolidColors::new(&elements()),
+        );
+        let mut sides = 0;
+        for TexturedQuad {
+            positions,
+            normal,
+            uvs,
+            ..
+        } in textured_quads(&mesh)
+        {
+            if normal[1] != 0.0 {
+                continue;
+            }
+            sides += 1;
+            for (p, uv) in positions.iter().zip(uvs) {
+                // Granite is band 1. Its tile's top, row 11, is at the Cell's top, y = 7, and
+                // its bottom, row 12, at the Cell's bottom.
+                let expected = if p[1] == 7.0 { 11.0 } else { 12.0 };
+                assert!(
+                    (row(uv) - expected).abs() < ROW_TOLERANCE,
+                    "{normal:?} at {p:?}: {uv:?}"
+                );
+            }
+        }
+        assert_eq!(sides, 4);
+    }
+
+    #[test]
+    fn grass_draws_its_own_top_and_side_and_dirt_below() {
+        let mut table = ElementTable::new();
+        table.add(sim::Element::new("Grass").color([0.3, 0.55, 0.18]));
+        table.add(sim::Element::new("Dirt").color([0.45, 0.3, 0.18]));
+        // A single Cell in open space. It is Element index 1: Granite in the test Elements' world,
+        // Grass in `table`.
+        let world = world(&[(CellPos::new(5, 6, 7), "Granite")]);
+        let mesh = mesh_solids(&origin_neighbourhood(&world), &SolidColors::new(&table));
+
+        let quads = textured_quads(&mesh);
+        assert_eq!(quads.len(), 6);
+        for TexturedQuad {
+            normal,
+            colors,
+            uvs,
+            ..
+        } in quads
+        {
+            // In open space nothing shades a corner, so these are the colours before shading.
+            // Band `b`'s rows are `b * 10` to `b * 10 + 10`.
+            let (band, color) = if normal == UP {
+                (4.0, [1.0; 4])
+            } else if normal[1] < 0.0 {
+                (0.0, DIRT)
+            } else {
+                (5.0, [1.0; 4])
+            };
+            assert_eq!(colors, [color; 4], "{normal:?}");
+            for uv in uvs {
+                let row = row(uv);
+                assert!(
+                    (band * 10.0 + 1.0 - ROW_TOLERANCE..=band * 10.0 + 9.0 + ROW_TOLERANCE)
+                        .contains(&row),
+                    "{normal:?}: row {row}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn full_colour_tiles_keep_their_own_colours() {
+        // Copper Cells in an L, from (5, 6, 5) to (7, 7, 7) less its (6, 6, 6) corner, so the
+        // faces in the crook are shaded by the Copper beside them. They are Element index 1:
+        // Granite in the test Elements' world, Copper in `table`.
+        let mut table = ElementTable::new();
+        table.add(sim::Element::new("Copper").color([0.85, 0.5, 0.3]));
+        let world = world(&[
+            (CellPos::new(5, 6, 5), "Granite"),
+            (CellPos::new(6, 6, 5), "Granite"),
+            (CellPos::new(5, 6, 6), "Granite"),
+        ]);
+        let mesh = mesh_solids(&origin_neighbourhood(&world), &SolidColors::new(&table));
+
+        assert!(!mesh.colors.is_empty());
+        for &[r, g, b, a] in &mesh.colors {
+            // White, darkened only by its corner's shading.
+            assert!(OCCLUSION_SHADES.contains(&r), "{r}");
+            assert_eq!([g, b, a], [r, r, 1.0]);
+        }
+        assert!(
+            mesh.colors.iter().any(|&[r, ..]| r < 1.0),
+            "the crook is shaded"
+        );
+    }
+
+    #[test]
+    fn the_shipped_atlas_has_seventeen_bands_and_a_white_tile() {
+        use bevy::image::{CompressedImageFormats, Image, ImageSampler, ImageType};
+
+        let png = std::fs::read(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/assets/textures/solids.png"
+        ))
+        .expect("the solid atlas");
+        // The PNG signature (8 bytes), then the IHDR chunk's length and type (8 bytes), then
+        // its width and height, big-endian.
+        let be = |at: usize| u32::from_be_bytes(png[at..at + 4].try_into().unwrap());
+        // 17 bands × 10 tiles + 1 white tile = 171 tiles of 16 px = 2,736 px.
+        assert_eq!((be(16), be(20)), (16, 2736));
+
+        let image = Image::from_buffer(
+            &png,
+            ImageType::Extension("png"),
+            CompressedImageFormats::NONE,
+            true,
+            ImageSampler::Default,
+            RenderAssetUsages::default(),
+        )
+        .expect("the solid atlas decodes");
+        let data = image.data.as_deref().expect("decoded pixels");
+        let tile_bytes = data.len() / 171;
+        let tile = |row: usize| &data[row * tile_bytes..(row + 1) * tile_bytes];
+        // Sand is band 6: rows 60 to 69 all hold its tile.
+        for row in 61..70 {
+            assert_eq!(tile(row), tile(60), "row {row}");
+        }
+        assert!(
+            tile(170).iter().all(|&byte| byte == 255),
+            "the last tile is white"
+        );
     }
 
     fn padded(world: &World) -> PaddedChunk {

@@ -162,6 +162,6 @@ Shared decisions:
 | [60 Generate ore veins](60-ore-veins.md) | Coal near the surface, Copper and Iron deeper, and rare Gold near the shell, in blobs a few Cells across. | 57, 59 | in-game check pending |
 | [61 Generate Temperate, Desert and Tundra Biomes](61-biomes.md) | You spawn on Grass. A few hundred metres away lie Sand dunes over Sandstone at 45 °C and an Ice sheet at −20 °C, with temperatures blending at their borders. | 57, 58, 59, 60 | done |
 | [62 Show the Biome in the readout](62-biome-readout.md) | The top-right readout shows "Biome · Desert" for the column you stand in. | 61 | done |
-| [63 Give solids per-face, full-colour tiles](63-per-face-solid-tiles.md) | Grass has its own top and side tiles over Dirt. Side tiles stand upright, and the atlas holds 17 bands within the GPU's texture limit. | 57 | |
+| [63 Give solids per-face, full-colour tiles](63-per-face-solid-tiles.md) | Grass has its own top and side tiles over Dirt. Side tiles stand upright, and the atlas holds 17 bands within the GPU's texture limit. | 57 | done |
 | [64 Draw the new solid tiles](64-solid-tile-art.md) | All 13 new solids have finished, seamless pixel-art tiles, identifiable in a greyscale capture. | 63 | |
 | [65 Make molten metals glow like Magma](65-molten-metal-glow.md) | Pools and rain of Molten Copper, Iron and Gold glow and light their surroundings, each in its own tint. | 57 | |
