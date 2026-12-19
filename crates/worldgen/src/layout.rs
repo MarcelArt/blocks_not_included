@@ -3,6 +3,8 @@
 //! (`docs/plans/07-world-generation.md`). A Planet samples the same fields, blended so that they
 //! repeat every lap along x and z ([`Samples`]).
 
+use std::ops::RangeInclusive;
+
 use fastnoise_lite::{FastNoiseLite, FractalType, NoiseType};
 use sim::{Bounds, CHUNK_SIZE};
 
@@ -66,6 +68,33 @@ const POCKET_THRESHOLD: f32 = 0.7;
 const POCKET_KIND_FREQUENCY: f32 = 1.0 / 64.0;
 const POCKET_KIND_SPLIT: f32 = 0.2;
 
+/// Ore replaces Granite where its blob field lies above its threshold, within its heights. Each
+/// blob is a few Cells across. Rarer ores have higher thresholds.
+const ORE_FREQUENCY: f32 = 1.0 / 12.0;
+
+/// An ore, which replaces Granite here and there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Ore {
+    Coal,
+    Copper,
+    Iron,
+    Gold,
+}
+
+/// Each ore, the heights it lies within, and its threshold, from rarest to most common: where
+/// blobs overlap, the rarer ore wins.
+///
+/// Measured in the sandbox with seed 21, over 40 Chunks from y = −128 up to 31 (the test
+/// `each_ore_lies_only_within_its_heights_and_some_of_each_appears`), each ore makes up this
+/// share of the Granite and ore within its heights: Coal 7.3%, Copper 4.6%, Iron 4.8% and Gold
+/// 2.9%.
+pub(crate) const ORES: [(Ore, RangeInclusive<i32>, f32); 4] = [
+    (Ore::Gold, -116..=-80, 0.80),
+    (Ore::Iron, -110..=-30, 0.72),
+    (Ore::Copper, -80..=-10, 0.72),
+    (Ore::Coal, -50..=30, 0.62),
+];
+
 /// Seeds the noise fields; each field mixes in its own salt, so they don't line up.
 mod salt {
     pub const SURFACE: u64 = 1;
@@ -74,6 +103,8 @@ mod salt {
     pub const POCKETS: u64 = 4;
     pub const POCKET_KINDS: u64 = 5;
     pub const SHELL_GAPS: u64 = 6;
+    /// One per ore, in [`ORES`](super::ORES) order.
+    pub const ORES: [u64; 4] = [7, 8, 9, 10];
 }
 
 /// What a pocket is filled with, before any Phase Transition.
@@ -106,6 +137,8 @@ pub(crate) struct Terrain {
     pockets: FastNoiseLite,
     pocket_kinds: FastNoiseLite,
     shell_gaps: FastNoiseLite,
+    /// One blob field per ore, in [`ORES`] order.
+    ores: [FastNoiseLite; 4],
     /// How many Cells around the Planet the fields repeat along x and z, or `None` for the
     /// sandbox's, which go on without end.
     around: Option<[f64; 2]>,
@@ -127,6 +160,7 @@ impl Terrain {
             pockets: noise(seed, salt::POCKETS, POCKET_FREQUENCY),
             pocket_kinds: noise(seed, salt::POCKET_KINDS, POCKET_KIND_FREQUENCY),
             shell_gaps: noise(seed, salt::SHELL_GAPS, SHELL_GAP_FREQUENCY),
+            ores: salt::ORES.map(|salt| noise(seed, salt, ORE_FREQUENCY)),
             around: bounds
                 .wrap_chunks()
                 .map(|chunks| chunks.map(|chunks| f64::from(chunks) * CHUNK_SIZE as f64)),
@@ -185,6 +219,18 @@ impl Terrain {
         } else {
             Pocket::CarbonDioxide
         })
+    }
+
+    /// The ore at `y` in `column`, if Granite there gives way to one.
+    pub fn ore(&self, column: &Column, y: i32) -> Option<Ore> {
+        let yf = f64::from(y);
+        ORES.iter()
+            .zip(&self.ores)
+            .find_map(|((ore, heights, threshold), field)| {
+                (heights.contains(&y)
+                    && column.samples.sample(|x, z| field.get_noise_3d(x, yf, z)) > *threshold)
+                    .then_some(*ore)
+            })
     }
 }
 

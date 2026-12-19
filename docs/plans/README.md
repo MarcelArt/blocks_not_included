@@ -159,7 +159,7 @@ Shared decisions:
 | [57 Add Grass, ores, Sand, metals and Perlite](57-new-elements.md) | Fourteen new Elements place from the palette. Copper Ore heated past 1358 K becomes Molten Copper, which cools into Copper. Dig times come from `elements.ron`. | — | in-game check pending |
 | [58 Make Loose solids fall](58-loose-sand-falls.md) | Digging out the block under a stack of Sand drops the whole stack one Cell per Tick. Sand sinks through Water and rests on Magma. | 57 | in-game check pending |
 | [59 Raise the floor to y = −128 over a hot Magma band](59-shallow-floor.md) | A new World has Bedrock at −128, Magma at 1600 K above it and a Perlite shell over that, with holes here and there where the Magma shows. Older Worlds show as incompatible. | 57, after 56 | done |
-| [60 Generate ore veins](60-ore-veins.md) | Coal near the surface, Copper and Iron deeper, and rare Gold near the shell, in blobs a few Cells across. | 57, 59 | |
+| [60 Generate ore veins](60-ore-veins.md) | Coal near the surface, Copper and Iron deeper, and rare Gold near the shell, in blobs a few Cells across. | 57, 59 | in-game check pending |
 | [61 Generate Temperate, Desert and Tundra Biomes](61-biomes.md) | You spawn on Grass. A few hundred metres away lie Sand dunes over Sandstone at 45 °C and an Ice sheet at −20 °C, with temperatures blending at their borders. | 57, 58, 59, 60 | |
 | [62 Show the Biome in the readout](62-biome-readout.md) | The top-right readout shows "Biome · Desert" for the column you stand in. | 61 | |
 | [63 Give solids per-face, full-colour tiles](63-per-face-solid-tiles.md) | Grass has its own top and side tiles over Dirt. Side tiles stand upright, and the atlas holds 17 bands within the GPU's texture limit. | 57 | |

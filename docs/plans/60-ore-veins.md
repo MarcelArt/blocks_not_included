@@ -23,7 +23,7 @@ The values are tuning proposals.
 
 - [crates/worldgen/src/layout.rs](../../crates/worldgen/src/layout.rs):
   - `Terrain` holds one `FastNoiseLite` per field.
-  - `Terrain::new` seeds each with `noise(seed, salt::…, frequency)`. The salts live in `mod salt`, values 1–5.
+  - `Terrain::new` seeds each with `noise(seed, salt::…, frequency)`. The salts live in `mod salt`, values 1–6.
   - `Terrain::pocket(column, y)` shows the pattern for a 3D blob field sampled through `column.samples.sample(|x, z| field.get_noise_3d(x, y, z))`, which makes it seamless on a Planet.
   - `POCKET_FREQUENCY = 1/16` and `POCKET_THRESHOLD = 0.7` give "small blobs, a few Cells across".
 - [crates/worldgen/src/lib.rs](../../crates/worldgen/src/lib.rs): `Generator::intended`, after step 59. Below the surface, the order is Magma band, Perlite shell, caves, the Dirt layer, then `match self.terrain.pocket(column, pos.y)`, whose `None` arm is Granite. `Generator` finds each Element by name in `with_bounds`, and reports any missing through `MissingElements`.
@@ -38,7 +38,7 @@ Files to modify: `crates/worldgen/src/layout.rs`, `crates/worldgen/src/lib.rs`, 
 
 ## Design
 
-1. **The fields** (`layout.rs`). One blob field per ore, each with its own salt (6–9), sharing one frequency:
+1. **The fields** (`layout.rs`). One blob field per ore, each with its own salt (7–10: step 59's shell gaps took 6), sharing one frequency:
 
    ```rust
    /// Ore replaces Granite where its blob field lies above its threshold, within its heights.
@@ -109,10 +109,10 @@ In `crates/worldgen/tests/generation.rs`, sample the sandbox generator (seed 21)
    - Each ore makes up a share of its range's Granite plus ore Cells within these bounds: Coal 2–12%, Copper 0.5–6%, Iron 0.5–6%, Gold 0.1–3%.
    - Gold's share is below Iron's.
 2. **`ore_lies_only_where_granite_would`**: with `Planet` on `FIRST_PLANET_BOUNDS` (seed 21), for every ore Cell in the sampled columns:
-   - it lies at least `DIRT_DEPTH_CELLS.1` (5) Cells below `Planet::surface_y(x, z)`, so never in the Dirt layer;
+   - it lies at least `Planet::dirt_depth(x, z)` Cells below `Planet::surface_y(x, z)`, so never in the Dirt layer. (A flat 5 Cells, the thickest Dirt, fails where the Dirt is 3 or 4 Cells thick and Coal lies right under it.) Where a cave breaks through the surface, both helpers shrink together, so the check stays sound;
    - it lies at or above y = −116, so never in the Perlite shell or the Magma band.
 
-   Also check that Oxygen caves and every pocket Element still appear in Chunk layers −4 to −1 in the same quantities as without ores (caves and pockets are decided first, so their Cell counts per Element match the step-59 census exactly).
+   Also check that every Element but Granite fills exactly as many Cells in those Chunks as at step 59, and that Granite plus ore fills as many as Granite did: caves, pockets, Dirt, the shell and the band are decided before ore.
 3. **`ore_veins_continue_across_each_seam_and_the_corner`**: on `FIRST_PLANET_BOUNDS`, use `seam_pairs` as in the caves test. Across each seam pair, ore Cells on one side have ore of the same kind on the other side at least as often as within the Planet's interior, within the same tolerance that test uses.
 4. **`a_generator_names_every_element_the_layout_needs_that_the_table_lacks`**: a table without the four ores is refused, naming all four.
 5. **`the_first_tick_…_makes_no_phase_transition`** keeps passing. Add a focus at `(0, -100, 0)`, among the Gold and Iron.
@@ -120,8 +120,8 @@ In `crates/worldgen/tests/generation.rs`, sample the sandbox generator (seed 21)
 
 ## Done when
 
-- [ ] `RULES_REVISION` is 4, and `ORES` documents the measured shares.
-- [ ] Tests 1–6 pass, `cargo test --workspace` passes, and `cargo clippy --workspace --all-targets` is clean.
+- [x] `RULES_REVISION` is 4, and `ORES` documents the measured shares.
+- [x] Tests 1–6 pass, `cargo test --workspace` passes, and `cargo clippy --workspace --all-targets` is clean.
 - [ ] **In game** (new Sandbox World):
   - With the Element Overlay on, fly down through a cave system. Coal shows near the surface, Copper and Iron further down, and Gold only near the Perlite shell.
   - Digging an ore Cell in Survival takes 6 s (30 Ticks).

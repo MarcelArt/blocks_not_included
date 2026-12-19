@@ -97,7 +97,7 @@ fn the_generated_terrain_is_pinned_to_the_rules_revision() {
             fingerprint(hash, &generator.generate(chunk))
         });
 
-    assert_eq!((worldgen::RULES_REVISION, hash), (3, 0xe047_33c7_3db6_fc54));
+    assert_eq!((worldgen::RULES_REVISION, hash), (4, 0x9341_71c7_61e1_8b7d));
 }
 
 #[test]
@@ -117,7 +117,7 @@ fn the_saved_planets_terrain_is_pinned_to_the_rules_revision() {
             fingerprint(hash, &generator.generate(chunk))
         });
 
-    assert_eq!((worldgen::RULES_REVISION, hash), (3, 0x48f9_6ef5_3b1f_d9ae));
+    assert_eq!((worldgen::RULES_REVISION, hash), (4, 0x8382_3c89_91af_dc52));
 }
 
 #[test]
@@ -341,7 +341,8 @@ fn generated_cells_keep_the_invariants() {
 fn the_first_tick_of_a_freshly_generated_fully_active_region_makes_no_phase_transition() {
     let elements = shipped_elements();
     // Near the surface; around the depth where Water pockets give way to Steam (about 43 Cells
-    // down); and on the floor, where Granite gives way to the Perlite shell over the Magma band.
+    // down); among the Gold and Iron Ore; and on the floor, where Granite gives way to the
+    // Perlite shell over the Magma band.
     let planet = worldgen::FIRST_PLANET_BOUNDS;
     let sandbox = |focus| (focus, None);
     // And on the first Planet: astride its corner, near the surface, and on its floor, astride the
@@ -350,6 +351,7 @@ fn the_first_tick_of_a_freshly_generated_fully_active_region_makes_no_phase_tran
     for (focus, bounds) in [
         sandbox(CellPos::new(0, 0, 0)),
         sandbox(CellPos::new(40, -64, -25)),
+        sandbox(CellPos::new(0, -100, 0)),
         sandbox(CellPos::new(-30, WORLD_BOTTOM_Y + 24, 10)),
         on_planet(CellPos::new(0, 0, 0)),
         on_planet(CellPos::new(511, WORLD_BOTTOM_Y + 24, 200)),
@@ -416,12 +418,24 @@ fn a_generator_names_every_element_the_layout_needs_that_the_table_lacks() {
     }
 
     let Err(missing) = Generator::new(1, &elements) else {
-        panic!("built a generator without Magma, Perlite, Carbon Dioxide or Hydrogen");
+        panic!("built a generator without Magma, Perlite, Carbon Dioxide, Hydrogen or ores");
     };
 
     let mut names = missing.names.clone();
     names.sort_unstable();
-    assert_eq!(names, ["Carbon Dioxide", "Hydrogen", "Magma", "Perlite"]);
+    assert_eq!(
+        names,
+        [
+            "Carbon Dioxide",
+            "Coal Ore",
+            "Copper Ore",
+            "Gold Ore",
+            "Hydrogen",
+            "Iron Ore",
+            "Magma",
+            "Perlite"
+        ]
+    );
     let message = missing.to_string();
     for name in names {
         assert!(message.contains(name), "{message:?} doesn't name {name}");
@@ -965,6 +979,10 @@ fn only_a_planet_with_a_floor_needs_bedrock() {
         "Water",
         "Carbon Dioxide",
         "Hydrogen",
+        "Coal Ore",
+        "Copper Ore",
+        "Iron Ore",
+        "Gold Ore",
     ] {
         elements.add(Element::new(name).density(1_000.0).specific_heat(1.0));
     }
@@ -1139,4 +1157,197 @@ fn hills_caves_and_pockets_fill_a_planet_halfway_round_as_beside_its_seams() {
 fn every_generated_world_has_an_oxygen_atmosphere() {
     assert_eq!(worldgen::ATMOSPHERE_GAS, "Oxygen");
     assert!(shipped_elements().id_of(worldgen::ATMOSPHERE_GAS).is_some());
+}
+
+// Ore veins (`docs/plans/60-ore-veins.md`).
+
+/// Each ore, the heights it lies within, and how much of the Granite and ore at those heights it
+/// makes up, in percent.
+const ORES: [(
+    &str,
+    std::ops::RangeInclusive<i32>,
+    std::ops::RangeInclusive<f64>,
+); 4] = [
+    ("Coal Ore", -50..=30, 2.0..=12.0),
+    ("Copper Ore", -80..=-10, 0.5..=6.0),
+    ("Iron Ore", -110..=-30, 0.5..=6.0),
+    ("Gold Ore", -116..=-80, 0.1..=3.0),
+];
+
+/// Columns of Chunks spread around the origin, to look for ore in: from Chunk layer −4, over the
+/// shell, up to layer 0, which holds the highest Coal, at y = 30.
+fn ore_chunks() -> impl Iterator<Item = ChunkPos> {
+    let columns = [
+        (0, 0),
+        (5, -3),
+        (-11, 8),
+        (40, 17),
+        (-63, -50),
+        (90, 2),
+        (-20, 70),
+        (33, -88),
+    ];
+    (BOTTOM_CHUNK_Y..=0).flat_map(move |y| columns.map(|(x, z)| ChunkPos::new(x, y, z)))
+}
+
+/// Each of `generator`'s Cells in [`ore_chunks`], with its position.
+fn ore_chunk_cells(generator: &Generator) -> impl Iterator<Item = (CellPos, Cell)> + '_ {
+    let size = CHUNK_SIZE as i32;
+    ore_chunks().flat_map(move |chunk| {
+        let origin = chunk.origin();
+        // Cells are listed a layer at a time, x fastest, then z.
+        generator
+            .generate(chunk)
+            .into_iter()
+            .enumerate()
+            .map(move |(i, cell)| {
+                let i = i as i32;
+                let (dx, dz, dy) = (i % size, i / size % size, i / (size * size));
+                (
+                    CellPos::new(origin.x + dx, origin.y + dy, origin.z + dz),
+                    cell,
+                )
+            })
+    })
+}
+
+#[test]
+fn each_ore_lies_only_within_its_heights_and_some_of_each_appears() {
+    let elements = shipped_elements();
+    let granite = elements.id_of("Granite").unwrap();
+    let ores = ORES.map(|(name, ..)| elements.id_of(name).unwrap());
+    // By y, from −128 up to 31: the Cells of each ore, and of Granite or any ore.
+    let at = |y: i32| (y - WORLD_BOTTOM_Y) as usize;
+    let heights = at(CHUNK_SIZE as i32);
+    let mut by_ore = vec![vec![0_u32; heights]; ORES.len()];
+    let mut rock = vec![0_u32; heights];
+    for (pos, cell) in ore_chunk_cells(&generator(21)) {
+        let ore = ores.iter().position(|&ore| ore == cell.element);
+        if let Some(ore) = ore {
+            by_ore[ore][at(pos.y)] += 1;
+        }
+        if ore.is_some() || cell.element == granite {
+            rock[at(pos.y)] += 1;
+        }
+    }
+
+    let mut shares = Vec::new();
+    for ((name, ys, percent), cells) in ORES.iter().zip(&by_ore) {
+        let (mut ore, mut ore_or_granite) = (0, 0);
+        for y in WORLD_BOTTOM_Y..CHUNK_SIZE as i32 {
+            if ys.contains(&y) {
+                ore += cells[at(y)];
+                ore_or_granite += rock[at(y)];
+            } else {
+                assert_eq!(cells[at(y)], 0, "{name} at y = {y}, outside {ys:?}");
+            }
+        }
+        // 7.34% Coal, 4.60% Copper, 4.75% Iron and 2.92% Gold, of 307,960, 461,840, 558,615 and
+        // 252,330 Cells of Granite or ore.
+        let share = 100.0 * f64::from(ore) / f64::from(ore_or_granite);
+        assert!(
+            percent.contains(&share),
+            "{name} makes up {share:.2}% of the {ore_or_granite} Cells of Granite or ore within \
+             {ys:?}, outside {percent:?}"
+        );
+        shares.push(share);
+    }
+    let [_, _, iron, gold] = shares[..] else {
+        unreachable!()
+    };
+    assert!(gold < iron, "Gold makes up {gold}%, Iron only {iron}%");
+}
+
+#[test]
+fn ore_lies_only_where_granite_would() {
+    let planet = Planet::new(21, worldgen::FIRST_PLANET_BOUNDS);
+    let mut cells_by_element: HashMap<&str, u32> = HashMap::new();
+    let mut columns: HashMap<(i32, i32), (i32, usize)> = HashMap::new();
+    for (pos, cell) in ore_chunk_cells(&planet.generator) {
+        let name = planet.elements.get(cell.element).name.as_str();
+        *cells_by_element.entry(name).or_default() += 1;
+        if !name.ends_with(" Ore") {
+            continue;
+        }
+        // Never in the Perlite shell, y = −119 to −117, or the Magma band under it, even where
+        // the shell has a gap and Granite lies there.
+        assert!(pos.y >= -116, "{name} at {pos:?}");
+        // Never in the Dirt layer: below it, however thick it is in this column. Where a cave
+        // breaks through the surface and some of the Dirt, the surface lies lower and the Dirt
+        // is thinner by at least as much; where it carves away all of the Dirt, the highest Cell
+        // that isn't gas lies at or above any ore.
+        let (surface_y, dirt_depth) = *columns.entry((pos.x, pos.z)).or_insert_with(|| {
+            (
+                planet.surface_y(pos.x, pos.z),
+                planet.dirt_depth(pos.x, pos.z),
+            )
+        });
+        assert!(
+            pos.y <= surface_y - dirt_depth as i32,
+            "{name} at {pos:?}, under {dirt_depth} Cells of Dirt from y = {surface_y}"
+        );
+    }
+
+    // The band, the shell, caves, the Dirt and pockets are all decided before ore, so every
+    // Element but Granite fills as many Cells as it did before there was ore (step 59, seed 21):
+    // ore only takes Granite's place.
+    let granite = cells_by_element.remove("Granite").unwrap_or_default();
+    let ore: u32 = ORES
+        .iter()
+        .filter_map(|(name, ..)| cells_by_element.remove(name))
+        .sum();
+    assert_eq!(granite + ore, 841_934);
+    assert!(ore > 0, "no ore among {granite} Cells of Granite");
+    assert_eq!(
+        cells_by_element,
+        HashMap::from([
+            ("Oxygen", 291_020),
+            ("Water", 5_797),
+            ("Steam", 8_976),
+            ("Carbon Dioxide", 17_814),
+            ("Hydrogen", 16_013),
+            ("Dirt", 31_777),
+            ("Perlite", 23_661),
+            ("Magma", 65_536),
+            ("Bedrock", 8_192),
+        ])
+    );
+}
+
+#[test]
+fn ore_veins_continue_across_each_seam_and_the_corner() {
+    let bounds = worldgen::FIRST_PLANET_BOUNDS;
+    let planet = Planet::new(21, bounds);
+    // The ore in the Cell at `pos`, if there is one.
+    let ore = |pos| Some(planet.name(pos)).filter(|name| name.ends_with(" Ore"));
+    // Of the pairs of Cells side by side, in `columns` at every height ore lies at, where either
+    // is ore, the share where both are the same ore.
+    let alike = |columns: &[ColumnPair]| {
+        let (mut pairs, mut alike) = (0_u32, 0_u32);
+        for &((x0, z0), (x1, z1)) in columns {
+            for y in -116..=30 {
+                let (a, b) = (ore(CellPos::new(x0, y, z0)), ore(CellPos::new(x1, y, z1)));
+                if a.is_some() || b.is_some() {
+                    pairs += 1;
+                    alike += u32::from(a == b);
+                }
+            }
+        }
+        // Enough pairs for the share to mean something.
+        assert!(pairs >= 100, "only {pairs} pairs");
+        f64::from(alike) / f64::from(pairs)
+    };
+    for seam in seam_pairs(bounds) {
+        let (across, beside) = (alike(&seam.across), alike(&seam.beside));
+        // Veins carry on across the seam about as often as from one column to the next beside
+        // it, within the tolerance the caves and pockets have: 0.48 across and 0.51 beside the X
+        // seam, 0.51 and 0.50 by the Z seam, and 0.42 and 0.34 at the corner, over 196 and 388
+        // pairs. Without the wrap, the two sides would be unrelated, and the same ore only about
+        // as often as some ore is at all, under 0.08.
+        assert!(
+            across >= 0.7 * beside,
+            "{}: ore alike {across} across, {beside} beside",
+            seam.name
+        );
+    }
 }

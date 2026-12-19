@@ -3,10 +3,12 @@
 //!
 //! Rolling hills around y = 0 under an Oxygen Atmosphere; a few Cells of Dirt over Granite that
 //! warms with depth, riddled with Oxygen-filled caves and small pockets of Water, Carbon Dioxide
-//! and Hydrogen; and at the bottom of the world, a band of Magma at 1600 K under a shell of
-//! Perlite, which keeps the band's heat in. A Planet's terrain is the same, but repeats every lap
-//! along x and z, with no break at its seams, and a Planet with a floor has Bedrock under the
-//! Magma. The values are in `layout.rs`.
+//! and Hydrogen, and veined with ore at fixed heights: Coal near the surface, Copper and Iron
+//! deeper, and Gold deepest, down to y = −116, just over the shell of a world 128 Cells deep; and
+//! at the bottom of the world, a band of Magma at 1600 K under a shell of Perlite, which keeps the
+//! band's heat in. A Planet's terrain is the same, but repeats every lap along x and z, with no
+//! break at its seams, and a Planet with a floor has Bedrock under the Magma. The values are in
+//! `layout.rs`.
 //!
 //! Every Cell comes out already past any Phase Transition its temperature calls for
 //! (`transitions.rs`), and full: Density × 1 m³, which for a gas is roughly one atmosphere.
@@ -22,8 +24,8 @@ use std::fmt;
 use sim::{Bounds, CHUNK_SIZE, Cell, CellPos, ChunkPos, ChunkSource, ElementId, ElementTable};
 
 use layout::{
-    ATMOSPHERE_TEMPERATURE_K, Column, MAGMA_BAND_CELLS, MAGMA_TEMPERATURE_K, PERLITE_SHELL_CELLS,
-    Pocket, Terrain, ground_temperature,
+    ATMOSPHERE_TEMPERATURE_K, Column, MAGMA_BAND_CELLS, MAGMA_TEMPERATURE_K, Ore,
+    PERLITE_SHELL_CELLS, Pocket, Terrain, ground_temperature,
 };
 
 use transitions::Transitions;
@@ -35,7 +37,7 @@ use transitions::Transitions;
 /// with. Bump this whenever the same seed and Elements would generate different Cells; the test
 /// `the_generated_terrain_is_pinned_to_the_rules_revision` fails until you do. Changes that
 /// generate the same Cells, such as speeding the generator up, keep saves compatible.
-pub const RULES_REVISION: u32 = 3;
+pub const RULES_REVISION: u32 = 4;
 
 /// The gas that fills the Atmosphere of every generated world, by name.
 pub const ATMOSPHERE_GAS: &str = OXYGEN;
@@ -49,6 +51,10 @@ const PERLITE: &str = "Perlite";
 const WATER: &str = "Water";
 const CARBON_DIOXIDE: &str = "Carbon Dioxide";
 const HYDROGEN: &str = "Hydrogen";
+const COAL_ORE: &str = "Coal Ore";
+const COPPER_ORE: &str = "Copper Ore";
+const IRON_ORE: &str = "Iron Ore";
+const GOLD_ORE: &str = "Gold Ore";
 
 const BEDROCK: &str = "Bedrock";
 
@@ -74,6 +80,10 @@ pub struct Generator {
     water: ElementId,
     carbon_dioxide: ElementId,
     hydrogen: ElementId,
+    coal_ore: ElementId,
+    copper_ore: ElementId,
+    iron_ore: ElementId,
+    gold_ore: ElementId,
     transitions: Transitions,
     /// The Mass of a full Cell of each Element, indexed by [`ElementId::index`].
     full_mass_grams: Vec<u32>,
@@ -136,6 +146,10 @@ impl Generator {
             water: find(WATER),
             carbon_dioxide: find(CARBON_DIOXIDE),
             hydrogen: find(HYDROGEN),
+            coal_ore: find(COAL_ORE),
+            copper_ore: find(COPPER_ORE),
+            iron_ore: find(IRON_ORE),
+            gold_ore: find(GOLD_ORE),
             transitions: Transitions::new(elements),
             full_mass_grams: elements
                 .iter()
@@ -161,8 +175,9 @@ impl Generator {
     ///
     /// A floor is Bedrock wherever the surface lies. Above the surface is the Atmosphere. Below
     /// it, the Magma band comes first, at its own temperature, then the Perlite shell, then caves,
-    /// then the Dirt layer, and pockets only replace the Granite under that. Caves never carve
-    /// into the band or the shell; in a gap in the shell, its Cells are ground like any other.
+    /// then the Dirt layer, and pockets only replace the Granite under that, then ore whatever
+    /// Granite is left. Caves never carve into the band or the shell; in a gap in the shell, its
+    /// Cells are ground like any other, though too deep for any ore.
     fn intended(&self, pos: CellPos, column: &Column) -> (ElementId, f32) {
         let depth = column.surface_y - pos.y;
         if let Some((_, bedrock)) = self.floor.filter(|&(floor_y, _)| pos.y == floor_y) {
@@ -185,7 +200,13 @@ impl Generator {
                 Some(Pocket::Water) => self.water,
                 Some(Pocket::CarbonDioxide) => self.carbon_dioxide,
                 Some(Pocket::Hydrogen) => self.hydrogen,
-                None => self.granite,
+                None => match self.terrain.ore(column, pos.y) {
+                    Some(Ore::Coal) => self.coal_ore,
+                    Some(Ore::Copper) => self.copper_ore,
+                    Some(Ore::Iron) => self.iron_ore,
+                    Some(Ore::Gold) => self.gold_ore,
+                    None => self.granite,
+                },
             }
         };
         (element, ground_temperature(depth))
