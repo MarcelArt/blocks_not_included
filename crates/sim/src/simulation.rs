@@ -532,8 +532,7 @@ impl Simulation {
         self.active
             .values()
             .chain(self.dormant.values())
-            .flat_map(|chunk| chunk.cells.iter())
-            .map(|cell| u64::from(cell.mass_grams))
+            .map(Chunk::mass_grams)
             .sum()
     }
 

@@ -136,6 +136,10 @@ pub(crate) struct Chunk {
     /// whether a modified Chunk has come back to exactly those. `None` if they aren't known: for
     /// a Chunk restored from a checkpoint's Cells.
     pub baseline: Option<u64>,
+    /// The Mass of all its Cells added together, kept up to date by [`write`](Self::write), the
+    /// only way its Cells change. Summing the thousand Chunks of render distance Cell by Cell for
+    /// the report after every Tick took about 30 ms, during which no Edit could apply.
+    mass_grams: u64,
 }
 
 impl Chunk {
@@ -149,6 +153,7 @@ impl Chunk {
         debug_assert_eq!(cells.len(), CHUNK_VOLUME);
         Self {
             baseline: Some(fingerprint(&cells)),
+            mass_grams: mass_of(&cells),
             cells: cells.into_boxed_slice(),
             settled: false,
             touched: false,
@@ -161,6 +166,7 @@ impl Chunk {
     pub fn restored(cells: Vec<Cell>) -> Self {
         debug_assert_eq!(cells.len(), CHUNK_VOLUME);
         Self {
+            mass_grams: mass_of(&cells),
             cells: cells.into_boxed_slice(),
             settled: false,
             touched: false,
@@ -176,15 +182,27 @@ impl Chunk {
         !self.settled || self.touched
     }
 
+    /// The Mass of all its Cells added together.
+    pub fn mass_grams(&self) -> u64 {
+        self.mass_grams
+    }
+
     /// Overwrites the Cell at `index`, marking this Chunk touched and modified if the Cell
     /// changed.
     pub fn write(&mut self, index: usize, cell: Cell) {
-        if self.cells[index] != cell {
+        let old = self.cells[index];
+        if old != cell {
+            self.mass_grams =
+                self.mass_grams - u64::from(old.mass_grams) + u64::from(cell.mass_grams);
             self.cells[index] = cell;
             self.touched = true;
             self.modified = true;
         }
     }
+}
+
+fn mass_of(cells: &[Cell]) -> u64 {
+    cells.iter().map(|cell| u64::from(cell.mass_grams)).sum()
 }
 
 /// A fingerprint of `cells` that takes in every bit of every Cell: equal Cells always give equal

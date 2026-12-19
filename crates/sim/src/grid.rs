@@ -403,7 +403,7 @@ pub(crate) fn write_cells(chunks: &mut ActiveChunks, writes: Vec<(CellPos, Cell)
     let layout = Layout::new(chunks);
     let mut sorted: Vec<Vec<(usize, Cell)>> = (0..layout.len()).map(|_| Vec::new()).collect();
     for (pos, cell) in writes {
-        debug_assert_eq!(layout.bounds().canonical_cell(pos), pos);
+        debug_assert!(layout.bounds().is_canonical_cell(pos), "{pos:?}");
         let (chunk, index) = locate(pos);
         let slot = layout.slot(chunk).expect("only stored Chunks are written");
         sorted[slot].push((index, cell));

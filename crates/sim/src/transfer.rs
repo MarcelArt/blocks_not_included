@@ -309,10 +309,9 @@ pub(crate) fn apply_batches(chunks: &mut ActiveChunks, batches: Vec<Vec<Transfer
             for transfer in part {
                 let from = key(transfer.from);
                 for (pos, arrives) in [(transfer.from, false), (transfer.to, true)] {
-                    debug_assert_eq!(
-                        layout.bounds().canonical_cell(pos),
-                        pos,
-                        "moves name Cells by their canonical addresses"
+                    debug_assert!(
+                        layout.bounds().is_canonical_cell(pos),
+                        "moves name Cells by their canonical addresses, not {pos:?}"
                     );
                     let (chunk, index) = locate(pos);
                     let slot = layout.slot(chunk).expect("stored above");

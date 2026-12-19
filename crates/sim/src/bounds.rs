@@ -166,6 +166,15 @@ impl Bounds {
         CellPos::new(lift(pos.x, 0, x * SIZE), pos.y, lift(pos.z, 0, z * SIZE))
     }
 
+    /// Whether `pos` is its Cell's canonical address: the same as
+    /// [`canonical_cell`](Self::canonical_cell) gives, without its division, so checks on every
+    /// step of a pass stay cheap in development builds.
+    #[inline]
+    pub fn is_canonical_cell(self, pos: CellPos) -> bool {
+        self.wrap
+            .is_none_or(|[x, z]| (0..x * SIZE).contains(&pos.x) && (0..z * SIZE).contains(&pos.z))
+    }
+
     /// The canonical address of the Cell one step from the Cell at `pos`, a canonical address, in
     /// direction `face`, a step of at most one Cell along each axis: across a seam, on its far
     /// side. Its y never wraps.
@@ -174,10 +183,9 @@ impl Bounds {
     /// every pass finds neighbours this way, many times a Tick.
     #[inline]
     pub(crate) fn step(self, pos: CellPos, face: (i32, i32, i32)) -> CellPos {
-        debug_assert_eq!(
-            pos,
-            self.canonical_cell(pos),
-            "a step starts from a canonical address"
+        debug_assert!(
+            self.is_canonical_cell(pos),
+            "a step starts from a canonical address, not {pos:?}"
         );
         let next = pos.offset(face);
         let Some([x, z]) = self.wrap else {

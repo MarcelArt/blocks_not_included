@@ -119,6 +119,26 @@ fn a_cell_past_either_edge_wraps_to_the_other_and_keeps_its_y() {
 }
 
 #[test]
+fn an_address_is_canonical_exactly_when_canonical_cell_leaves_it_as_it_is() {
+    // Around both edges of the Planet, a lap away on either side, and any y.
+    let along = [
+        -1_025, -513, -512, -511, -1, 0, 1, 255, 510, 511, 512, 513, 1_023, 1_024,
+    ];
+    for x in along {
+        for z in along {
+            for y in [WORLD_BOTTOM_Y, -1, 0, 900] {
+                let pos = CellPos::new(x, y, z);
+                let canonical = PLANET.canonical_cell(pos) == pos;
+                assert_eq!(PLANET.is_canonical_cell(pos), canonical, "{pos:?}");
+            }
+        }
+    }
+    // Without end, every address is canonical.
+    let far = CellPos::new(-1_000_000, 5, 1_000_000);
+    assert!(Bounds::INFINITE.is_canonical_cell(far));
+}
+
+#[test]
 fn a_chunk_past_either_edge_wraps_the_same_way_as_its_cells() {
     // Chunk −1 is the last of 16, Chunk 16 the first; y is never wrapped.
     assert_eq!(

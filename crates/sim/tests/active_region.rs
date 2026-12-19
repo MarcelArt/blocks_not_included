@@ -406,3 +406,69 @@ fn a_settled_chunk_left_behind_by_the_moving_edge_wakes_and_its_gas_flows_on() {
     // 1000 g × 0.25 / 6 = 41.7 → 41 g crosses where the edge was.
     assert_eq!(sim.get(CellPos::new(64, 5, 5)), cell(gas, 41, 300.0));
 }
+
+/// The Mass of every Cell of every loaded Chunk, read Cell by Cell through `chunk_cells`.
+fn mass_of_loaded_cells(sim: &Simulation, chunks: impl Iterator<Item = ChunkPos>) -> u64 {
+    chunks
+        .filter_map(|chunk| sim.chunk_cells(chunk))
+        .flatten()
+        .map(|cell| u64::from(cell.mass_grams))
+        .sum()
+}
+
+#[test]
+fn total_mass_counts_every_loaded_cell_through_ticks_edits_loads_and_region_moves() {
+    let mut elements = ElementTable::new();
+    let marker = elements.add(test_marker());
+    let gas = elements.add(test_gas("TestGas", 1.0));
+    let (source, _) = MarkerSource::new(marker);
+    let mut sim = Simulation::with_source(elements, source);
+    // Every Chunk this test can load: the Active Region at the origin and at x = 20, and the
+    // Chunk loaded for render distance at x = 6.
+    let every_chunk = || {
+        (-3..=7)
+            .flat_map(|x| (-2..=1).flat_map(move |y| (-3..=2).map(move |z| ChunkPos::new(x, y, z))))
+    };
+    let check = |sim: &Simulation, when: &str| {
+        let counted = mass_of_loaded_cells(sim, every_chunk());
+        assert_eq!(sim.total_mass_grams(), counted, "{when}");
+        assert_eq!(sim.stats().total_mass_grams, counted, "{when}");
+    };
+    check(&sim, "as the Active Region loads");
+
+    // Gas into a hole dug in the marker, so Ticks move Mass around inside an active Chunk.
+    for x in 0..4 {
+        sim.apply(Edit::Dig {
+            pos: CellPos::new(x, 0, 0),
+        });
+    }
+    sim.apply(Edit::Place {
+        pos: CellPos::new(0, 0, 0),
+        cell: cell(gas, 9_000, 300.0),
+    });
+    check(&sim, "after Edits to an active Chunk");
+    for tick in 0..5 {
+        sim.tick();
+        check(&sim, &format!("after Tick {tick}"));
+    }
+
+    // A Chunk loaded for render distance is Dormant, and so is an Edit there.
+    sim.load(ChunkPos::new(6, 0, 0));
+    check(&sim, "after loading a Dormant Chunk");
+    sim.apply(Edit::Place {
+        pos: CellPos::new(200, 5, 5),
+        cell: cell(marker, 77_000, 300.0),
+    });
+    sim.apply(Edit::Dig {
+        pos: CellPos::new(201, 5, 5),
+    });
+    check(&sim, "after Edits to a Dormant Chunk");
+
+    // Chunks leave the Active Region, others enter, and the gas Chunk comes back.
+    sim.focus_on(CellPos::new(20, 0, 0));
+    sim.tick();
+    check(&sim, "after the Active Region moved");
+    sim.focus_on(CellPos::new(0, 0, 0));
+    sim.tick();
+    check(&sim, "after the Active Region moved back");
+}
