@@ -21,7 +21,7 @@
 //! in both, closed into a line at the upper edge where it doesn't show.
 
 use bevy::math::Vec2;
-use sim::{Cell, ElementId, ElementTable, Phase};
+use sim::{Cell, Element, ElementId, ElementTable, Phase};
 
 use super::FluidEffects;
 use super::mesher::{ChunkGeometry, ChunkNeighbourhood, chunk_local};
@@ -31,11 +31,26 @@ use crate::world::{capacity_grams, liquid_fill};
 /// How opaque a liquid is drawn.
 pub const LIQUID_ALPHA: f32 = 0.6;
 
+/// Magma freezes at 1400 K, and the molten metals at 1336–1810 K. Water, at 272 K, never
+/// comes close.
+const GLOW_FREEZING_K: f32 = 1000.0;
+
+/// Whether a liquid of `element` glows: molten rock or metal, which freezes only at 1000 K or
+/// above. It is drawn with Magma's tile, opaque, glowing and lighting its surroundings.
+fn glows(element: &Element) -> bool {
+    element.phase == Phase::Liquid
+        && element
+            .low
+            .as_ref()
+            .is_some_and(|low| low.temperature_k >= GLOW_FREEZING_K)
+}
+
 /// Each artwork row in liquids.png is followed by a copy for sampling its wrap edge. The liquid
 /// shader relies on this layout: five rows, flat colour from row 4.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum LiquidTile {
     Water,
+    /// Every liquid that [glows](glows), tinted by its own colour.
     Magma,
     Flat,
 }
@@ -74,7 +89,7 @@ pub struct LiquidLook {
     pub color: [f32; 4],
     /// Mass of a full Cell: Density × 1 m³.
     pub capacity_grams: f32,
-    /// Whether it glows, as Magma does.
+    /// Whether it glows, as molten rock and metal do.
     pub glows: bool,
 }
 
@@ -103,21 +118,14 @@ impl FluidLooks {
                 match element.phase {
                     Phase::Solid => Look::Solid,
                     Phase::Liquid => Look::Liquid {
-                        tile: match element.name.as_str() {
-                            "Water" => LiquidTile::Water,
-                            "Magma" => LiquidTile::Magma,
-                            _ => LiquidTile::Flat,
+                        tile: if glows(element) {
+                            LiquidTile::Magma
+                        } else if element.name == "Water" {
+                            LiquidTile::Water
+                        } else {
+                            LiquidTile::Flat
                         },
-                        color: [
-                            r,
-                            g,
-                            b,
-                            if element.name == "Magma" {
-                                1.0
-                            } else {
-                                LIQUID_ALPHA
-                            },
-                        ],
+                        color: [r, g, b, if glows(element) { 1.0 } else { LIQUID_ALPHA }],
                         capacity_grams: capacity_grams(element),
                     },
                     Phase::Gas | Phase::Vacuum => Look::Clear,
@@ -193,9 +201,11 @@ impl FluidLooks {
 #[derive(Debug, Default)]
 pub struct FluidGeometry {
     pub liquid: ChunkGeometry,
+    /// Every liquid that glows: molten rock and metal.
     pub magma: ChunkGeometry,
-    /// Falling Water and every other liquid but Magma.
+    /// Falling Water and every other liquid that doesn't glow.
     pub rain: ChunkGeometry,
+    /// Falling molten rock and metal.
     pub magma_rain: ChunkGeometry,
 }
 
@@ -233,19 +243,19 @@ pub fn mesh_fluids(
                 color,
                 capacity_grams,
             } => {
-                let magma = tile == LiquidTile::Magma;
+                let glowing = tile == LiquidTile::Magma;
                 if looks.is_rain(cell, now.cell(Facing::DOWN.step(around.pos))) {
                     let fraction = (cell.mass_grams as f32 / capacity_grams).clamp(0.0, 1.0);
                     let [r, g, b, _] = color;
                     // A trickle shows faint, and a full pour nearly as solid as the liquid at
-                    // rest. Magma glows, so it stays bright.
-                    let (layer, alpha) = if magma {
+                    // rest. Molten rock and metal glow, so they stay bright.
+                    let (layer, alpha) = if glowing {
                         (&mut geometry.magma_rain, 0.6 + 0.4 * fraction)
                     } else {
                         (&mut geometry.rain, LIQUID_ALPHA * (0.4 + 0.6 * fraction))
                     };
                     push_rain(layer, around.pos, fraction, [r, g, b, alpha]);
-                } else if magma {
+                } else if glowing {
                     around.mesh_liquid(color, capacity_grams, &mut geometry.magma);
                 } else {
                     around.mesh_liquid(color, capacity_grams, &mut geometry.liquid);
@@ -999,34 +1009,96 @@ mod tests {
     }
 
     #[test]
-    fn liquid_tiles_follow_element_names() {
+    fn liquid_tiles_follow_glow() {
+        let shipped = ElementTable::from_ron(include_str!("../../assets/elements.ron"))
+            .expect("the shipped Elements file is valid");
+        let looks = FluidLooks::new(&shipped, RAIN);
+        use LiquidTile::{Magma, Water};
+        // Colours from assets/elements.ron. Water freezes at 272.15 K; Magma at 1,400 K, and
+        // the molten metals at 1,336–1,810 K, all at least 1,000 K.
+        for (name, tile, color, glows) in [
+            ("Water", Water, [0.15, 0.35, 0.8, LIQUID_ALPHA], false),
+            ("Magma", Magma, [1.0, 0.35, 0.05, 1.0], true),
+            ("Molten Copper", Magma, [1.0, 0.45, 0.2, 1.0], true),
+            ("Molten Iron", Magma, [1.0, 0.55, 0.25, 1.0], true),
+            ("Molten Gold", Magma, [1.0, 0.75, 0.25, 1.0], true),
+        ] {
+            let id = shipped.id_of(name).expect("a shipped Element");
+            let Look::Liquid {
+                tile: drawn_tile,
+                color: drawn_color,
+                ..
+            } = looks.of(id)
+            else {
+                panic!("{name} isn't drawn as a liquid");
+            };
+            assert_eq!((drawn_tile, drawn_color), (tile, color), "{name}");
+            let liquid = looks.liquid(id).expect("a liquid");
+            assert_eq!((liquid.color, liquid.glows), (color, glows), "{name}");
+        }
+
+        // A liquid that freezes at 500 K is no molten rock: flat, translucent and not glowing.
+        let mut table = ElementTable::new();
+        let brine = table.add(
+            Element::new("Brine")
+                .phase(Phase::Liquid)
+                .color([0.4, 0.3, 0.7])
+                .low(500.0, "Salt"),
+        );
+        let looks = FluidLooks::new(&table, RAIN);
+        assert!(!looks.liquid(brine).expect("a liquid").glows);
+        // Brine takes Granite's id, so the test world's Granite Cell is a Cell of Brine here.
         let cells = world(&[(CellPos::new(5, 6, 7), "Granite")]);
         let chunk = origin_neighbourhood(&cells);
-        for (name, row) in [("Water", 0.0), ("Magma", 0.4), ("Brine", 0.9)] {
-            let mut table = ElementTable::new();
-            table.add(
-                sim::Element::new(name)
-                    .phase(Phase::Liquid)
-                    .color([0.4, 0.3, 0.7]),
-            );
-            let fluids = mesh_fluids(&chunk, &chunk, &FluidLooks::new(&table, RAIN));
-            let (liquid, alpha) = if name == "Magma" {
-                assert!(fluids.liquid.is_empty());
-                let lights = super::super::magma_lights(&fluids.magma);
-                assert_eq!(lights.len(), 1);
-                assert_eq!(lights[0].x, 5.5);
-                assert_eq!(lights[0].z, 7.5);
-                assert!(lights[0].y > fluids.magma.positions[0][1]);
-                (&fluids.magma, 1.0)
-            } else {
-                assert!(fluids.magma.is_empty());
-                (&fluids.liquid, LIQUID_ALPHA)
-            };
-            assert_eq!(liquid.uvs[0][1], row);
-            assert_eq!(liquid.colors, vec![[0.4, 0.3, 0.7, alpha]; 24]);
-            if name == "Brine" {
-                assert!(liquid.uvs.iter().all(|uv| uv[1] == 0.9));
-            }
+        let fluids = mesh_fluids(&chunk, &chunk, &looks);
+        assert!(fluids.magma.is_empty());
+        // The flat row, 4.5 / 5.
+        assert!(fluids.liquid.uvs.iter().all(|uv| uv[1] == 0.9));
+        assert_eq!(
+            fluids.liquid.colors,
+            vec![[0.4, 0.3, 0.7, LIQUID_ALPHA]; 24]
+        );
+    }
+
+    #[test]
+    fn molten_metal_cells_are_meshed_with_magma() {
+        // A full Cell of Molten Gold, 17,300 kg, at rest on Granite, and half a Cell more, 8,650
+        // kg, Falling into Vacuum.
+        let world = world_with_mass(&[
+            (CellPos::new(5, 5, 7), "Granite", 2_700_000),
+            (CellPos::new(5, 6, 7), "Molten Gold", 17_300_000),
+            (CellPos::new(9, 6, 7), "Molten Gold", 8_650_000),
+        ]);
+
+        let fluids = raining(&world);
+
+        assert!(fluids.liquid.is_empty());
+        assert!(fluids.rain.is_empty());
+        // The pool: a top and four sides on Magma's tile, rows 2 to 3 of five, opaque in Molten
+        // Gold's colour.
+        assert_eq!(fluids.magma.colors, vec![[1.0, 0.75, 0.25, 1.0]; 20]);
+        assert!(
+            fluids
+                .magma
+                .uvs
+                .iter()
+                .all(|uv| (0.4..=0.6).contains(&uv[1])),
+            "{:?}",
+            fluids.magma.uvs
+        );
+        // It lights its surroundings, from above the middle of its top at y = 7.
+        let lights = super::super::magma_lights(&fluids.magma);
+        assert_eq!(lights.len(), 1);
+        assert_eq!(lights[0].x, 5.5);
+        assert_eq!(lights[0].z, 7.5);
+        assert!(lights[0].y > 7.0);
+        // The Falling half Cell glows as Magma's rain does.
+        let streaks = streaks(&fluids.magma_rain);
+        assert_eq!(streaks.len(), 2);
+        for streak in streaks {
+            // ⌊0.5 × 4⌋ = 2. Alpha 0.6 + 0.4 × 0.5 = 0.8.
+            assert_eq!(streak.band, 2.0);
+            assert_eq!(streak.color, [1.0, 0.75, 0.25, 0.8]);
         }
     }
 

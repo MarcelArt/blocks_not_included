@@ -9,7 +9,7 @@
 //! camera.
 //!
 //! Rain is the same in every Chunk, so one [`RainMaterial`] for Water-like liquids and one for
-//! Magma serve them all.
+//! those that glow, molten rock and metal, serve them all.
 
 use bevy::mesh::{MeshVertexAttribute, MeshVertexBufferLayoutRef};
 use bevy::pbr::{

@@ -5,7 +5,8 @@
 //! [`swirl_sites`] finds a Chunk's sites as it is meshed, so they change exactly when its meshes
 //! do. [`Swirls`] keeps each site's swirl from one meshing to the next, fading it in when its site
 //! appears and out when it goes. Each frame, `draw_swirls` builds one mesh of camera-facing
-//! quads from the swirls nearest the camera, and a second for those that glow, as Magma's do.
+//! quads from the swirls nearest the camera, and a second for those that glow, as molten rock's
+//! and metal's do.
 
 use std::collections::HashMap;
 
@@ -40,7 +41,7 @@ pub struct SwirlSite {
     pub strength: f32,
     /// The liquid's colour, linear RGBA.
     pub color: [f32; 4],
-    /// Whether the liquid glows, as Magma does.
+    /// Whether the liquid glows, as molten rock and metal do.
     pub glows: bool,
 }
 
@@ -260,7 +261,7 @@ pub(super) fn set_up_swirls(
         depth_bias: DRAWN_AFTER_TRANSLUCENT,
         ..default()
     };
-    // Lit, as Magma's rain is: an unlit material shows no emissive light.
+    // Lit, as glowing rain is: an unlit material shows no emissive light.
     let glowing = StandardMaterial {
         base_color_texture: Some(texture.clone()),
         emissive_texture: Some(texture),
@@ -440,6 +441,8 @@ mod tests {
     const WATER: [f32; 4] = [0.15, 0.35, 0.8, 0.6];
     /// Magma's colour: it is drawn opaque.
     const MAGMA: [f32; 4] = [1.0, 0.35, 0.05, 1.0];
+    /// Molten Copper's colour: it glows, so it is drawn opaque as Magma is.
+    const MOLTEN_COPPER: [f32; 4] = [1.0, 0.45, 0.2, 1.0];
 
     fn sites(world: &World) -> Vec<SwirlSite> {
         swirl_sites(
@@ -553,6 +556,19 @@ mod tests {
         assert_eq!(sites[1].strength, 0.2);
         // Half full: 1,300,000 / 2,600,000.
         assert_near(sites[0].at, Vec3::new(4.5, 5.5, 4.0));
+
+        // Molten Copper spilling over an edge glows too, in its own colour.
+        let world = world_with_mass(&[
+            (CellPos::new(4, 4, 4), "Granite", 1_000),
+            (CellPos::new(4, 5, 4), "Molten Copper", 4_000_000),
+            (CellPos::new(5, 5, 4), "Molten Copper", 800_000),
+        ]);
+        let spill = self::sites(&world);
+        assert_eq!(spill.len(), 1, "{spill:?}");
+        assert_eq!(spill[0].kind, SwirlKind::Lip { toward: [1, 0] });
+        assert_eq!((spill[0].color, spill[0].glows), (MOLTEN_COPPER, true));
+        // 800,000 / 8,000,000.
+        assert_eq!(spill[0].strength, 0.1);
     }
 
     #[test]

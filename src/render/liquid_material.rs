@@ -45,7 +45,7 @@ impl MaterialExtension for LiquidSurface {
         SHADER.into()
     }
 
-    // Magma is opaque: its depth prepass and shadow pass must glide with it.
+    // Glowing liquids are opaque: their depth prepass and shadow pass must glide with them.
     fn prepass_vertex_shader() -> ShaderRef {
         SHADER.into()
     }

@@ -3,8 +3,8 @@
 // Both entry points are `bevy_pbr`'s own mesh vertex shaders for the forward pass and the
 // prepass (render/mesh.wesl and prepass/prepass.wesl), less morph targets and skinning, which a
 // Chunk's mesh never has. Each changes the y of a vertex's local position before it is taken into
-// world space, and the forward pass keeps side faces' texture in step. The prepass draws Magma's
-// depth and its shadows, so they glide with it.
+// world space, and the forward pass keeps side faces' texture in step. The prepass draws the
+// depth and shadows of opaque, glowing liquids such as Magma, so they glide with them.
 
 @if(PREPASS_PIPELINE)
 import bevy_pbr::prepass::io::{Vertex, VertexOutput, decompress_vertex};

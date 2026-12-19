@@ -9,7 +9,9 @@ use sim::{CHUNK_SIZE, Cell, CellPos, ChunkPos, Element, ElementTable, Phase};
 use super::mesher::{ChunkGeometry, ChunkNeighbourhood};
 use crate::world::locate;
 
-/// Vacuum 0, Granite 1, Dirt 2, Water 3, Oxygen 4, Steam 5, Magma 6.
+/// Vacuum 0, Granite 1, Dirt 2, Water 3, Oxygen 4, Steam 5, Magma 6, Molten Copper 7, Molten
+/// Gold 8. The liquids freeze as they do in `assets/elements.ron`; what they freeze into isn't
+/// listed.
 pub fn elements() -> ElementTable {
     let mut elements = ElementTable::new();
     elements.add(Element::new("Granite").color([0.55, 0.5, 0.5]));
@@ -38,7 +40,22 @@ pub fn elements() -> ElementTable {
         Element::new("Magma")
             .phase(Phase::Liquid)
             .color([1.0, 0.35, 0.05])
-            .density(2_600.0),
+            .density(2_600.0)
+            .low(1_400.0, "Igneous Rock"),
+    );
+    elements.add(
+        Element::new("Molten Copper")
+            .phase(Phase::Liquid)
+            .color([1.0, 0.45, 0.2])
+            .density(8_000.0)
+            .low(1_357.0, "Copper"),
+    );
+    elements.add(
+        Element::new("Molten Gold")
+            .phase(Phase::Liquid)
+            .color([1.0, 0.75, 0.25])
+            .density(17_300.0)
+            .low(1_336.0, "Gold"),
     );
     elements
 }

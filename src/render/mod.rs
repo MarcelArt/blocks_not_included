@@ -139,7 +139,8 @@ impl AtmosphereLook {
     }
 }
 
-/// How brightly Magma glows, at its surface and as rain.
+/// How brightly molten liquids glow, at their surface and as rain. Every one glows Magma's
+/// orange: a `StandardMaterial`'s emissive isn't per vertex.
 const MAGMA_EMISSIVE: LinearRgba = LinearRgba::rgb(4.0, 0.65, 0.025);
 
 impl Plugin for ChunkMeshPlugin {
@@ -196,11 +197,11 @@ pub enum ChunkLayer {
     Solid,
     /// Translucent volumes, whose tops show how full each Cell is.
     Liquid,
-    /// Opaque molten rock with a textured emissive surface.
+    /// Opaque molten rock and metal, every liquid that glows, with a textured emissive surface.
     Magma,
-    /// Translucent streaks down Falling liquid, every liquid but Magma.
+    /// Translucent streaks down Falling liquid, every liquid that doesn't glow.
     Rain,
-    /// Glowing streaks down Falling Magma.
+    /// Glowing streaks down Falling molten rock and metal.
     MagmaRain,
 }
 
@@ -228,8 +229,8 @@ pub struct ChunkMesh {
 /// A Chunk's new meshes, by [`ChunkLayer`]: `None` for a layer with nothing to draw.
 type LayerMeshes = [Option<Mesh>; ChunkLayer::ALL.len()];
 
-/// What meshing a Chunk makes: its meshes, where its Magma's lights go, relative to its origin,
-/// and its swirls' sites.
+/// What meshing a Chunk makes: its meshes, where the lights of its glowing liquids go, relative
+/// to its origin, and its swirls' sites.
 type Meshed = (LayerMeshes, Vec<Vec3>, Vec<SwirlSite>);
 
 /// What is drawn of each Chunk, and what is being meshed.
@@ -313,8 +314,8 @@ fn set_up_chunk_meshes(
             });
         })
         .load("textures/rain.png");
-    // Water's rain is lit like its surface, so it dims at night with everything else. Magma's
-    // glows like Magma.
+    // Water's rain is lit like its surface, so it dims at night with everything else. Molten
+    // rock's and metal's glows like their surfaces.
     let rain = StandardMaterial {
         base_color_texture: Some(streaks.clone()),
         ..liquid.clone()
@@ -449,7 +450,7 @@ fn start_meshing(view: Res<WorldView>, focus: Res<SimFocus>, mut meshes: ResMut<
 }
 
 /// Place one light on an exposed face per eight-cell region. Sampling actual faces keeps
-/// the source beside molten rock even when the region contains two disconnected pools.
+/// the source beside molten rock or metal even when the region contains two disconnected pools.
 fn magma_lights(magma: &ChunkGeometry) -> Vec<Vec3> {
     let mut regions = HashSet::new();
     let mut lights = Vec::new();

@@ -71,13 +71,17 @@ In `src/render/swirls.rs`:
 
 3. **Extend `magma_sites_glow_and_take_magma_colour`**: a spill site of Molten Copper glows and takes Molten Copper's colour.
 
+## Notes
+
+- **The Magma tile is greyscale.** Measured on `assets/textures/liquids.png` (16 × 80 px, RGB) as HSV saturation per pixel, averaged per 16-px row band: rows 2–3 (Magma and its wrap copy) have mean saturation 0.000 and max 0.000, mean grey 156/255, range 102–255. The Water rows (0–1) are greyscale too (mean 205), and the flat row (4) is white. So the vertex tint alone gives each liquid its colour: Magma, Molten Copper, Molten Iron and Molten Gold each read in their own Element colour over the same texture.
+
 ## Done when
 
-- [ ] No glow or tile decision in `src/render/` checks the name `"Magma"`. `"Water"` keeps its own tile by name.
-- [ ] Tests 1–3 pass, `cargo test --workspace` passes, and `cargo clippy --workspace --all-targets` is clean.
+- [x] No glow or tile decision in `src/render/` checks the name `"Magma"`. `"Water"` keeps its own tile by name.
+- [x] Tests 1–3 pass, `cargo test --workspace` passes, and `cargo clippy --workspace --all-targets` is clean.
 - [ ] **In game** (Sandbox, at night for contrast):
   - Place a pool of each molten metal beside a pool of Magma.
   - Each glows and lights the ground around it, in its own tint over the Magma texture.
   - Pouring one off a ledge shows glowing rain and glowing swirls.
   - Cooling a pool with the heat brush turns it into its refined metal, which stops glowing.
-- [ ] The README row for step 65 reads **done**.
+- [x] The README row for step 65 reads **done** (in-game check pending).
