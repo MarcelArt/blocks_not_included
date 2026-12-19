@@ -1,11 +1,11 @@
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use sim::{
     Bounds, CHUNK_SIZE, Cell, CellPos, ChunkPos, ChunkSource, Element, ElementId, ElementTable,
     Phase, Simulation, WORLD_BOTTOM_Y, WORLD_TOP_Y,
 };
-use worldgen::Generator;
+use worldgen::{Biome, Generator};
 
 const SHIPPED_ELEMENTS: &str = include_str!("../../../assets/elements.ron");
 
@@ -97,7 +97,7 @@ fn the_generated_terrain_is_pinned_to_the_rules_revision() {
             fingerprint(hash, &generator.generate(chunk))
         });
 
-    assert_eq!((worldgen::RULES_REVISION, hash), (4, 0x9341_71c7_61e1_8b7d));
+    assert_eq!((worldgen::RULES_REVISION, hash), (5, 0x9f9c_2742_4471_57d2));
 }
 
 #[test]
@@ -117,7 +117,7 @@ fn the_saved_planets_terrain_is_pinned_to_the_rules_revision() {
             fingerprint(hash, &generator.generate(chunk))
         });
 
-    assert_eq!((worldgen::RULES_REVISION, hash), (4, 0x8382_3c89_91af_dc52));
+    assert_eq!((worldgen::RULES_REVISION, hash), (5, 0xc4d1_217b_2891_bd37));
 }
 
 #[test]
@@ -187,15 +187,28 @@ fn a_chunk_well_above_the_surface_is_all_oxygen_at_atmosphere_mass_and_temperatu
         .iter()
         .flat_map(|(generator, chunks)| chunks.map(|chunk| (generator, chunk)))
     {
-        for cell in generator.generate(chunk) {
+        let cells = generator.generate(chunk);
+        for (i, cell) in cells.iter().enumerate() {
             assert_eq!(cell.element, oxygen, "{chunk:?} holds {cell:?}");
             // Oxygen's Density is 1.43 kg/m³, so a 1 m³ Cell holds 1.43 kg = 1,430 g.
             assert_eq!(cell.mass_grams, 1_430, "{chunk:?} holds {cell:?}");
-            // The Atmosphere is generated at 293 K; the tolerance only allows for rounding.
+            // The Atmosphere is generated at its Biome's temperature, from 253 K over the Tundra
+            // to 318 K over the Desert, the same all the way up a column. Cells are listed a layer
+            // at a time, so the Cell `i` modulo a layer's 1,024 Cells is the same column's, at the
+            // bottom of the Chunk.
+            let below = cells[i % (CHUNK_SIZE * CHUNK_SIZE)];
+            assert_eq!(cell.temperature_k, below.temperature_k, "{chunk:?}");
             assert!(
-                (cell.temperature_k - 293.0).abs() < 0.01,
+                (253.0..=318.0).contains(&cell.temperature_k),
                 "{chunk:?} holds {cell:?}"
             );
+            // Over spawn, always Temperate, it is 293 K; the tolerance only allows for rounding.
+            if (chunk.x, chunk.z) == (0, 0) {
+                assert!(
+                    (cell.temperature_k - 293.0).abs() < 0.01,
+                    "{chunk:?} holds {cell:?}"
+                );
+            }
         }
     }
 }
@@ -344,23 +357,33 @@ fn the_first_tick_of_a_freshly_generated_fully_active_region_makes_no_phase_tran
     // down); among the Gold and Iron Ore; and on the floor, where Granite gives way to the
     // Perlite shell over the Magma band.
     let planet = worldgen::FIRST_PLANET_BOUNDS;
-    let sandbox = |focus| (focus, None);
+    let sandbox = |focus| (focus, None, 8);
     // And on the first Planet: astride its corner, near the surface, and on its floor, astride the
     // X seam, where the Magma band lies on Bedrock.
-    let on_planet = |focus| (focus, Some(planet));
-    for (focus, bounds) in [
+    let on_planet = |focus| (focus, Some(planet), 8);
+    // And on the surface well inside a Desert and a Tundra (step 61), where the ground starts at
+    // 313 K and 258 K, and Water pockets come out as Steam and Ice nearer the surface.
+    let biomes = Planet::new(13, planet);
+    let map = BiomeMap::of(&biomes.generator);
+    let inside = |biome| {
+        let (x, z) = map.cores(biome, 8)[0];
+        (CellPos::new(x, biomes.surface_y(x, z), z), Some(planet), 13)
+    };
+    for (focus, bounds, seed) in [
         sandbox(CellPos::new(0, 0, 0)),
         sandbox(CellPos::new(40, -64, -25)),
         sandbox(CellPos::new(0, -100, 0)),
         sandbox(CellPos::new(-30, WORLD_BOTTOM_Y + 24, 10)),
         on_planet(CellPos::new(0, 0, 0)),
         on_planet(CellPos::new(511, WORLD_BOTTOM_Y + 24, 200)),
+        inside(Biome::Desert),
+        inside(Biome::Tundra),
     ] {
         let mut sim = match bounds {
-            None => Simulation::with_source(elements.clone(), Box::new(generator(8))),
+            None => Simulation::with_source(elements.clone(), Box::new(generator(seed))),
             Some(bounds) => Simulation::with_bounds(
                 elements.clone(),
-                Box::new(planet_generator(8, bounds)),
+                Box::new(planet_generator(seed, bounds)),
                 bounds,
             ),
         };
@@ -418,7 +441,10 @@ fn a_generator_names_every_element_the_layout_needs_that_the_table_lacks() {
     }
 
     let Err(missing) = Generator::new(1, &elements) else {
-        panic!("built a generator without Magma, Perlite, Carbon Dioxide, Hydrogen or ores");
+        panic!(
+            "built a generator without Magma, Perlite, Carbon Dioxide, Hydrogen, ores or the \
+             Biomes' Grass, Sand, Sandstone and Ice"
+        );
     };
 
     let mut names = missing.names.clone();
@@ -430,10 +456,14 @@ fn a_generator_names_every_element_the_layout_needs_that_the_table_lacks() {
             "Coal Ore",
             "Copper Ore",
             "Gold Ore",
+            "Grass",
             "Hydrogen",
+            "Ice",
             "Iron Ore",
             "Magma",
-            "Perlite"
+            "Perlite",
+            "Sand",
+            "Sandstone"
         ]
     );
     let message = missing.to_string();
@@ -534,11 +564,38 @@ impl Planet {
             .expect("the surface lies above y = -64")
     }
 
-    /// How many Cells of Dirt lie at `x`, `z`.
-    fn dirt_depth(&self, x: i32, z: i32) -> usize {
+    /// How many Cells of a Biome's top layer lie at `x`, `z`: Grass and Dirt, or Sand. The
+    /// Tundra's Ice sheet is left out, because Water pockets under the Tundra freeze into Ice too;
+    /// so is the Desert's Sandstone, which lies deeper than any Dirt.
+    fn top_layer_cells(&self, x: i32, z: i32) -> usize {
         (-64..64)
-            .filter(|&y| self.name(CellPos::new(x, y, z)) == "Dirt")
+            .filter(|&y| ["Grass", "Dirt", "Sand"].contains(&self.name(CellPos::new(x, y, z))))
             .count()
+    }
+
+    /// The temperature of the Atmosphere over `x`, `z`. The surface stays within 40 Cells of
+    /// y = 0, so y = 50 lies at least 10 Cells up into it, and it is as warm all the way up.
+    fn air_k(&self, x: i32, z: i32) -> f32 {
+        let pos = CellPos::new(x, 50, z);
+        assert_eq!(self.name(pos), "Oxygen", "{pos:?}");
+        self.cell(pos).temperature_k
+    }
+
+    /// Whether no cave lies within `depth` Cells of the surface at `x`, `z`, below it or breaking
+    /// through it. A cave's Oxygen is at the ground's temperature, 2 K warmer every Cell down,
+    /// and never at the Atmosphere's in a Biome away from its borders: so where a cave breaks
+    /// through, the gas just above the highest Cell that isn't gas is warmer or colder than the
+    /// Atmosphere higher up.
+    fn ground_is_whole(&self, x: i32, z: i32, depth: i32) -> bool {
+        let surface_y = self.surface_y(x, z);
+        let is_gas = |y| {
+            self.elements
+                .get(self.cell(CellPos::new(x, y, z)).element)
+                .phase
+                == Phase::Gas
+        };
+        self.cell(CellPos::new(x, surface_y + 1, z)).temperature_k == self.air_k(x, z)
+            && !(surface_y - depth..=surface_y).any(is_gas)
     }
 
     /// What fills the Cell at `pos`, which lies below the Dirt.
@@ -983,6 +1040,10 @@ fn only_a_planet_with_a_floor_needs_bedrock() {
         "Copper Ore",
         "Iron Ore",
         "Gold Ore",
+        "Grass",
+        "Sand",
+        "Sandstone",
+        "Ice",
     ] {
         elements.add(Element::new(name).density(1_000.0).specific_heat(1.0));
     }
@@ -1000,22 +1061,27 @@ fn the_surface_and_the_dirt_continue_across_each_seam_and_the_corner() {
     for bounds in [worldgen::FIRST_PLANET_BOUNDS, uneven_planet()] {
         let planet = Planet::new(2026, bounds);
         for seam in seam_pairs(bounds) {
+            // The top layer is compared only between columns of one Biome: where two meet, it
+            // changes from one Biome's to the other's (step 61).
             let step = |&((x0, z0), (x1, z1)): &ColumnPair| {
                 let surface = (planet.surface_y(x0, z0) - planet.surface_y(x1, z1)).abs();
-                let dirt = planet
-                    .dirt_depth(x0, z0)
-                    .abs_diff(planet.dirt_depth(x1, z1));
+                let dirt =
+                    (planet.generator.biome(x0, z0) == planet.generator.biome(x1, z1)).then(|| {
+                        planet
+                            .top_layer_cells(x0, z0)
+                            .abs_diff(planet.top_layer_cells(x1, z1))
+                    });
                 (surface, dirt)
             };
-            let across: Vec<(i32, usize)> = seam.across.iter().map(step).collect();
-            let beside: Vec<(i32, usize)> = seam.beside.iter().map(step).collect();
+            let across: Vec<(i32, Option<usize>)> = seam.across.iter().map(step).collect();
+            let beside: Vec<(i32, Option<usize>)> = seam.beside.iter().map(step).collect();
             let where_ = format!("{bounds:?}, {}", seam.name);
 
             // Hills a few hundred Cells across and 40 high climb a Cell every few Cells, so a
             // step between neighbours is 0 or 1 Cells, and now and then 2.
             let highest = across.iter().map(|&(surface, _)| surface).max().unwrap();
             assert!(highest <= 2, "{where_}: a step of {highest} Cells");
-            let thickest = across.iter().map(|&(_, dirt)| dirt).max().unwrap();
+            let thickest = across.iter().filter_map(|&(_, dirt)| dirt).max().unwrap();
             assert!(
                 thickest <= 1,
                 "{where_}: the Dirt thickens by {thickest} Cells"
@@ -1037,8 +1103,18 @@ fn the_surface_and_the_dirt_continue_across_each_seam_and_the_corner() {
             );
             // The Dirt changes thickness every 10 or 20 Cells.
             let (dirt_across, dirt_beside) = (
-                mean(across.iter().map(|&(_, dirt)| dirt as f64)),
-                mean(beside.iter().map(|&(_, dirt)| dirt as f64)),
+                mean(
+                    across
+                        .iter()
+                        .filter_map(|&(_, dirt)| dirt)
+                        .map(|dirt| dirt as f64),
+                ),
+                mean(
+                    beside
+                        .iter()
+                        .filter_map(|&(_, dirt)| dirt)
+                        .map(|dirt| dirt as f64),
+                ),
             );
             assert!(
                 dirt_across <= 2.0 * dirt_beside,
@@ -1272,14 +1348,15 @@ fn ore_lies_only_where_granite_would() {
         // Never in the Perlite shell, y = −119 to −117, or the Magma band under it, even where
         // the shell has a gap and Granite lies there.
         assert!(pos.y >= -116, "{name} at {pos:?}");
-        // Never in the Dirt layer: below it, however thick it is in this column. Where a cave
-        // breaks through the surface and some of the Dirt, the surface lies lower and the Dirt
-        // is thinner by at least as much; where it carves away all of the Dirt, the highest Cell
-        // that isn't gas lies at or above any ore.
+        // Never in the Dirt layer, or whichever top layer the column's Biome has: below it,
+        // however thick it is in this column. Where a cave breaks through the surface and some of
+        // the layer, the surface lies lower and the layer is thinner by at least as much; where
+        // it carves away all of the layer, the highest Cell that isn't gas lies at or above any
+        // ore.
         let (surface_y, dirt_depth) = *columns.entry((pos.x, pos.z)).or_insert_with(|| {
             (
                 planet.surface_y(pos.x, pos.z),
-                planet.dirt_depth(pos.x, pos.z),
+                planet.top_layer_cells(pos.x, pos.z),
             )
         });
         assert!(
@@ -1288,25 +1365,31 @@ fn ore_lies_only_where_granite_would() {
         );
     }
 
-    // The band, the shell, caves, the Dirt and pockets are all decided before ore, so every
-    // Element but Granite fills as many Cells as it did before there was ore (step 59, seed 21):
-    // ore only takes Granite's place.
+    // The band, the shell, caves, the Biomes' surface layers and pockets are all decided before
+    // ore, so every Element but Granite fills as many Cells as it does with ore switched off
+    // (measured so at step 61, seed 21): ore only takes Granite's place. Since step 61, the
+    // Desert's Sandstone takes some of the Granite and pockets the Dirt lay over, and the Biomes'
+    // temperatures freeze some Water into Ice and boil some into Steam.
     let granite = cells_by_element.remove("Granite").unwrap_or_default();
     let ore: u32 = ORES
         .iter()
         .filter_map(|(name, ..)| cells_by_element.remove(name))
         .sum();
-    assert_eq!(granite + ore, 841_934);
+    assert_eq!(granite + ore, 816_977);
     assert!(ore > 0, "no ore among {granite} Cells of Granite");
     assert_eq!(
         cells_by_element,
         HashMap::from([
             ("Oxygen", 291_020),
-            ("Water", 5_797),
-            ("Steam", 8_976),
-            ("Carbon Dioxide", 17_814),
-            ("Hydrogen", 16_013),
-            ("Dirt", 31_777),
+            ("Water", 4_222),
+            ("Steam", 8_926),
+            ("Ice", 5_342),
+            ("Carbon Dioxide", 17_776),
+            ("Hydrogen", 15_958),
+            ("Grass", 3_186),
+            ("Dirt", 16_025),
+            ("Sand", 7_365),
+            ("Sandstone", 26_534),
             ("Perlite", 23_661),
             ("Magma", 65_536),
             ("Bedrock", 8_192),
@@ -1348,6 +1431,417 @@ fn ore_veins_continue_across_each_seam_and_the_corner() {
             across >= 0.7 * beside,
             "{}: ore alike {across} across, {beside} beside",
             seam.name
+        );
+    }
+}
+
+// Biomes (`docs/plans/61-biomes.md`).
+
+/// Every Biome.
+const BIOMES: [Biome; 3] = [Biome::Temperate, Biome::Desert, Biome::Tundra];
+
+/// Cells around the first Planet along x and z: 16 Chunks of 32.
+const FIRST_PLANET_AROUND: i32 = 512;
+
+/// How far the column at `x`, `z` lies from the spawn column, (0, 0), measured around the first
+/// Planet: the shorter way along x and along z.
+fn distance_from_spawn(x: i32, z: i32) -> f64 {
+    let shorter = |d: i32| {
+        let d = d.rem_euclid(FIRST_PLANET_AROUND);
+        f64::from(d.min(FIRST_PLANET_AROUND - d))
+    };
+    shorter(x).hypot(shorter(z))
+}
+
+/// The offsets from a column to every column within `radius` Cells of it, itself included.
+fn within(radius: i32) -> impl Iterator<Item = (i32, i32)> {
+    (-radius..=radius)
+        .flat_map(move |dx| (-radius..=radius).map(move |dz| (dx, dz)))
+        .filter(move |&(dx, dz)| dx * dx + dz * dz <= radius * radius)
+}
+
+/// The Biome of every column of the first Planet, by x then z.
+struct BiomeMap(Vec<Biome>);
+
+impl BiomeMap {
+    fn of(generator: &Generator) -> Self {
+        Self(
+            (0..FIRST_PLANET_AROUND)
+                .flat_map(|x| (0..FIRST_PLANET_AROUND).map(move |z| generator.biome(x, z)))
+                .collect(),
+        )
+    }
+
+    /// The Biome at `x`, `z`, by any address.
+    fn at(&self, x: i32, z: i32) -> Biome {
+        let (x, z) = (
+            x.rem_euclid(FIRST_PLANET_AROUND),
+            z.rem_euclid(FIRST_PLANET_AROUND),
+        );
+        self.0[(x * FIRST_PLANET_AROUND + z) as usize]
+    }
+
+    /// Columns every 16 Cells along x and z that lie well inside `biome`: so does every column
+    /// within `radius` Cells of them.
+    fn cores(&self, biome: Biome, radius: i32) -> Vec<(i32, i32)> {
+        (0..FIRST_PLANET_AROUND)
+            .step_by(16)
+            .flat_map(|x| (0..FIRST_PLANET_AROUND).step_by(16).map(move |z| (x, z)))
+            .filter(|&(x, z)| within(radius).all(|(dx, dz)| self.at(x + dx, z + dz) == biome))
+            .collect()
+    }
+}
+
+/// A dozen or so of the columns of `planet`, the first Planet, that lie well inside `biome`,
+/// spread over the Planet, where no cave lies within 25 Cells of the surface: as deep as the
+/// Desert's Sand and Sandstone reach, 5 + 20 Cells.
+fn whole_biome_cores(
+    planet: &Planet,
+    map: &BiomeMap,
+    biome: Biome,
+    radius: i32,
+) -> Vec<(i32, i32)> {
+    let cores = map.cores(biome, radius);
+    let step = cores.len().div_ceil(12).max(1);
+    cores
+        .into_iter()
+        .step_by(step)
+        .filter(|&(x, z)| planet.ground_is_whole(x, z, 25))
+        .collect()
+}
+
+#[test]
+fn every_biome_is_named_as_the_glossary_names_it() {
+    assert_eq!(BIOMES.map(Biome::name), ["Temperate", "Desert", "Tundra"]);
+}
+
+#[test]
+fn a_planet_holds_all_three_biomes() {
+    for seed in [3, 7, 11] {
+        let generator = planet_generator(seed, worldgen::FIRST_PLANET_BOUNDS);
+        // Every 8 Cells along x and z: 64 × 64 = 4,096 columns.
+        let mut columns: HashMap<Biome, u32> = HashMap::new();
+        for x in (0..FIRST_PLANET_AROUND).step_by(8) {
+            for z in (0..FIRST_PLANET_AROUND).step_by(8) {
+                *columns.entry(generator.biome(x, z)).or_default() += 1;
+            }
+        }
+        for biome in BIOMES {
+            let share = f64::from(columns.get(&biome).copied().unwrap_or_default()) / 4_096.0;
+            assert!(
+                share >= 0.10,
+                "seed {seed}: the {} covers only {share} of the Planet: {columns:?}",
+                biome.name()
+            );
+        }
+    }
+}
+
+#[test]
+fn the_spawn_is_always_temperate() {
+    for seed in 0..20 {
+        let planet = planet_generator(seed, worldgen::FIRST_PLANET_BOUNDS);
+        let sandbox = generator(seed);
+        // Around the corner, by addresses either side of each seam.
+        for (x, z) in [(0, 0), (40, 20), (511, 5), (3, 500), (480, 490)] {
+            assert!(distance_from_spawn(x, z) <= 48.0, "({x}, {z})");
+            assert_eq!(
+                planet.biome(x, z),
+                Biome::Temperate,
+                "seed {seed}, ({x}, {z})"
+            );
+        }
+        // Every column within 48 Cells, by the addresses a lap back too: x = −1 is x = 511.
+        for (x, z) in within(48) {
+            assert_eq!(
+                planet.biome(x, z),
+                Biome::Temperate,
+                "seed {seed}, ({x}, {z})"
+            );
+            assert_eq!(
+                planet.biome(x, z),
+                planet.biome(x.rem_euclid(512), z.rem_euclid(512)),
+                "seed {seed}, ({x}, {z})"
+            );
+            // In the sandbox, measured from (0, 0) straight.
+            assert_eq!(
+                sandbox.biome(x, z),
+                Biome::Temperate,
+                "seed {seed}, ({x}, {z})"
+            );
+        }
+    }
+}
+
+#[test]
+fn each_biome_has_its_own_surface_layers() {
+    let mut checked: HashMap<Biome, u32> = HashMap::new();
+    for seed in [3, 7, 11] {
+        let planet = Planet::new(seed, worldgen::FIRST_PLANET_BOUNDS);
+        let map = BiomeMap::of(&planet.generator);
+        for biome in BIOMES {
+            for (x, z) in whole_biome_cores(&planet, &map, biome, 8) {
+                let surface_y = planet.surface_y(x, z);
+                // From the surface down, 26 Cells.
+                let names: Vec<&str> = (0..=25)
+                    .map(|depth| planet.name(CellPos::new(x, surface_y - depth, z)))
+                    .collect();
+                // How many Cells of `name` lie in a run from `depth` down.
+                let run = |depth: usize, name: &str| {
+                    names[depth..].iter().take_while(|&&n| n == name).count()
+                };
+                let where_ = format!("seed {seed}, {} at ({x}, {z}): {names:?}", biome.name());
+                match biome {
+                    Biome::Temperate => {
+                        // Grass, then Dirt: 3 to 5 Cells of ground in all.
+                        assert_eq!(names[0], "Grass", "{where_}");
+                        assert!((3..=5).contains(&(1 + run(1, "Dirt"))), "{where_}");
+                    }
+                    Biome::Desert => {
+                        let sand = run(0, "Sand");
+                        assert!((3..=5).contains(&sand), "{where_}");
+                        assert!((10..=20).contains(&run(sand, "Sandstone")), "{where_}");
+                    }
+                    Biome::Tundra => {
+                        // An Ice sheet, then Dirt: 3 to 5 Cells in all.
+                        let ice = run(0, "Ice");
+                        assert!((1..=2).contains(&ice), "{where_}");
+                        assert!((3..=5).contains(&(ice + run(ice, "Dirt"))), "{where_}");
+                    }
+                }
+                *checked.entry(biome).or_default() += 1;
+            }
+        }
+    }
+    for biome in BIOMES {
+        let checked = checked.get(&biome).copied().unwrap_or_default();
+        assert!(
+            checked >= 10,
+            "only {checked} columns inside the {}",
+            biome.name()
+        );
+    }
+}
+
+/// How far inside its Biome a column must lie, every column within this many Cells in the same
+/// Biome, for its temperatures to be the Biome's own rather than blended with a neighbour's.
+/// Borders blend over about 32 Cells, and gentle ones further. With seeds 3, 7 and 11, every
+/// column this far inside starts at its Biome's own temperatures; 8 Cells inside, as the surface
+/// layers are checked, only 1,405 of 2,023 do, and 32 Cells inside, 253 of 256 Temperate ones.
+const TEMPERATURE_CORE_CELLS: i32 = 40;
+
+#[test]
+fn each_biome_starts_at_its_own_temperatures() {
+    let mut checked: HashMap<Biome, u32> = HashMap::new();
+    for seed in [3, 7, 11] {
+        let planet = Planet::new(seed, worldgen::FIRST_PLANET_BOUNDS);
+        let map = BiomeMap::of(&planet.generator);
+        for biome in BIOMES {
+            // The Atmosphere's temperature, and the ground's at the surface.
+            let (air_k, surface_k) = match biome {
+                Biome::Temperate => (293.0, 288.0),
+                Biome::Desert => (318.0, 313.0),
+                Biome::Tundra => (253.0, 258.0),
+            };
+            for (x, z) in whole_biome_cores(&planet, &map, biome, TEMPERATURE_CORE_CELLS) {
+                let surface_y = planet.surface_y(x, z);
+                // 10 Cells up in the Atmosphere, at the surface, and 20 Cells down, where the
+                // ground is 2 K warmer for every Cell: 40 K. The tolerance only allows for
+                // rounding.
+                for (depth, expected_k) in [(-10, air_k), (0, surface_k), (20, surface_k + 40.0)] {
+                    let pos = CellPos::new(x, surface_y - depth, z);
+                    let temperature_k = planet.cell(pos).temperature_k;
+                    assert!(
+                        (temperature_k - expected_k).abs() < 0.01,
+                        "seed {seed}, {} at {pos:?}: {temperature_k} K, not {expected_k} K",
+                        biome.name()
+                    );
+                }
+                *checked.entry(biome).or_default() += 1;
+            }
+        }
+    }
+    for biome in BIOMES {
+        let checked = checked.get(&biome).copied().unwrap_or_default();
+        assert!(
+            checked >= 10,
+            "only {checked} columns inside the {}",
+            biome.name()
+        );
+    }
+}
+
+#[test]
+fn temperatures_blend_across_biome_borders() {
+    let planet = Planet::new(7, worldgen::FIRST_PLANET_BOUNDS);
+    let (mut borders, mut steepest_k) = (0_u32, 0.0_f32);
+    let (mut coldest_k, mut warmest_k) = (f32::MAX, f32::MIN);
+    for at in [0, 100, 250, 400] {
+        for column in [(|i, at| (i, at)) as fn(i32, i32) -> (i32, i32), |i, at| {
+            (at, i)
+        }] {
+            // A full lap, back to the column it started from.
+            let columns: Vec<(i32, i32)> =
+                (0..=FIRST_PLANET_AROUND).map(|i| column(i, at)).collect();
+            for pair in columns.windows(2) {
+                let &[(x0, z0), (x1, z1)] = pair else {
+                    unreachable!()
+                };
+                let (air_k, next_k) = (planet.air_k(x0, z0), planet.air_k(x1, z1));
+                steepest_k = steepest_k.max((air_k - next_k).abs());
+                (coldest_k, warmest_k) = (coldest_k.min(air_k), warmest_k.max(air_k));
+                borders +=
+                    u32::from(planet.generator.biome(x0, z0) != planet.generator.biome(x1, z1));
+            }
+        }
+    }
+    // The laps cross Biomes, from the Tundra's 253 K to the Desert's 318 K: with seed 7, 48
+    // borders, and neighbouring Atmospheres differ by at most 2.2 K.
+    assert!(borders > 0, "the laps cross no border");
+    assert!(
+        coldest_k < 260.0 && warmest_k > 310.0,
+        "the Atmosphere only spans {coldest_k} K to {warmest_k} K"
+    );
+    // 65 K over about 32 Cells is about 2 K per Cell; the bound allows the noise's steeper spots.
+    assert!(
+        steepest_k <= 4.0,
+        "neighbouring columns' Atmospheres differ by {steepest_k} K"
+    );
+}
+
+#[test]
+fn no_sand_is_generated_over_anything_it_could_fall_into() {
+    let bounds = worldgen::FIRST_PLANET_BOUNDS;
+    let elements = shipped_elements();
+    let sand = elements.id_of("Sand").unwrap();
+    let size = CHUNK_SIZE as i32;
+    // 20 columns well inside a Desert, each in a Chunk column of its own.
+    let mut deserts: Vec<(u64, i32, i32)> = Vec::new();
+    for seed in [3, 7, 11] {
+        let planet = Planet::new(seed, bounds);
+        let mut chunk_columns = HashSet::new();
+        let columns: Vec<(i32, i32)> = BiomeMap::of(&planet.generator)
+            .cores(Biome::Desert, 8)
+            .into_iter()
+            .filter(|&(x, z)| chunk_columns.insert((x.div_euclid(size), z.div_euclid(size))))
+            .take(20 - deserts.len())
+            .collect();
+        let mut sand_cells = 0;
+        for &(x, z) in &columns {
+            // Every Sand Cell in Chunk layers −2 to 1, y = −64 to 63, around the surface.
+            for chunk_y in -2..=1 {
+                let origin =
+                    ChunkPos::new(x.div_euclid(size), chunk_y, z.div_euclid(size)).origin();
+                for (dx, dy, dz) in (0..size).flat_map(|dx| {
+                    (0..size).flat_map(move |dy| (0..size).map(move |dz| (dx, dy, dz)))
+                }) {
+                    let pos = CellPos::new(origin.x + dx, origin.y + dy, origin.z + dz);
+                    if planet.cell(pos).element != sand {
+                        continue;
+                    }
+                    sand_cells += 1;
+                    let below = CellPos::new(pos.x, pos.y - 1, pos.z);
+                    let below_element = planet.elements.get(planet.cell(below).element);
+                    assert_eq!(
+                        below_element.phase,
+                        Phase::Solid,
+                        "seed {seed}: Sand at {pos:?} over {}",
+                        below_element.name
+                    );
+                }
+            }
+        }
+        assert!(
+            columns.is_empty() || sand_cells > 0,
+            "seed {seed}: no Sand in its Deserts"
+        );
+        deserts.extend(columns.into_iter().map(|(x, z)| (seed, x, z)));
+    }
+    assert_eq!(deserts.len(), 20, "only {} Desert columns", deserts.len());
+
+    // No Sand moves in the first Tick of a fully Active Region on a Desert.
+    let (seed, x, z) = deserts[0];
+    let surface_y = Planet::new(seed, bounds).surface_y(x, z);
+    let mut sim = Simulation::with_bounds(
+        elements.clone(),
+        Box::new(planet_generator(seed, bounds)),
+        bounds,
+    );
+    sim.focus_on(CellPos::new(x, surface_y, z));
+    // The default Active Region is 4 × 2 × 4 Chunks, all freshly generated and awake.
+    assert_eq!(sim.stats().awake_chunks, 32);
+    let sand_positions = |sim: &Simulation| -> Vec<CellPos> {
+        sim.active_region()
+            .chunks()
+            .flat_map(|chunk| {
+                let origin = chunk.origin();
+                // Cells are listed a layer at a time, x fastest, then z.
+                let cells = sim.chunk_cells(chunk).unwrap_or_default();
+                cells
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, cell)| cell.element == sand)
+                    .map(move |(i, _)| {
+                        let i = i as i32;
+                        let (dx, dz, dy) = (i % size, i / size % size, i / (size * size));
+                        CellPos::new(origin.x + dx, origin.y + dy, origin.z + dz)
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .collect()
+    };
+    let before = sand_positions(&sim);
+    assert!(!before.is_empty(), "no Sand around {x}, {z}");
+    let start_grams = sim.total_mass_grams();
+
+    sim.tick();
+
+    assert_eq!(
+        sim.total_mass_grams(),
+        start_grams,
+        "the Tick changed the total Mass"
+    );
+    assert!(
+        sand_positions(&sim) == before,
+        "Sand moved in the first Tick around ({x}, {surface_y}, {z})"
+    );
+}
+
+#[test]
+fn biomes_and_temperatures_continue_across_each_seam_and_the_corner() {
+    let bounds = worldgen::FIRST_PLANET_BOUNDS;
+    let planet = Planet::new(2026, bounds);
+    // With seed 2026, all three Biomes meet each seam, but the corner lies in the spawn's
+    // Temperate.
+    for seam in seam_pairs(bounds) {
+        let where_ = format!("{bounds:?}, {}", seam.name);
+        // Of the pairs of neighbouring columns, the share in the same Biome.
+        let alike = |pairs: &[ColumnPair]| {
+            let same = pairs
+                .iter()
+                .filter(|&&((x0, z0), (x1, z1))| {
+                    planet.generator.biome(x0, z0) == planet.generator.biome(x1, z1)
+                })
+                .count();
+            same as f64 / pairs.len() as f64
+        };
+        let (across, beside) = (alike(&seam.across), alike(&seam.beside));
+        // Within the tolerance the caves and pockets have across a seam: 0.996 across the X
+        // seam and 0.996 beside it, and 0.990 and 0.989 by the Z seam, with seed 2026.
+        assert!(
+            across >= 0.7 * beside,
+            "{where_}: Biomes alike {across} across, {beside} beside"
+        );
+        // Within the bound for neighbours anywhere on the Planet: at most 0.9 K across the X
+        // seam and 1.9 K across the Z seam, with seed 2026.
+        let steepest_k = seam
+            .across
+            .iter()
+            .map(|&((x0, z0), (x1, z1))| (planet.air_k(x0, z0) - planet.air_k(x1, z1)).abs())
+            .fold(0.0, f32::max);
+        assert!(
+            steepest_k <= 4.0,
+            "{where_}: the Atmospheres across differ by {steepest_k} K"
         );
     }
 }

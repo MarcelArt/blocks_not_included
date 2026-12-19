@@ -1,12 +1,15 @@
-//! The layout of the Sim Sandbox's world and of a Planet's: where the surface lies, and what fills
-//! the world above and below it. The values come from the design session
-//! (`docs/plans/07-world-generation.md`). A Planet samples the same fields, blended so that they
-//! repeat every lap along x and z ([`Samples`]).
+//! The layout of the Sim Sandbox's world and of a Planet's: where the surface lies, which Biome
+//! each column lies in and how warm it starts, and what fills the world above and below the
+//! surface. The values come from the design session (`docs/plans/07-world-generation.md`) and
+//! later steps. A Planet samples the same fields, blended so that they repeat every lap along x
+//! and z ([`Samples`]).
 
 use std::ops::RangeInclusive;
 
 use fastnoise_lite::{FastNoiseLite, FractalType, NoiseType};
 use sim::{Bounds, CHUNK_SIZE};
+
+use crate::biome::Biome;
 
 /// The Magma band at the bottom of the world is this many Cells thick, just above the floor if
 /// there is one.
@@ -26,16 +29,12 @@ pub(crate) const PERLITE_SHELL_CELLS: i32 = 3;
 const SHELL_GAP_FREQUENCY: f32 = 1.0 / 40.0;
 const SHELL_GAP_THRESHOLD: f32 = 0.85;
 
-/// The temperature of the Atmosphere.
-pub(crate) const ATMOSPHERE_TEMPERATURE_K: f32 = 293.0;
-
-/// The temperature of the ground at the surface, from which it rises with depth.
-const SURFACE_TEMPERATURE_K: f32 = 288.0;
-
-/// How much warmer the ground gets per Cell of depth below the surface: about 288 K at the
-/// surface, and at most 288 + 2 × 156 = 600 K just above the shell under the highest hills, 40
-/// Cells above y = 0 and 116 above the shell's top. Water pockets deeper than
-/// (373.15 − 288) / 2 ≈ 43 Cells come out as Steam.
+/// How much warmer the ground gets per Cell of depth below the surface, from its Biome's surface
+/// temperature: at most 313 + 2 × 156 = 625 K just above the shell under the Desert's highest
+/// hills, 40 Cells above y = 0 and 116 above the shell's top. Under the Temperate's 288 K, Water
+/// pockets deeper than (373.15 − 288) / 2 ≈ 43 Cells come out as Steam; under the Desert's
+/// 313 K, deeper than about 30; under the Tundra's 258 K, those shallower than
+/// (272.15 − 258) / 2 ≈ 7 Cells come out as Ice.
 const TEMPERATURE_GRADIENT_K_PER_CELL: f32 = 2.0;
 
 /// The surface rolls around y = 0 by at most this many Cells up or down.
@@ -44,9 +43,39 @@ const SURFACE_AMPLITUDE_CELLS: f32 = 40.0;
 const SURFACE_FREQUENCY: f32 = 1.0 / 256.0;
 const SURFACE_OCTAVES: i32 = 3;
 
-/// The Dirt layer on top of the ground is this many Cells thick, at least and at most.
+/// The Dirt layer on top of the ground is this many Cells thick, at least and at most. Its
+/// Biome may put other Elements in its place (`lib.rs`).
 const DIRT_DEPTH_CELLS: (i32, i32) = (3, 5);
 const DIRT_DEPTH_FREQUENCY: f32 = 1.0 / 32.0;
+
+/// Under the Desert's Sand, Sandstone is this many Cells thick, at least and at most.
+const SANDSTONE_DEPTH_CELLS: (i32, i32) = (10, 20);
+const SANDSTONE_DEPTH_FREQUENCY: f32 = 1.0 / 32.0;
+
+/// The climate field decides each column's Biome and temperatures. At this frequency its patches
+/// are about 128 to 256 Cells across, so a Planet 512 Cells around holds about 4 to 8.
+const CLIMATE_FREQUENCY: f32 = 1.0 / 192.0;
+/// Climate below −CLIMATE_SPLIT is Tundra, above CLIMATE_SPLIT Desert, and Temperate between.
+const CLIMATE_SPLIT: f32 = 0.3;
+/// Temperatures blend across at least `CLIMATE_BLEND_CELLS` either side of each split: where the
+/// climate changes steeply, the blend widens to match, so it spans about 32 Cells at any border.
+/// It also spans at least `CLIMATE_BLEND` of climate either side, so it never narrows to nothing
+/// where the climate is flat.
+///
+/// Measured over the first Planet with seeds 0 to 11: where a column's climate crosses a split,
+/// it changes by 0.016 per Cell at the median and by up to 0.044. A blend of ±0.15 of climate
+/// alone, as first planned, spans 18 Cells at the median border and 11 at the steepest tenth, and
+/// neighbouring columns' Atmospheres differ by up to 8.8 K there. Blending over at least 16 Cells
+/// either side, 9 borders in 10 blend over 32 Cells, the gentlest further, and neighbours differ
+/// by at most 3.3 K. A floor of 0.05 rather than 0.1 lets them differ by 4.0 K.
+const CLIMATE_BLEND: f32 = 0.1;
+const CLIMATE_BLEND_CELLS: f32 = 16.0;
+/// How far the noisy edge moves the split for surface Elements, not temperatures.
+const BORDER_JITTER: f32 = 0.06;
+const BORDER_JITTER_FREQUENCY: f32 = 1.0 / 24.0;
+/// Within this many Cells of the spawn column, (0, 0), the climate is held Temperate, and it
+/// fades in fully by `SPAWN_FADE_CELLS.1`.
+const SPAWN_FADE_CELLS: (f32, f32) = (64.0, 160.0);
 
 /// Caves are carved out where this 3D noise lies above [`CAVE_THRESHOLD`].
 const CAVE_FREQUENCY: f32 = 1.0 / 48.0;
@@ -105,6 +134,9 @@ mod salt {
     pub const SHELL_GAPS: u64 = 6;
     /// One per ore, in [`ORES`](super::ORES) order.
     pub const ORES: [u64; 4] = [7, 8, 9, 10];
+    pub const CLIMATE: u64 = 11;
+    pub const BORDER_JITTER: u64 = 12;
+    pub const SANDSTONE_DEPTH: u64 = 13;
 }
 
 /// What a pocket is filled with, before any Phase Transition.
@@ -120,13 +152,29 @@ pub(crate) enum Pocket {
 pub(crate) struct Column {
     /// The y of the column's top ground Cell. The Atmosphere starts just above it.
     pub surface_y: i32,
-    /// How many Cells of Dirt lie on top of the Granite, from the surface down.
+    /// How many Cells of Dirt, or whatever the column's Biome puts in its place, lie on top of
+    /// the Granite, from the surface down.
     pub dirt_depth: i32,
+    /// In a Desert, how many Cells of Sandstone lie under the Sand.
+    pub sandstone_depth: i32,
+    /// The Biome that decides the column's surface Elements.
+    pub biome: Biome,
+    /// The temperature of the Atmosphere over the column.
+    pub air_k: f32,
+    /// The temperature of the ground at the surface, from which it rises with depth.
+    pub surface_k: f32,
     /// Whether the column lies in a gap in the Perlite shell, where the ground above meets the
     /// Magma band.
     pub shell_gap: bool,
     /// Where the column samples each field.
     samples: Samples,
+}
+
+impl Column {
+    /// The temperature of the ground `depth` Cells below the surface.
+    pub fn ground_k(&self, depth: i32) -> f32 {
+        self.surface_k + TEMPERATURE_GRADIENT_K_PER_CELL * depth as f32
+    }
 }
 
 /// The noise fields that shape the world, all drawn from one seed.
@@ -139,6 +187,9 @@ pub(crate) struct Terrain {
     shell_gaps: FastNoiseLite,
     /// One blob field per ore, in [`ORES`] order.
     ores: [FastNoiseLite; 4],
+    climate: FastNoiseLite,
+    border_jitter: FastNoiseLite,
+    sandstone_depth: FastNoiseLite,
     /// How many Cells around the Planet the fields repeat along x and z, or `None` for the
     /// sandbox's, which go on without end.
     around: Option<[f64; 2]>,
@@ -161,6 +212,9 @@ impl Terrain {
             pocket_kinds: noise(seed, salt::POCKET_KINDS, POCKET_KIND_FREQUENCY),
             shell_gaps: noise(seed, salt::SHELL_GAPS, SHELL_GAP_FREQUENCY),
             ores: salt::ORES.map(|salt| noise(seed, salt, ORE_FREQUENCY)),
+            climate: noise(seed, salt::CLIMATE, CLIMATE_FREQUENCY),
+            border_jitter: noise(seed, salt::BORDER_JITTER, BORDER_JITTER_FREQUENCY),
+            sandstone_depth: noise(seed, salt::SANDSTONE_DEPTH, SANDSTONE_DEPTH_FREQUENCY),
             around: bounds
                 .wrap_chunks()
                 .map(|chunks| chunks.map(|chunks| f64::from(chunks) * CHUNK_SIZE as f64)),
@@ -173,19 +227,71 @@ impl Terrain {
         // The noise lies within -1..=1, so the surface stays within ±SURFACE_AMPLITUDE_CELLS.
         let surface = samples.sample(|x, z| self.surface.get_noise_2d(x, z));
         let surface_y = (surface * SURFACE_AMPLITUDE_CELLS).round() as i32;
-        let (thinnest, thickest) = DIRT_DEPTH_CELLS;
-        let choices = thickest - thinnest + 1;
-        // From 0 to 1, then one of `choices` equal steps.
-        let share = (samples.sample(|x, z| self.dirt_depth.get_noise_2d(x, z)) + 1.0) / 2.0;
-        let dirt_depth = thinnest + ((share * choices as f32) as i32).min(choices - 1);
+        let dirt_depth = thickness(
+            DIRT_DEPTH_CELLS,
+            samples.sample(|x, z| self.dirt_depth.get_noise_2d(x, z)),
+        );
+        let sandstone_depth = thickness(
+            SANDSTONE_DEPTH_CELLS,
+            samples.sample(|x, z| self.sandstone_depth.get_noise_2d(x, z)),
+        );
+        let climate = self.climate(x, z, &samples);
+        let jitter = samples.sample(|x, z| self.border_jitter.get_noise_2d(x, z));
+        let biome = biome_at(climate + jitter * BORDER_JITTER);
+        let blend = CLIMATE_BLEND.max(self.climate_slope(x, z) * CLIMATE_BLEND_CELLS);
+        let (air_k, surface_k) = temperatures_k(climate, blend);
         let shell_gap =
             samples.sample(|x, z| self.shell_gaps.get_noise_2d(x, z)) > SHELL_GAP_THRESHOLD;
         Column {
             surface_y,
             dirt_depth,
+            sandstone_depth,
+            biome,
+            air_k,
+            surface_k,
             shell_gap,
             samples,
         }
+    }
+
+    /// The climate of the column at `x`, `z`, which samples its fields at `samples`: the climate
+    /// field's own, but held at 0, Temperate, around spawn, and fading in further out.
+    fn climate(&self, x: i32, z: i32, samples: &Samples) -> f32 {
+        let (held, free) = SPAWN_FADE_CELLS;
+        samples.sample(|x, z| self.climate.get_noise_2d(x, z))
+            * smoothstep(held, free, self.distance_from_spawn(x, z))
+    }
+
+    /// How much the climate changes per Cell at the column at `x`, `z`, a canonical address on
+    /// a Planet: from the columns either side of it along x and z, across a seam if need be.
+    fn climate_slope(&self, x: i32, z: i32) -> f32 {
+        let climate = |dx: i32, dz: i32| {
+            let (x, z) = match self.around {
+                Some([around_x, around_z]) => (
+                    (x + dx).rem_euclid(around_x as i32),
+                    (z + dz).rem_euclid(around_z as i32),
+                ),
+                None => (x + dx, z + dz),
+            };
+            self.climate(x, z, &Samples::of(x, z, self.around))
+        };
+        let along_x = (climate(1, 0) - climate(-1, 0)) / 2.0;
+        let along_z = (climate(0, 1) - climate(0, -1)) / 2.0;
+        (along_x * along_x + along_z * along_z).sqrt()
+    }
+
+    /// How far the column at `x`, `z`, a canonical address on a Planet, lies from the spawn
+    /// column, (0, 0): around a Planet, the shorter way along x and along z; in the sandbox,
+    /// straight.
+    fn distance_from_spawn(&self, x: i32, z: i32) -> f32 {
+        let (x, z) = (f64::from(x), f64::from(z));
+        let (dx, dz) = match self.around {
+            Some([around_x, around_z]) => (x.min(around_x - x), z.min(around_z - z)),
+            None => (x, z),
+        };
+        // A square root is rounded the same on every platform (IEEE 754), as `lap_weights`'
+        // are.
+        (dx * dx + dz * dz).sqrt() as f32
     }
 
     /// Whether a cave is carved out at `y` in `column`, `depth` Cells below the surface.
@@ -325,9 +431,51 @@ fn lap_weights(share: f64) -> [f64; 2] {
     [(1.0 - back).sqrt(), back.sqrt()]
 }
 
-/// The temperature of the ground `depth` Cells below the surface.
-pub(crate) fn ground_temperature(depth: i32) -> f32 {
-    SURFACE_TEMPERATURE_K + TEMPERATURE_GRADIENT_K_PER_CELL * depth as f32
+/// A thickness from `thinnest` to `thickest` Cells, chosen by `noise`, a field's value from −1 to
+/// 1: in equal steps, one per thickness.
+fn thickness((thinnest, thickest): (i32, i32), noise: f32) -> i32 {
+    let choices = thickest - thinnest + 1;
+    // From 0 to 1, then one of `choices` equal steps.
+    let share = (noise + 1.0) / 2.0;
+    thinnest + ((share * choices as f32) as i32).min(choices - 1)
+}
+
+/// The Biome at `climate`, after the border's jitter.
+fn biome_at(climate: f32) -> Biome {
+    if climate < -CLIMATE_SPLIT {
+        Biome::Tundra
+    } else if climate > CLIMATE_SPLIT {
+        Biome::Desert
+    } else {
+        Biome::Temperate
+    }
+}
+
+/// The Atmosphere's and the ground surface's temperature at `climate`: each Biome's own away from
+/// the splits, blended smoothly across `blend` either side of each.
+///
+/// Only arithmetic and square roots go into them, which IEEE 754 rounds the same on every
+/// platform: a World save relies on that (ADR 0005).
+fn temperatures_k(climate: f32, blend: f32) -> (f32, f32) {
+    let lerp =
+        |a: (f32, f32), b: (f32, f32), t: f32| (a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t);
+    let step = |edge: f32| smoothstep(edge - blend, edge + blend, climate);
+    let tundra_to_temperate = lerp(
+        Biome::Tundra.temperatures_k(),
+        Biome::Temperate.temperatures_k(),
+        step(-CLIMATE_SPLIT),
+    );
+    lerp(
+        tundra_to_temperate,
+        Biome::Desert.temperatures_k(),
+        step(CLIMATE_SPLIT),
+    )
+}
+
+/// From 0 at `from` and below to 1 at `to` and above, smoothly: 3t² − 2t³ of the way between.
+fn smoothstep(from: f32, to: f32, x: f32) -> f32 {
+    let t = ((x - from) / (to - from)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
 }
 
 /// An OpenSimplex2 noise field at `frequency`, seeded from the world seed and `salt`.

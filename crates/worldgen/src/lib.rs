@@ -1,19 +1,24 @@
 //! World generation, one Chunk at a time, deterministic per seed: for the Sim Sandbox, and for a
 //! Planet whose x and z wrap (`docs/plans/30-generate-wrapped-terrain.md`).
 //!
-//! Rolling hills around y = 0 under an Oxygen Atmosphere; a few Cells of Dirt over Granite that
-//! warms with depth, riddled with Oxygen-filled caves and small pockets of Water, Carbon Dioxide
-//! and Hydrogen, and veined with ore at fixed heights: Coal near the surface, Copper and Iron
-//! deeper, and Gold deepest, down to y = −116, just over the shell of a world 128 Cells deep; and
-//! at the bottom of the world, a band of Magma at 1600 K under a shell of Perlite, which keeps the
-//! band's heat in. A Planet's terrain is the same, but repeats every lap along x and z, with no
-//! break at its seams, and a Planet with a floor has Bedrock under the Magma. The values are in
-//! `layout.rs`.
+//! Rolling hills around y = 0 under an Oxygen Atmosphere, split into Biomes a few hundred Cells
+//! across (`biome.rs`): Temperate Grass over a few Cells of Dirt, Desert Sand over Sandstone, and
+//! a Tundra Ice sheet over Dirt, each under an Atmosphere at its own temperature, blending into
+//! each other across their borders, and always Temperate around spawn. Under them lies Granite
+//! that warms with depth from its Biome's surface temperature, riddled with Oxygen-filled caves
+//! and small pockets of Water, Carbon Dioxide and Hydrogen, and veined with ore at fixed heights:
+//! Coal near the surface, Copper and Iron deeper, and Gold deepest, down to y = −116, just over
+//! the shell of a world 128 Cells deep; and at the bottom of the world, a band of Magma at 1600 K
+//! under a shell of Perlite, which keeps the band's heat in. A Planet's terrain is the same, but
+//! repeats every lap along x and z, with no break at its seams, and a Planet with a floor has
+//! Bedrock under the Magma. The values are in `layout.rs`.
 //!
 //! Every Cell comes out already past any Phase Transition its temperature calls for
 //! (`transitions.rs`), and full: Density × 1 m³, which for a gas is roughly one atmosphere.
 //!
 //! Vocabulary is defined in `CONTEXT.md` at the repository root.
+
+mod biome;
 
 mod layout;
 
@@ -23,9 +28,10 @@ use std::fmt;
 
 use sim::{Bounds, CHUNK_SIZE, Cell, CellPos, ChunkPos, ChunkSource, ElementId, ElementTable};
 
+pub use biome::Biome;
+
 use layout::{
-    ATMOSPHERE_TEMPERATURE_K, Column, MAGMA_BAND_CELLS, MAGMA_TEMPERATURE_K, Ore,
-    PERLITE_SHELL_CELLS, Pocket, Terrain, ground_temperature,
+    Column, MAGMA_BAND_CELLS, MAGMA_TEMPERATURE_K, Ore, PERLITE_SHELL_CELLS, Pocket, Terrain,
 };
 
 use transitions::Transitions;
@@ -37,7 +43,7 @@ use transitions::Transitions;
 /// with. Bump this whenever the same seed and Elements would generate different Cells; the test
 /// `the_generated_terrain_is_pinned_to_the_rules_revision` fails until you do. Changes that
 /// generate the same Cells, such as speeding the generator up, keep saves compatible.
-pub const RULES_REVISION: u32 = 4;
+pub const RULES_REVISION: u32 = 5;
 
 /// The gas that fills the Atmosphere of every generated world, by name.
 pub const ATMOSPHERE_GAS: &str = OXYGEN;
@@ -55,6 +61,10 @@ const COAL_ORE: &str = "Coal Ore";
 const COPPER_ORE: &str = "Copper Ore";
 const IRON_ORE: &str = "Iron Ore";
 const GOLD_ORE: &str = "Gold Ore";
+const GRASS: &str = "Grass";
+const SAND: &str = "Sand";
+const SANDSTONE: &str = "Sandstone";
+const ICE: &str = "Ice";
 
 const BEDROCK: &str = "Bedrock";
 
@@ -84,6 +94,10 @@ pub struct Generator {
     copper_ore: ElementId,
     iron_ore: ElementId,
     gold_ore: ElementId,
+    grass: ElementId,
+    sand: ElementId,
+    sandstone: ElementId,
+    ice: ElementId,
     transitions: Transitions,
     /// The Mass of a full Cell of each Element, indexed by [`ElementId::index`].
     full_mass_grams: Vec<u32>,
@@ -150,6 +164,10 @@ impl Generator {
             copper_ore: find(COPPER_ORE),
             iron_ore: find(IRON_ORE),
             gold_ore: find(GOLD_ORE),
+            grass: find(GRASS),
+            sand: find(SAND),
+            sandstone: find(SANDSTONE),
+            ice: find(ICE),
             transitions: Transitions::new(elements),
             full_mass_grams: elements
                 .iter()
@@ -157,6 +175,13 @@ impl Generator {
                 .collect(),
         };
         missing_from(missing).map(|()| generator)
+    }
+
+    /// The Biome of the column at `x`, `z`, by any of its addresses: what decides its surface
+    /// Elements. Near a border, its temperatures blend with the neighbouring Biome's.
+    pub fn biome(&self, x: i32, z: i32) -> Biome {
+        let pos = self.bounds.canonical_cell(CellPos::new(x, 0, z));
+        self.terrain.column(pos.x, pos.z).biome
     }
 
     /// The Cell at `pos`, in `column`: the Element the layout intends for it, after any Phase
@@ -173,18 +198,19 @@ impl Generator {
 
     /// The Element the layout intends for the Cell at `pos`, in `column`, and its temperature.
     ///
-    /// A floor is Bedrock wherever the surface lies. Above the surface is the Atmosphere. Below
-    /// it, the Magma band comes first, at its own temperature, then the Perlite shell, then caves,
-    /// then the Dirt layer, and pockets only replace the Granite under that, then ore whatever
-    /// Granite is left. Caves never carve into the band or the shell; in a gap in the shell, its
-    /// Cells are ground like any other, though too deep for any ore.
+    /// A floor is Bedrock wherever the surface lies. Above the surface is the Atmosphere, at the
+    /// column's temperature. Below it, the Magma band comes first, at its own temperature, then
+    /// the Perlite shell, then caves, then the Biome's surface layers, and pockets only replace
+    /// the Granite under those, then ore whatever Granite is left. Caves never carve into the band
+    /// or the shell; in a gap in the shell, its Cells are ground like any other, though too deep
+    /// for any ore.
     fn intended(&self, pos: CellPos, column: &Column) -> (ElementId, f32) {
         let depth = column.surface_y - pos.y;
         if let Some((_, bedrock)) = self.floor.filter(|&(floor_y, _)| pos.y == floor_y) {
-            return (bedrock, ground_temperature(depth));
+            return (bedrock, column.ground_k(depth));
         }
         if depth < 0 {
-            return (self.oxygen, ATMOSPHERE_TEMPERATURE_K);
+            return (self.oxygen, column.air_k);
         }
         if pos.y < self.magma_top_y {
             return (self.magma, MAGMA_TEMPERATURE_K);
@@ -193,8 +219,8 @@ impl Generator {
             self.perlite
         } else if self.terrain.is_cave(column, pos.y, depth) {
             self.oxygen
-        } else if depth < column.dirt_depth {
-            self.dirt
+        } else if let Some(layer) = self.surface_layer(pos, column, depth) {
+            layer
         } else {
             match self.terrain.pocket(column, pos.y) {
                 Some(Pocket::Water) => self.water,
@@ -209,7 +235,37 @@ impl Generator {
                 },
             }
         };
-        (element, ground_temperature(depth))
+        (element, column.ground_k(depth))
+    }
+
+    /// The Element of the column's Biome's surface layers at `pos`, `depth` Cells below the
+    /// surface, if it lies in them: Grass over Dirt in the Temperate, Sand over Sandstone in the
+    /// Desert, and an Ice sheet over Dirt in the Tundra. Every Biome's top layer is as thick as
+    /// the Dirt would be.
+    ///
+    /// The Ice sheet comes out as Water where a border's blended temperature is above its melting
+    /// point. Grass never withers into Dirt: the Desert's ground starts at 313 K, under the 333 K
+    /// it withers at.
+    fn surface_layer(&self, pos: CellPos, column: &Column, depth: i32) -> Option<ElementId> {
+        // The Ice sheet is 2 Cells thick where the layer is 4 or 5 Cells thick, else 1, so at
+        // least 2 Cells of Dirt lie under it.
+        let ice_sheet = if column.dirt_depth >= 4 { 2 } else { 1 };
+        let layer = match column.biome {
+            Biome::Temperate if depth == 0 => self.grass,
+            Biome::Tundra if depth < ice_sheet => self.ice,
+            Biome::Temperate | Biome::Tundra if depth < column.dirt_depth => self.dirt,
+            // Loose Sand over a cave would fall on the first Tick, so it comes out as Sandstone.
+            Biome::Desert if depth < column.dirt_depth => {
+                if self.terrain.is_cave(column, pos.y - 1, depth + 1) {
+                    self.sandstone
+                } else {
+                    self.sand
+                }
+            }
+            Biome::Desert if depth < column.dirt_depth + column.sandstone_depth => self.sandstone,
+            _ => return None,
+        };
+        Some(layer)
     }
 }
 
